@@ -1844,9 +1844,10 @@ and upload again. Binding an unbound row is
 - `400` if `bound_pigeon_id` is empty, or names no pigeon in this flock.
 - `403` if the caller isn't the flock's owner.
 - `409` if the bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata)
-  and the upload states no binding, or another one.
+  and the upload states no binding (upload them bound to that pigeon), or another one.
 - `409` if the upload states a binding the bytes do not carry yet while this flock's catalog
-  already holds them unbound (bind that row instead), another flock's catalog holds them
+  already holds them unbound (bind that row, or delete it and upload again), another flock's
+  catalog holds them
   unbound, or another pigeon or a flock's config targets them. These messages never name the
   other pigeon or flock: identical bytes can sit in another account's flock.
 - `413 Payload Too Large` if the body exceeds ~2 MiB (`capsules::MAX_FIRMWARE_BYTES`).

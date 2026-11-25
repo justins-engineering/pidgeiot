@@ -376,8 +376,7 @@ pub fn decide_upload(
   match (stored_binding(facts, r2_bound)?, requested) {
     (Some(_), None) => Err(refusal(
       409,
-      "Conflict: this image is built for one pigeon only; upload it with that pigeon's \
-       bound_pigeon_id",
+      "Conflict: this image is built for one pigeon only; upload it bound to that pigeon",
     )),
     (Some(stored), Some(asked)) if stored != asked => Err(refusal(
       409,
@@ -386,7 +385,8 @@ pub fn decide_upload(
     (Some(_), Some(_)) | (None, None) => Ok(()),
     (None, Some(_)) if facts.this_row.is_some() => Err(refusal(
       409,
-      "Conflict: this image is already in this flock's catalog unbound; bind that row instead",
+      "Conflict: this image is already in this flock's catalog unbound; bind that row \
+       (PUT /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again",
     )),
     (None, Some(_)) if !facts.other_rows.is_empty() => Err(refusal(409, HELD_UNBOUND_ELSEWHERE)),
     (None, Some(_)) if facts.targeted_by_others() => Err(refusal(
@@ -1141,7 +1141,14 @@ mod tests {
       ..facts()
     };
     assert_eq!(decide_upload(&held, Some("p1"), Some("p1")), Ok(()));
-    assert_eq!(status(decide_upload(&held, Some("p1"), None)), 409, "drop");
+    assert_eq!(
+      decide_upload(&held, Some("p1"), None),
+      Err(refusal(
+        409,
+        "Conflict: this image is built for one pigeon only; upload it bound to that pigeon"
+      )),
+      "drop"
+    );
     assert_eq!(
       status(decide_upload(&held, Some("p1"), Some("p2"))),
       409,
@@ -1153,8 +1160,12 @@ mod tests {
     };
     assert_eq!(decide_upload(&unbound, None, None), Ok(()));
     assert_eq!(
-      status(decide_upload(&unbound, None, Some("p1"))),
-      409,
+      decide_upload(&unbound, None, Some("p1")),
+      Err(refusal(
+        409,
+        "Conflict: this image is already in this flock's catalog unbound; bind that row \
+         (PUT /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again"
+      )),
       "add"
     );
   }
