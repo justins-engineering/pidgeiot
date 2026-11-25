@@ -606,6 +606,12 @@ async fn put_object(bucket: &Bucket, key: &str, bytes: Vec<u8>, bound: Option<&s
 const STORAGE_FAILED: &str = "Internal Server Error: the image's storage failed and nothing was \
                               written -- retry is safe";
 
+/// Whether bytes read back for a re-put are the whole image of the row. The put replaces the
+/// only copy every row and device downloads by, so a short or altered read must not reach it.
+fn read_back_whole(bytes: &[u8], sha256: &str, size: i64) -> bool {
+  bytes.len() as i64 == size && sha256_hex(bytes) == sha256
+}
+
 /// Inserts or updates this flock's row for an image, `None` when the row exists with another
 /// binding: the fence repeats [`decide_upload`]'s rule in the write itself.
 async fn write_catalog_row(
@@ -705,8 +711,9 @@ pub async fn upload_firmware(
 }
 
 /// Binds this flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
-/// [`decide_bind`]. The object is read whole and put again with the metadata, since R2 has no
-/// metadata-only update. `Ok(Ok(None))` is an unknown row.
+/// [`decide_bind`]. The object is read whole, checked against the row's size and sha256, and put
+/// again with the metadata, since R2 has no metadata-only update. `Ok(Ok(None))` is an unknown
+/// row.
 pub async fn bind_firmware(
   client: &mut Client,
   bucket: &Bucket,
@@ -801,6 +808,10 @@ pub async fn bind_firmware(
     console_error!("Firmware bind: reading {object_key} back failed");
     return Ok(Err(refusal(500, STORAGE_FAILED)));
   };
+  if !read_back_whole(&bytes, &sha256, image.size) {
+    console_error!("Firmware bind: {object_key} read back short or altered");
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  }
   if !put_object(bucket, &object_key, bytes, Some(pigeon_id)).await {
     return Ok(Err(refusal(500, STORAGE_FAILED)));
   }
@@ -1063,6 +1074,21 @@ mod tests {
   #[test]
   fn unreadable_metadata_serves_nobody() {
     assert!(!serves(None, "p1"));
+  }
+
+  #[test]
+  fn a_read_back_is_put_again_only_when_whole() {
+    let bytes = b"signed firmware image".to_vec();
+    let sha = sha256_hex(&bytes);
+    let size = bytes.len() as i64;
+    assert!(read_back_whole(&bytes, &sha, size));
+    assert!(
+      !read_back_whole(&bytes[..bytes.len() - 1], &sha, size),
+      "one byte short"
+    );
+    let mut changed = bytes.clone();
+    changed[0] ^= 1;
+    assert!(!read_back_whole(&changed, &sha, size), "one byte changed");
   }
 
   fn facts() -> CatalogFacts {
