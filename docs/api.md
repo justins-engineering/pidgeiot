@@ -1827,11 +1827,14 @@ curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1
   "size": 393802,
   "sha256": "9f2a...",
   "board": "circuitdojo_feather/nrf9160/ns",
+  "bound_pigeon_id": null,
   "uploaded_at": "2026-07-17T15:21:08Z"
 }
 ```
 
-(`capsules::FirmwareImage`.)
+(`capsules::FirmwareImage`.) `bound_pigeon_id` names the one pigeon an image is built for, when
+that pigeon's endpoint and token are in the bytes, and is `null` for an image any pigeon of the
+flock may take.
 
 #### `GET /flocks/:flock_id/firmware`
 

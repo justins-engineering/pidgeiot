@@ -194,6 +194,7 @@ pub use greptime::write_telemetry_default_batch;
 mod firmware;
 pub use firmware::FlockAccess;
 pub use firmware::ensure_flock_firmware_table;
+pub use firmware::firmware_object_key;
 pub use firmware::get_firmware_board;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;

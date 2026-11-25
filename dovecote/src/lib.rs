@@ -1884,7 +1884,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return refuse("Internal Server Error", 500);
         };
 
-        let object_key = format!("firmware/{}.bin", target.sha256);
+        let object_key = crate::helpers::firmware_object_key(&target.sha256);
         let mut get_builder = bucket.get(&object_key);
         if let Some(r) = range.clone() {
           get_builder = get_builder.range(r);
@@ -3817,7 +3817,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // key regardless of flock or version label, so re-uploading the
         // same binary is a cheap no-op write, not a duplicate.
         if bucket
-          .put(format!("firmware/{sha256}.bin"), bytes.clone())
+          .put(crate::helpers::firmware_object_key(&sha256), bytes.clone())
           .execute()
           .await
           .is_err()

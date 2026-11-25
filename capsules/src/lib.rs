@@ -1626,6 +1626,11 @@ pub struct FirmwareImage {
   // `Pigeon::board` before a shadow assignment is accepted -- see
   // `objects/pigeons.rs::check_firmware_board_compat` in `dovecote`.
   pub board: Option<String>,
+  /// The one pigeon this image is built for, when its endpoint and token are in the bytes;
+  /// `None` for an image any pigeon of the flock may take. Defaulted so an answer from an older
+  /// dovecote still parses.
+  #[serde(default)]
+  pub bound_pigeon_id: Option<String>,
   #[serde(with = "time::serde::rfc3339")]
   pub uploaded_at: OffsetDateTime,
 }

@@ -4304,10 +4304,7 @@ async fn read_firmware_span(
   length: u32,
 ) -> Result<Option<(u64, Vec<u8>)>> {
   let bucket = env.bucket("FIRMWARE_BUCKET")?;
-  let mut key = String::with_capacity(13 + sha256.len());
-  key.push_str("firmware/");
-  key.push_str(sha256);
-  key.push_str(".bin");
+  let key = crate::helpers::firmware_object_key(sha256);
   let range = Range::OffsetWithLength {
     offset: offset.into(),
     length: length.into(),

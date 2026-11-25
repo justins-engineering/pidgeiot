@@ -10,8 +10,9 @@ use crate::helpers::missing_schema_objects;
 /// Set once this isolate has found the firmware catalog complete.
 static TABLE_READY: AtomicBool = AtomicBool::new(false);
 
-/// Ensures the `flock_firmware` catalog table, its index and its `board` column once per isolate,
-/// logging anything missing first: a migration should already have created them.
+/// Ensures the `flock_firmware` catalog table, its index and its `board` and `bound_pigeon_id`
+/// columns once per isolate, logging anything missing first: a migration should already have
+/// created them.
 pub async fn ensure_flock_firmware_table(client: &Client) -> Result<()> {
   if TABLE_READY.load(Ordering::Relaxed) {
     return Ok(());
@@ -19,7 +20,10 @@ pub async fn ensure_flock_firmware_table(client: &Client) -> Result<()> {
   let missing = missing_schema_objects(
     client,
     &["flock_firmware", "idx_flock_firmware_flock_id"],
-    &[("flock_firmware", "board")],
+    &[
+      ("flock_firmware", "board"),
+      ("flock_firmware", "bound_pigeon_id"),
+    ],
   )
   .await?;
   if missing.is_empty() {
@@ -62,8 +66,45 @@ pub async fn ensure_flock_firmware_table(client: &Client) -> Result<()> {
       console_error!("ensure_flock_firmware_table board column failed: {e}");
       Error::RustError("Internal Server Error".into())
     })?;
+  // Nullable: every existing row is unbound. infra/migrations/2026-11-25-firmware-binding.sql
+  // runs the same statement with a lock timeout, since the foreign key locks `pigeons`.
+  client
+    .batch_execute(
+      "ALTER TABLE flock_firmware
+         ADD COLUMN IF NOT EXISTS bound_pigeon_id TEXT REFERENCES pigeons(id) ON DELETE CASCADE;",
+    )
+    .await
+    .map_err(|e| {
+      console_error!("ensure_flock_firmware_table bound_pigeon_id column failed: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
   TABLE_READY.store(true, Ordering::Relaxed);
   Ok(())
+}
+
+/// The R2 key of an image's bytes, `firmware/<sha256>.bin`: content-addressed, so identical
+/// bytes uploaded to any flock share one object.
+pub fn firmware_object_key(sha256: &str) -> String {
+  let mut key = String::with_capacity(13 + sha256.len());
+  key.push_str("firmware/");
+  key.push_str(sha256);
+  key.push_str(".bin");
+  key
+}
+
+/// A catalog row from a statement that names `id, flock_id, version, size, sha256, board,
+/// bound_pigeon_id, uploaded_at`.
+fn image_from_row(row: &tokio_postgres::Row) -> FirmwareImage {
+  FirmwareImage {
+    id: row.get("id"),
+    flock_id: row.get("flock_id"),
+    version: row.get("version"),
+    size: row.get("size"),
+    sha256: row.get("sha256"),
+    board: row.get("board"),
+    bound_pigeon_id: row.get("bound_pigeon_id"),
+    uploaded_at: row.get("uploaded_at"),
+  }
 }
 
 /// Proof that the org-aware flock authorization check
@@ -124,7 +165,7 @@ pub async fn upsert_flock_firmware(
          version = EXCLUDED.version,
          board = EXCLUDED.board,
          uploaded_at = now()
-       RETURNING id, flock_id, version, size, sha256, board, uploaded_at;",
+       RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
       &[
         (&flock_uuid, Type::UUID),
         (&version, Type::TEXT),
@@ -139,15 +180,7 @@ pub async fn upsert_flock_firmware(
       Error::RustError("Internal Server Error".into())
     })?;
 
-  Ok(FirmwareImage {
-    id: row.get("id"),
-    flock_id: row.get("flock_id"),
-    version: row.get("version"),
-    size: row.get("size"),
-    sha256: row.get("sha256"),
-    board: row.get("board"),
-    uploaded_at: row.get("uploaded_at"),
-  })
+  Ok(image_from_row(&row))
 }
 
 /// Backs `GET /flocks/:flock_id/firmware`. Takes a `FlockAccess` proof
@@ -166,7 +199,7 @@ pub async fn list_flock_firmware(
 
   let rows = client
     .query_typed(
-      "SELECT id, flock_id, version, size, sha256, board, uploaded_at
+      "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at
        FROM flock_firmware WHERE flock_id = $1 ORDER BY uploaded_at DESC;",
       &[(&flock_uuid, Type::UUID)],
     )
@@ -176,20 +209,7 @@ pub async fn list_flock_firmware(
       Error::RustError("Internal Server Error".into())
     })?;
 
-  Ok(
-    rows
-      .into_iter()
-      .map(|row| FirmwareImage {
-        id: row.get("id"),
-        flock_id: row.get("flock_id"),
-        version: row.get("version"),
-        size: row.get("size"),
-        sha256: row.get("sha256"),
-        board: row.get("board"),
-        uploaded_at: row.get("uploaded_at"),
-      })
-      .collect(),
-  )
+  Ok(rows.iter().map(image_from_row).collect())
 }
 
 /// Board declared for one flock's catalog image, looked up by content hash
@@ -226,7 +246,7 @@ pub async fn get_firmware_board(
 
 /// Hex-encoded (lowercase) SHA-256 of `bytes`, computed server-side — the
 /// upload route never trusts a client-supplied hash, so the catalog's
-/// `sha256` and the R2 object key (`firmware/<sha256>.bin`) are always
+/// `sha256` and the R2 object key ([`firmware_object_key`]) are always
 /// correct by construction. Hex, not base64, to match what the device side
 /// (mbedTLS/PSA sha256) naturally hex-compares — see
 /// `capsules::FirmwareTarget`'s doc comment.
