@@ -1628,8 +1628,7 @@ pub struct FirmwareImage {
   pub board: Option<String>,
   /// The one pigeon this image is built for, when its endpoint and token are in the bytes;
   /// `None` for an image any pigeon of the flock may take. dovecote assigns and serves a bound
-  /// image to that pigeon only. Defaulted so an answer from an older dovecote still parses.
-  #[serde(default)]
+  /// image to that pigeon only.
   pub bound_pigeon_id: Option<String>,
   #[serde(with = "time::serde::rfc3339")]
   pub uploaded_at: OffsetDateTime,
@@ -1648,7 +1647,6 @@ pub struct FirmwareUploadQuery {
   pub board: String,
   /// Binds the image to this pigeon of the flock. A re-upload of the same bytes must state the
   /// binding they already carry, so a binding is never dropped, moved or added by one.
-  #[serde(default)]
   pub bound_pigeon_id: Option<String>,
 }
 
