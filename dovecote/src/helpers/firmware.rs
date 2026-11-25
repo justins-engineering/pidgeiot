@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::FirmwareImage;
 use tokio_postgres::{Client, types::Type};
 use uuid::Uuid;
-use worker::{Error, Result, console_error};
+use worker::{Bucket, Error, Result, console_error};
 
 use crate::helpers::missing_schema_objects;
 
@@ -138,51 +139,6 @@ impl FlockAccess {
   }
 }
 
-/// Content-addressed by `(flock_id, sha256)`: re-uploading the same binary
-/// to the same flock (even under a different `version` label) updates the
-/// existing catalog row in place rather than creating a duplicate — the R2
-/// object itself is already deduplicated the same way (see the gateway
-/// route in `lib.rs`, which always writes to the same `firmware/<sha256>.bin`
-/// key regardless of how many times it's uploaded).
-pub async fn upsert_flock_firmware(
-  client: &Client,
-  flock_id_str: &str,
-  version: &str,
-  size: i64,
-  sha256: &str,
-  board: &str,
-) -> Result<FirmwareImage> {
-  ensure_flock_firmware_table(client).await?;
-
-  let flock_uuid = Uuid::parse_str(flock_id_str)
-    .map_err(|e| Error::RustError(format!("Invalid flock_id format: {e}")))?;
-
-  let row = client
-    .query_typed_one(
-      "INSERT INTO flock_firmware (flock_id, version, size, sha256, board)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (flock_id, sha256) DO UPDATE SET
-         version = EXCLUDED.version,
-         board = EXCLUDED.board,
-         uploaded_at = now()
-       RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
-      &[
-        (&flock_uuid, Type::UUID),
-        (&version, Type::TEXT),
-        (&size, Type::INT8),
-        (&sha256, Type::TEXT),
-        (&board, Type::TEXT),
-      ],
-    )
-    .await
-    .map_err(|e| {
-      console_error!("Firmware catalog insert error: {e}");
-      Error::RustError("Internal Server Error".into())
-    })?;
-
-  Ok(image_from_row(&row))
-}
-
 /// Backs `GET /flocks/:flock_id/firmware`. Takes a `FlockAccess` proof
 /// rather than a bare `flock_id_str` -- only constructible via
 /// `authorize_flock`'s passing case, so a caller can't reach this query
@@ -286,10 +242,7 @@ pub fn assign_check(
 /// Whether an R2 object may be served to `pigeon_id`: its metadata names no binding, or this
 /// pigeon. `None` is metadata that could not be read, which refuses. An object with no metadata
 /// serves anyone, as every object uploaded before bindings existed does.
-pub fn serves(
-  metadata: Option<&std::collections::HashMap<String, String>>,
-  pigeon_id: &str,
-) -> bool {
+pub fn serves(metadata: Option<&HashMap<String, String>>, pigeon_id: &str) -> bool {
   metadata.is_some_and(|m| {
     m.get(BOUND_PIGEON_KEY)
       .is_none_or(|bound| bound == pigeon_id)
@@ -332,6 +285,577 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     .iter()
     .map(|b| format!("{b:02x}"))
     .collect()
+}
+
+/// A refusal of a catalog write, as `(status, message)`; nothing was written.
+pub type Refusal = (u16, String);
+
+fn refusal(status: u16, message: &str) -> Refusal {
+  (status, message.to_string())
+}
+
+/// An image's catalog rows, and who targets it, read under its lock.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CatalogFacts {
+  /// This flock's row for the image: `None` when it holds none, else that row's binding.
+  pub this_row: Option<Option<String>>,
+  /// The binding of every other flock's row for the image.
+  pub other_rows: Vec<Option<String>>,
+  /// Whether the pigeon the write names is in this flock.
+  pub pigeon_in_flock: bool,
+  /// Names of this flock's pigeons, the named one left out, whose target is the image.
+  pub flock_targets: Vec<String>,
+  /// How many pigeons outside this flock, the named one left out, target it.
+  pub other_targets: i64,
+  /// Whether this flock's layer names it.
+  pub flock_layer: bool,
+  /// How many other flocks' layers name it.
+  pub other_layers: i64,
+}
+
+impl CatalogFacts {
+  fn targeted_by_others(&self) -> bool {
+    !self.flock_targets.is_empty()
+      || self.other_targets > 0
+      || self.flock_layer
+      || self.other_layers > 0
+  }
+}
+
+const INCONSISTENT: &str =
+  "Internal Server Error: this image's catalog rows and stored bytes disagree on its binding";
+const NOT_IN_FLOCK: &str = "Bad Request: bound_pigeon_id names no pigeon in this flock";
+const HELD_UNBOUND_ELSEWHERE: &str = "Conflict: another flock's catalog holds this image unbound";
+
+/// The binding the bytes carry. Every row and the R2 object agree on one; R2 holding none while
+/// the rows hold one is what a re-upload through an older dovecote leaves, and the rows win
+/// (the write that follows puts it back). R2 naming a pigeon the rows do not is an inconsistency.
+fn stored_binding<'a>(
+  facts: &'a CatalogFacts,
+  r2_bound: Option<&'a str>,
+) -> std::result::Result<Option<&'a str>, Refusal> {
+  let mut rows = facts
+    .this_row
+    .iter()
+    .chain(&facts.other_rows)
+    .map(Option::as_deref);
+  let row_binding = match rows.next() {
+    None => None,
+    Some(first) if rows.all(|binding| binding == first) => Some(first),
+    Some(_) => return Err(refusal(500, INCONSISTENT)),
+  };
+  match (row_binding, r2_bound) {
+    (Some(rows), Some(r2)) if rows != Some(r2) => Err(refusal(500, INCONSISTENT)),
+    (Some(rows), _) => Ok(rows),
+    (None, r2) => Ok(r2),
+  }
+}
+
+/// Whether an upload of bytes with these facts, stating binding `requested`, may be written.
+/// `r2_bound` is the stored object's binding, `None` for no object or no binding. A re-upload
+/// states exactly the binding the bytes carry: it never drops, moves or adds one, so a binding
+/// is changed only by deleting every row and uploading again.
+pub fn decide_upload(
+  facts: &CatalogFacts,
+  r2_bound: Option<&str>,
+  requested: Option<&str>,
+) -> std::result::Result<(), Refusal> {
+  if requested == Some("") {
+    return Err(refusal(
+      400,
+      "Bad Request: 'bound_pigeon_id' cannot be empty",
+    ));
+  }
+  if requested.is_some() && !facts.pigeon_in_flock {
+    return Err(refusal(400, NOT_IN_FLOCK));
+  }
+  match (stored_binding(facts, r2_bound)?, requested) {
+    (Some(_), None) => Err(refusal(
+      409,
+      "Conflict: this image is built for one pigeon only; upload it with that pigeon's \
+       bound_pigeon_id",
+    )),
+    (Some(stored), Some(asked)) if stored != asked => Err(refusal(
+      409,
+      "Conflict: this image is built for another pigeon; a binding never moves",
+    )),
+    (Some(_), Some(_)) | (None, None) => Ok(()),
+    (None, Some(_)) if facts.this_row.is_some() => Err(refusal(
+      409,
+      "Conflict: this image is already in this flock's catalog unbound; bind that row instead",
+    )),
+    (None, Some(_)) if !facts.other_rows.is_empty() => Err(refusal(409, HELD_UNBOUND_ELSEWHERE)),
+    (None, Some(_)) if facts.targeted_by_others() => Err(refusal(
+      409,
+      "Conflict: other pigeons or a flock's config target this image",
+    )),
+    (None, Some(_)) => Ok(()),
+  }
+}
+
+/// Who and what still names an image, for a refusal: this flock's pigeons by name, at most
+/// five, then this flock's layer and the pigeons elsewhere as counts.
+fn target_list(names: &[String], flock_layer: bool, others: i64) -> String {
+  const SHOWN: usize = 5;
+  let mut parts: Vec<String> = names.iter().take(SHOWN).cloned().collect();
+  if names.len() > SHOWN {
+    let more = (names.len() - SHOWN).to_string();
+    let mut part = String::with_capacity(5 + more.len());
+    part.push_str(&more);
+    part.push_str(" more");
+    parts.push(part);
+  }
+  if flock_layer {
+    parts.push("this flock's config".to_string());
+  }
+  if others > 0 {
+    let count = others.to_string();
+    let mut part = String::with_capacity(32 + count.len());
+    part.push_str(&count);
+    part.push_str(if others == 1 { " pigeon" } else { " pigeons" });
+    part.push_str(" outside this flock");
+    parts.push(part);
+  }
+  let mut list = String::with_capacity(parts.iter().map(|p| p.len() + 2).sum::<usize>() + 4);
+  for (at, part) in parts.iter().enumerate() {
+    if at > 0 {
+      list.push_str(if at + 1 == parts.len() { " and " } else { ", " });
+    }
+    list.push_str(part);
+  }
+  list
+}
+
+fn still_targeted(list: &str, advice: &str) -> Refusal {
+  const PREFIX: &str = "Conflict: still the firmware target of ";
+  let mut message = String::with_capacity(PREFIX.len() + list.len() + 2 + advice.len());
+  message.push_str(PREFIX);
+  message.push_str(list);
+  message.push_str("; ");
+  message.push_str(advice);
+  (409, message)
+}
+
+/// What a bind writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BindPlan {
+  /// The row is already bound to this pigeon and the object carries it: nothing.
+  Done,
+  /// The row is bound to this pigeon but the object lost the metadata: put it back.
+  Repair,
+  /// Bind the row, and put the object again with the metadata.
+  Bind,
+}
+
+/// Whether this flock's row for an image, currently bound to `bound` (in `facts.this_row` too),
+/// may be bound to `pigeon_id`. `r2` is the stored object: `None` for none, else its binding.
+pub fn decide_bind(
+  facts: &CatalogFacts,
+  bound: Option<&str>,
+  r2: Option<Option<&str>>,
+  pigeon_id: &str,
+) -> std::result::Result<BindPlan, Refusal> {
+  if let Some(bound) = bound {
+    if bound != pigeon_id {
+      return Err(refusal(
+        409,
+        "Conflict: a bound image never changes; delete it and upload again",
+      ));
+    }
+    return match r2 {
+      Some(Some(r2)) if r2 != pigeon_id => Err(refusal(500, INCONSISTENT)),
+      Some(None) => Ok(BindPlan::Repair),
+      _ => Ok(BindPlan::Done),
+    };
+  }
+  if !facts.pigeon_in_flock {
+    return Err(refusal(400, NOT_IN_FLOCK));
+  }
+  if !facts.other_rows.is_empty() {
+    return Err(refusal(409, HELD_UNBOUND_ELSEWHERE));
+  }
+  if facts.targeted_by_others() {
+    let list = target_list(
+      &facts.flock_targets,
+      facts.flock_layer,
+      facts.other_targets + facts.other_layers,
+    );
+    return Err(still_targeted(
+      &list,
+      "only the pigeon it is bound to may target it",
+    ));
+  }
+  match r2 {
+    None => Err(refusal(
+      409,
+      "Conflict: the image's bytes are missing from storage; upload it again first",
+    )),
+    Some(Some(r2)) if r2 != pigeon_id => Err(refusal(500, INCONSISTENT)),
+    Some(_) => Ok(BindPlan::Bind),
+  }
+}
+
+/// Reads an image's [`CatalogFacts`] inside `tx`, after its lock. `pigeon` is the pigeon the
+/// write names, left out of the targets. `now()` keeps it out of Hyperdrive's query cache.
+async fn read_catalog_facts(
+  tx: &tokio_postgres::Transaction<'_>,
+  flock_id: &Uuid,
+  sha256: &str,
+  pigeon: Option<&str>,
+) -> Result<CatalogFacts> {
+  #[derive(serde::Deserialize)]
+  struct RowBinding {
+    flock_id: Uuid,
+    bound: Option<String>,
+  }
+
+  let row = tx
+    .query_typed_one(
+      "SELECT
+         (SELECT COALESCE(json_agg(json_build_object(
+             'flock_id', ff.flock_id, 'bound', ff.bound_pigeon_id)), '[]')::text
+          FROM flock_firmware ff WHERE ff.sha256 = $2) AS rows,
+         EXISTS (SELECT 1 FROM pigeons p WHERE p.id = $3 AND p.flock_id = $1) AS pigeon_in_flock,
+         (SELECT COALESCE(json_agg(COALESCE(p.name, p.id) ORDER BY p.name), '[]')::text
+          FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+          WHERE p.flock_id = $1 AND p.id IS DISTINCT FROM $3
+            AND s.target_config #>> '{firmware,sha256}' = $2) AS flock_targets,
+         (SELECT count(*) FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+          WHERE p.flock_id <> $1 AND p.id IS DISTINCT FROM $3
+            AND s.target_config #>> '{firmware,sha256}' = $2) AS other_targets,
+         EXISTS (SELECT 1 FROM flocks f
+          WHERE f.id = $1 AND f.target_config #>> '{firmware,sha256}' = $2) AS flock_layer,
+         (SELECT count(*) FROM flocks f
+          WHERE f.id <> $1 AND f.target_config #>> '{firmware,sha256}' = $2) AS other_layers,
+         now() AS read_at;",
+      &[
+        (flock_id, Type::UUID),
+        (&sha256, Type::TEXT),
+        (&pigeon, Type::TEXT),
+      ],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware catalog facts error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+
+  let rows_text: String = row.get("rows");
+  let targets_text: String = row.get("flock_targets");
+  let rows: Vec<RowBinding> =
+    serde_json::from_str(&rows_text).map_err(|e| Error::RustError(e.to_string()))?;
+  let flock_targets: Vec<String> =
+    serde_json::from_str(&targets_text).map_err(|e| Error::RustError(e.to_string()))?;
+  let mut facts = CatalogFacts {
+    pigeon_in_flock: row.get("pigeon_in_flock"),
+    flock_targets,
+    other_targets: row.get("other_targets"),
+    flock_layer: row.get("flock_layer"),
+    other_layers: row.get("other_layers"),
+    ..CatalogFacts::default()
+  };
+  for binding in rows {
+    if binding.flock_id == *flock_id {
+      facts.this_row = Some(binding.bound);
+    } else {
+      facts.other_rows.push(binding.bound);
+    }
+  }
+  Ok(facts)
+}
+
+/// The binding an R2 object's metadata names, `Err` when it cannot be read.
+fn object_binding(object: &worker::Object) -> std::result::Result<Option<String>, ()> {
+  object
+    .custom_metadata()
+    .map(|metadata| metadata.get(BOUND_PIGEON_KEY).cloned())
+    .map_err(|e| console_error!("Firmware object metadata read error: {e}"))
+}
+
+/// The stored object for `key`: `None` for none, else its binding. `Err` is a storage failure.
+async fn head_binding(
+  bucket: &Bucket,
+  key: &str,
+) -> std::result::Result<Option<Option<String>>, ()> {
+  let head = bucket
+    .head(key)
+    .await
+    .map_err(|e| console_error!("Firmware object head error: {e}"))?;
+  match head {
+    None => Ok(None),
+    Some(object) => object_binding(&object).map(Some),
+  }
+}
+
+/// Puts `bytes` at `key`, carrying `bound` as its binding metadata, or none.
+async fn put_object(bucket: &Bucket, key: &str, bytes: Vec<u8>, bound: Option<&str>) -> bool {
+  let mut put = bucket.put(key, bytes);
+  if let Some(pigeon) = bound {
+    let metadata = HashMap::from([(BOUND_PIGEON_KEY.to_string(), pigeon.to_string())]);
+    put = put.custom_metadata(metadata);
+  }
+  match put.execute().await {
+    Ok(_) => true,
+    Err(e) => {
+      console_error!("Firmware object put error for {key}: {e}");
+      false
+    }
+  }
+}
+
+const STORAGE_FAILED: &str = "Internal Server Error: the image's storage failed and nothing was \
+                              written -- retry is safe";
+
+/// Inserts or updates this flock's row for an image, `None` when the row exists with another
+/// binding: the fence repeats [`decide_upload`]'s rule in the write itself.
+async fn write_catalog_row(
+  tx: &tokio_postgres::Transaction<'_>,
+  flock_id: &Uuid,
+  version: &str,
+  size: i64,
+  sha256: &str,
+  board: &str,
+  bound: Option<&str>,
+) -> Result<Option<FirmwareImage>> {
+  let rows = tx
+    .query_typed(
+      "INSERT INTO flock_firmware (flock_id, version, size, sha256, board, bound_pigeon_id)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (flock_id, sha256) DO UPDATE SET
+         version = EXCLUDED.version,
+         board = EXCLUDED.board,
+         uploaded_at = now()
+       WHERE flock_firmware.bound_pigeon_id IS NOT DISTINCT FROM EXCLUDED.bound_pigeon_id
+       RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
+      &[
+        (flock_id, Type::UUID),
+        (&version, Type::TEXT),
+        (&size, Type::INT8),
+        (&sha256, Type::TEXT),
+        (&board, Type::TEXT),
+        (&bound, Type::TEXT),
+      ],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware catalog insert error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  Ok(rows.first().map(image_from_row))
+}
+
+/// Stores an upload under the image's lock: the facts are read, [`decide_upload`] rules, the
+/// row is written through a fence that refuses a changed binding, then the bytes are put with
+/// the decided metadata and the transaction commits. Content-addressed by `(flock_id, sha256)`:
+/// re-uploading the same bytes to the same flock, even under another `version` label, updates
+/// that row in place, and identical bytes in any flock share one R2 object. A failed put rolls
+/// the row back; a failed commit after it leaves bytes with no new row, which no device is
+/// pointed at.
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_firmware(
+  client: &mut Client,
+  bucket: &Bucket,
+  flock_id_str: &str,
+  version: &str,
+  board: &str,
+  bound: Option<&str>,
+  sha256: &str,
+  bytes: Vec<u8>,
+) -> Result<std::result::Result<FirmwareImage, Refusal>> {
+  ensure_flock_firmware_table(client).await?;
+  crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
+  let flock_uuid = Uuid::parse_str(flock_id_str)
+    .map_err(|e| Error::RustError(format!("Invalid flock_id format: {e}")))?;
+  let Some(lock_key) = catalog_lock_key(sha256) else {
+    return Err(Error::RustError("sha256 is not hex".into()));
+  };
+  let size = bytes.len() as i64;
+  let object_key = firmware_object_key(sha256);
+
+  let tx = client.transaction().await.map_err(|e| {
+    console_error!("Firmware upload transaction error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+  lock_catalog_image(&tx, lock_key).await?;
+  let Ok(r2) = head_binding(bucket, &object_key).await else {
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  };
+  let facts = read_catalog_facts(&tx, &flock_uuid, sha256, bound).await?;
+  if let Err(refused) = decide_upload(&facts, r2.flatten().as_deref(), bound) {
+    return Ok(Err(refused));
+  }
+
+  let Some(image) =
+    write_catalog_row(&tx, &flock_uuid, version, size, sha256, board, bound).await?
+  else {
+    return Ok(Err(refusal(
+      409,
+      "Conflict: this image's binding differs from the upload's; read the catalog again",
+    )));
+  };
+
+  if !put_object(bucket, &object_key, bytes, bound).await {
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  }
+  tx.commit().await.map_err(|e| {
+    console_error!("Firmware upload commit error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+  Ok(Ok(image))
+}
+
+/// Binds this flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
+/// [`decide_bind`]. The object is read whole and put again with the metadata, since R2 has no
+/// metadata-only update. `Ok(Ok(None))` is an unknown row.
+pub async fn bind_firmware(
+  client: &mut Client,
+  bucket: &Bucket,
+  flock_id: &Uuid,
+  firmware_id: &Uuid,
+  pigeon_id: &str,
+) -> Result<std::result::Result<Option<FirmwareImage>, Refusal>> {
+  ensure_flock_firmware_table(client).await?;
+  crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
+  let tx = client.transaction().await.map_err(|e| {
+    console_error!("Firmware bind transaction error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+
+  // The lock's key is the row's sha256, so it is read first and the row read again after.
+  let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
+    return Ok(Ok(None));
+  };
+  let Some(lock_key) = catalog_lock_key(&sha256) else {
+    return Err(Error::RustError("catalog sha256 is not hex".into()));
+  };
+  lock_catalog_image(&tx, lock_key).await?;
+  let rows = tx
+    .query_typed(
+      "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at,
+         now() AS read_at
+       FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
+      &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware bind read error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  let Some(current) = rows.first().map(image_from_row) else {
+    return Ok(Ok(None));
+  };
+
+  let object_key = firmware_object_key(&sha256);
+  let Ok(r2) = head_binding(bucket, &object_key).await else {
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  };
+  let facts = read_catalog_facts(&tx, flock_id, &sha256, Some(pigeon_id)).await?;
+  let plan = match decide_bind(
+    &facts,
+    current.bound_pigeon_id.as_deref(),
+    r2.as_ref().map(Option::as_deref),
+    pigeon_id,
+  ) {
+    Ok(plan) => plan,
+    Err(refused) => return Ok(Err(refused)),
+  };
+
+  let image = match plan {
+    BindPlan::Done => return Ok(Ok(Some(current))),
+    BindPlan::Repair => current,
+    BindPlan::Bind => {
+      let rows = tx
+        .query_typed(
+          "UPDATE flock_firmware SET bound_pigeon_id = $3
+           WHERE id = $1 AND flock_id = $2 AND bound_pigeon_id IS NULL
+           RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
+          &[
+            (firmware_id, Type::UUID),
+            (flock_id, Type::UUID),
+            (&pigeon_id, Type::TEXT),
+          ],
+        )
+        .await
+        .map_err(|e| {
+          console_error!("Firmware bind write error: {e}");
+          Error::RustError("Internal Server Error".into())
+        })?;
+      let Some(row) = rows.first() else {
+        return Ok(Err(refusal(
+          409,
+          "Conflict: a bound image never changes; delete it and upload again",
+        )));
+      };
+      image_from_row(row)
+    }
+  };
+
+  let bytes = match bucket.get(&object_key).execute().await {
+    Ok(Some(object)) => match object.body() {
+      Some(body) => body.bytes().await.ok(),
+      None => None,
+    },
+    _ => None,
+  };
+  let Some(bytes) = bytes else {
+    console_error!("Firmware bind: reading {object_key} back failed");
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  };
+  if !put_object(bucket, &object_key, bytes, Some(pigeon_id)).await {
+    return Ok(Err(refusal(500, STORAGE_FAILED)));
+  }
+  tx.commit().await.map_err(|e| {
+    console_error!("Firmware bind commit error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+  Ok(Ok(Some(image)))
+}
+
+/// The sha256 of this flock's catalog row `firmware_id`, `None` for none. Inside the write's
+/// transaction and carrying `now()`, so a row deleted a moment ago is not found.
+async fn catalog_row_sha(
+  tx: &tokio_postgres::Transaction<'_>,
+  flock_id: &Uuid,
+  firmware_id: &Uuid,
+) -> Result<Option<String>> {
+  let rows = tx
+    .query_typed(
+      "SELECT sha256, now() AS read_at FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
+      &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware catalog row read error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  Ok(rows.first().map(|row| row.get("sha256")))
+}
+
+/// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's flock it may take, unbound
+/// or bound to it, newest first. One statement through the Postgres mirror's flock, so a row
+/// bound to another pigeon is never sent; `now()` keeps a fresh bind from being hidden by
+/// Hyperdrive's cache. Takes the pigeon's `PigeonAccess` proof, as the other pigeon reads do.
+pub async fn list_pigeon_firmware(
+  client: &Client,
+  access: &crate::helpers::PigeonAccess,
+) -> Result<Vec<FirmwareImage>> {
+  ensure_flock_firmware_table(client).await?;
+  let pigeon_id = access.pigeon_id();
+  let rows = client
+    .query_typed(
+      "SELECT ff.id, ff.flock_id, ff.version, ff.size, ff.sha256, ff.board, ff.bound_pigeon_id,
+         ff.uploaded_at, now() AS read_at
+       FROM pigeons p JOIN flock_firmware ff ON ff.flock_id = p.flock_id
+       WHERE p.id = $1 AND (ff.bound_pigeon_id IS NULL OR ff.bound_pigeon_id = $1)
+       ORDER BY ff.uploaded_at DESC;",
+      &[(&pigeon_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Pigeon firmware list error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  Ok(rows.iter().map(image_from_row).collect())
 }
 
 #[cfg(test)]
@@ -411,6 +935,259 @@ mod tests {
     assert!(!serves(None, "p1"));
   }
 
+  fn facts() -> CatalogFacts {
+    CatalogFacts {
+      pigeon_in_flock: true,
+      ..CatalogFacts::default()
+    }
+  }
+
+  fn bound(id: &str) -> Option<String> {
+    Some(id.to_string())
+  }
+
+  fn status<T: std::fmt::Debug>(result: std::result::Result<T, Refusal>) -> u16 {
+    result.unwrap_err().0
+  }
+
+  #[test]
+  fn a_new_upload_unbound_or_bound_to_a_member_is_written() {
+    assert_eq!(decide_upload(&facts(), None, None), Ok(()));
+    assert_eq!(decide_upload(&facts(), None, Some("p1")), Ok(()));
+  }
+
+  #[test]
+  fn an_upload_binding_must_name_a_pigeon_of_this_flock() {
+    assert_eq!(status(decide_upload(&facts(), None, Some(""))), 400);
+    let outsider = CatalogFacts {
+      pigeon_in_flock: false,
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&outsider, None, Some("p9"))), 400);
+  }
+
+  #[test]
+  fn a_re_upload_keeps_exactly_the_binding_the_bytes_carry() {
+    let held = CatalogFacts {
+      this_row: Some(bound("p1")),
+      ..facts()
+    };
+    assert_eq!(decide_upload(&held, Some("p1"), Some("p1")), Ok(()));
+    assert_eq!(status(decide_upload(&held, Some("p1"), None)), 409, "drop");
+    assert_eq!(
+      status(decide_upload(&held, Some("p1"), Some("p2"))),
+      409,
+      "move"
+    );
+    let unbound = CatalogFacts {
+      this_row: Some(None),
+      ..facts()
+    };
+    assert_eq!(decide_upload(&unbound, None, None), Ok(()));
+    assert_eq!(
+      status(decide_upload(&unbound, None, Some("p1"))),
+      409,
+      "add"
+    );
+  }
+
+  #[test]
+  fn a_binding_cannot_be_added_to_bytes_another_flock_holds_unbound() {
+    let elsewhere = CatalogFacts {
+      other_rows: vec![None],
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&elsewhere, None, Some("p1"))), 409);
+    assert_eq!(decide_upload(&elsewhere, None, None), Ok(()));
+  }
+
+  #[test]
+  fn bytes_bound_in_another_flock_to_the_same_pigeon_may_follow_it() {
+    let moved = CatalogFacts {
+      other_rows: vec![bound("p1")],
+      ..facts()
+    };
+    assert_eq!(decide_upload(&moved, Some("p1"), Some("p1")), Ok(()));
+    assert_eq!(status(decide_upload(&moved, Some("p1"), None)), 409);
+  }
+
+  #[test]
+  fn a_new_binding_is_refused_while_others_target_the_bytes() {
+    let targeted = CatalogFacts {
+      flock_targets: vec!["Sign 73".to_string()],
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&targeted, None, Some("p1"))), 409);
+    let outside = CatalogFacts {
+      other_targets: 1,
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&outside, None, Some("p1"))), 409);
+    let layer = CatalogFacts {
+      flock_layer: true,
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&layer, None, Some("p1"))), 409);
+    let other_layer = CatalogFacts {
+      other_layers: 1,
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&other_layer, None, Some("p1"))), 409);
+    assert_eq!(
+      decide_upload(&targeted, None, None),
+      Ok(()),
+      "unbound is today's upload"
+    );
+  }
+
+  #[test]
+  fn bytes_whose_object_alone_is_bound_stay_bound() {
+    assert_eq!(status(decide_upload(&facts(), Some("p1"), None)), 409);
+    assert_eq!(status(decide_upload(&facts(), Some("p1"), Some("p2"))), 409);
+    assert_eq!(decide_upload(&facts(), Some("p1"), Some("p1")), Ok(()));
+  }
+
+  #[test]
+  fn rows_and_metadata_that_disagree_write_nothing() {
+    let unbound = CatalogFacts {
+      this_row: Some(None),
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&unbound, Some("p2"), None)), 500);
+    let split = CatalogFacts {
+      this_row: Some(bound("p1")),
+      other_rows: vec![bound("p2")],
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&split, None, Some("p1"))), 500);
+    let held = CatalogFacts {
+      this_row: Some(bound("p1")),
+      ..facts()
+    };
+    assert_eq!(status(decide_upload(&held, Some("p2"), Some("p1"))), 500);
+  }
+
+  #[test]
+  fn metadata_an_older_dovecote_stripped_is_put_back_by_the_same_binding() {
+    let held = CatalogFacts {
+      this_row: Some(bound("p1")),
+      ..facts()
+    };
+    assert_eq!(decide_upload(&held, None, Some("p1")), Ok(()));
+    assert_eq!(status(decide_upload(&held, None, None)), 409);
+  }
+
+  fn unbound_row() -> CatalogFacts {
+    CatalogFacts {
+      this_row: Some(None),
+      ..facts()
+    }
+  }
+
+  #[test]
+  fn an_unbound_row_binds_to_a_member() {
+    assert_eq!(
+      decide_bind(&unbound_row(), None, Some(None), "p1"),
+      Ok(BindPlan::Bind)
+    );
+  }
+
+  #[test]
+  fn binding_again_to_the_same_pigeon_writes_only_to_repair() {
+    let held = CatalogFacts {
+      this_row: Some(bound("p1")),
+      ..facts()
+    };
+    assert_eq!(
+      decide_bind(&held, Some("p1"), Some(Some("p1")), "p1"),
+      Ok(BindPlan::Done)
+    );
+    assert_eq!(
+      decide_bind(&held, Some("p1"), Some(None), "p1"),
+      Ok(BindPlan::Repair)
+    );
+    assert_eq!(
+      status(decide_bind(&held, Some("p1"), Some(Some("p2")), "p1")),
+      500
+    );
+  }
+
+  #[test]
+  fn a_bound_row_never_moves() {
+    let held = CatalogFacts {
+      this_row: Some(bound("p2")),
+      ..facts()
+    };
+    assert_eq!(
+      status(decide_bind(&held, Some("p2"), Some(Some("p2")), "p1")),
+      409
+    );
+  }
+
+  #[test]
+  fn a_bind_is_refused_when_it_would_strand_others() {
+    let outsider = CatalogFacts {
+      pigeon_in_flock: false,
+      ..unbound_row()
+    };
+    assert_eq!(status(decide_bind(&outsider, None, Some(None), "p9")), 400);
+    let elsewhere = CatalogFacts {
+      other_rows: vec![None],
+      ..unbound_row()
+    };
+    assert_eq!(status(decide_bind(&elsewhere, None, Some(None), "p1")), 409);
+    let layer = CatalogFacts {
+      flock_layer: true,
+      ..unbound_row()
+    };
+    let (code, message) = decide_bind(&layer, None, Some(None), "p1").unwrap_err();
+    assert_eq!(code, 409);
+    assert!(message.contains("this flock's config"), "{message}");
+  }
+
+  #[test]
+  fn a_bind_refusal_names_who_still_targets_the_image() {
+    let targeted = CatalogFacts {
+      flock_targets: vec!["Sign 73".to_string()],
+      other_targets: 1,
+      ..unbound_row()
+    };
+    let (code, message) = decide_bind(&targeted, None, Some(None), "p1").unwrap_err();
+    assert_eq!(code, 409);
+    assert!(
+      message.starts_with("Conflict: still the firmware target of Sign 73 and 1 pigeon outside"),
+      "{message}"
+    );
+  }
+
+  #[test]
+  fn a_bind_needs_the_stored_bytes_and_agreeing_metadata() {
+    assert_eq!(status(decide_bind(&unbound_row(), None, None, "p1")), 409);
+    assert_eq!(
+      status(decide_bind(&unbound_row(), None, Some(Some("p2")), "p1")),
+      500
+    );
+    assert_eq!(
+      decide_bind(&unbound_row(), None, Some(Some("p1")), "p1"),
+      Ok(BindPlan::Bind)
+    );
+  }
+
+  #[test]
+  fn a_target_list_names_five_then_counts() {
+    let names: Vec<String> = (1..=7).map(|n| n.to_string()).collect();
+    assert_eq!(target_list(&names, false, 0), "1, 2, 3, 4, 5 and 2 more");
+    assert_eq!(
+      target_list(&names[..1], true, 0),
+      "1 and this flock's config"
+    );
+    assert_eq!(target_list(&[], false, 2), "2 pigeons outside this flock");
+    assert_eq!(
+      target_list(&names[..2], true, 1),
+      "1, 2, this flock's config and 1 pigeon outside this flock"
+    );
+  }
+
   #[test]
   fn the_lock_key_is_the_first_sixteen_hex_digits() {
     let sha = "1234abcd000000010000000000000000000000000000000000000000000000ff";
@@ -423,5 +1200,232 @@ mod tests {
       "a sign is not hex"
     );
     assert_eq!(catalog_lock_key("zzzzzzzzzzzzzzzzzz"), None);
+  }
+}
+
+/// The catalog statements against the dev Postgres, as [`super::rule_store`]'s `pg` tests run
+/// them. R2 is not reached here: the bytes' half of each write is staging's to prove.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pg {
+  use super::*;
+  use crate::helpers::PigeonAccess;
+  use crate::helpers::rule_store::pg::{
+    Scratch, new_flock, new_pigeon, pid, run, wait_until_blocked,
+  };
+
+  const SHA: &str = "1234abcd00000000000000000000000000000000000000000000000000000000";
+
+  async fn image(client: &Client, flock: Uuid, sha: &str, bound: Option<&str>) -> Uuid {
+    client
+      .query_one(
+        "INSERT INTO flock_firmware (flock_id, version, size, sha256, board, bound_pigeon_id)
+         VALUES ($1, '1.0.0', 10, $2, 'nrf9160', $3) RETURNING id",
+        &[&flock, &sha, &bound],
+      )
+      .await
+      .expect("image")
+      .get(0)
+  }
+
+  async fn target(client: &Client, pigeon: &str, sha: &str) {
+    let config =
+      serde_json::json!({"firmware": {"version": "1.0.0", "size": 10, "sha256": sha}}).to_string();
+    client
+      .execute(
+        "INSERT INTO pigeon_shadow (id, updated_at, target_config) VALUES ($1, 0, $2::text::jsonb)",
+        &[&pigeon, &config],
+      )
+      .await
+      .expect("shadow");
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn the_facts_read_every_row_target_and_layer_of_the_image() {
+    run(async {
+      let db = Scratch::new("firmware_facts").await;
+      let mut client = db.client().await;
+      let here = new_flock(&client, None).await;
+      let there = new_flock(&client, None).await;
+      for (flock, id) in [(here, "p1"), (here, "p2"), (there, "p3")] {
+        new_pigeon(&client, flock, id).await;
+      }
+      client
+        .execute("UPDATE pigeons SET name = 'Sign 73' WHERE id = 'p2'", &[])
+        .await
+        .expect("name");
+      image(&client, here, SHA, None).await;
+      image(&client, there, SHA, None).await;
+      target(&client, "p1", SHA).await;
+      target(&client, "p2", SHA).await;
+      target(&client, "p3", SHA).await;
+      let layer = serde_json::json!({"firmware": {"version": "1.0.0", "size": 10, "sha256": SHA}})
+        .to_string();
+      client
+        .execute(
+          "UPDATE flocks SET target_config = $2::text::jsonb WHERE id = $1",
+          &[&there, &layer],
+        )
+        .await
+        .expect("layer");
+
+      let tx = client.transaction().await.expect("begin");
+      let facts = read_catalog_facts(&tx, &here, SHA, Some("p1"))
+        .await
+        .expect("facts");
+      assert_eq!(
+        facts,
+        CatalogFacts {
+          this_row: Some(None),
+          other_rows: vec![None],
+          pigeon_in_flock: true,
+          flock_targets: vec!["Sign 73".to_string()],
+          other_targets: 1,
+          flock_layer: false,
+          other_layers: 1,
+        },
+        "the named pigeon's own target is left out"
+      );
+      let none = read_catalog_facts(&tx, &here, SHA, None)
+        .await
+        .expect("facts");
+      assert_eq!(none.flock_targets.len(), 2);
+      assert!(!none.pigeon_in_flock);
+      drop(tx);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn the_upsert_fence_refuses_a_dropped_or_moved_binding() {
+    run(async {
+      let db = Scratch::new("firmware_fence").await;
+      let mut client = db.client().await;
+      let flock = new_flock(&client, None).await;
+      new_pigeon(&client, flock, "p1").await;
+      new_pigeon(&client, flock, "p2").await;
+      image(&client, flock, SHA, Some("p1")).await;
+
+      let tx = client.transaction().await.expect("begin");
+      let write = |bound| write_catalog_row(&tx, &flock, "1.0.1", 10, SHA, "nrf9160", bound);
+      assert_eq!(write(None).await.expect("write"), None, "drop");
+      assert_eq!(write(Some("p2")).await.expect("write"), None, "move");
+      let same = write(Some("p1"))
+        .await
+        .expect("write")
+        .expect("same binding");
+      assert_eq!(
+        (same.version.as_str(), same.bound_pigeon_id.as_deref()),
+        ("1.0.1", Some("p1"))
+      );
+      drop(tx);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_pigeon_lists_only_unbound_rows_and_its_own() {
+    run(async {
+      let db = Scratch::new("firmware_pigeon_list").await;
+      let client = db.client().await;
+      let flock = new_flock(&client, None).await;
+      new_pigeon(&client, flock, "p1").await;
+      new_pigeon(&client, flock, "p2").await;
+      let open = image(&client, flock, "aa", None).await;
+      let own = image(&client, flock, "bb", Some("p1")).await;
+      image(&client, flock, "cc", Some("p2")).await;
+
+      let listed = list_pigeon_firmware(&client, &PigeonAccess::from_demo_allowlist("p1"))
+        .await
+        .expect("list");
+      let mut ids: Vec<Uuid> = listed.iter().map(|image| image.id).collect();
+      ids.sort();
+      let mut want = vec![open, own];
+      want.sort();
+      assert_eq!(ids, want);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_row_is_found_only_through_its_own_flock() {
+    run(async {
+      let db = Scratch::new("firmware_row_flock").await;
+      let mut client = db.client().await;
+      let here = new_flock(&client, None).await;
+      let there = new_flock(&client, None).await;
+      let row = image(&client, there, SHA, None).await;
+      let tx = client.transaction().await.expect("begin");
+      assert_eq!(catalog_row_sha(&tx, &here, &row).await.expect("read"), None);
+      assert_eq!(
+        catalog_row_sha(&tx, &there, &row)
+          .await
+          .expect("read")
+          .as_deref(),
+        Some(SHA)
+      );
+      drop(tx);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_deleted_pigeon_takes_its_bound_rows_and_nothing_else() {
+    run(async {
+      let db = Scratch::new("firmware_cascade").await;
+      let client = db.client().await;
+      let flock = new_flock(&client, None).await;
+      new_pigeon(&client, flock, "p1").await;
+      new_pigeon(&client, flock, "p2").await;
+      image(&client, flock, "aa", None).await;
+      image(&client, flock, "bb", Some("p1")).await;
+      image(&client, flock, "cc", Some("p2")).await;
+      client
+        .execute("DELETE FROM pigeons WHERE id = 'p1'", &[])
+        .await
+        .expect("delete");
+      let left: Vec<String> = client
+        .query("SELECT sha256 FROM flock_firmware ORDER BY sha256", &[])
+        .await
+        .expect("rows")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+      assert_eq!(left, ["aa", "cc"]);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_second_write_of_one_image_waits_for_the_first() {
+    run(async {
+      let db = Scratch::new("firmware_lock").await;
+      let mut first = db.client().await;
+      let key = catalog_lock_key(SHA).expect("hex");
+      let tx = first.transaction().await.expect("begin");
+      lock_catalog_image(&tx, key).await.expect("lock");
+
+      let mut second = db.client().await;
+      let second_pid = pid(&second).await;
+      let waiter = tokio::spawn(async move {
+        let tx = second.transaction().await.expect("begin");
+        lock_catalog_image(&tx, key).await.expect("lock");
+      });
+      wait_until_blocked(second_pid).await;
+      tx.commit().await.expect("commit");
+      waiter.await.expect("second write ran");
+      drop(first);
+      db.drop().await;
+    });
   }
 }

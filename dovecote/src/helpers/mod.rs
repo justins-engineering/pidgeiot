@@ -197,8 +197,10 @@ pub use firmware::ensure_flock_firmware_table;
 pub use firmware::firmware_object_key;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;
-pub use firmware::upsert_flock_firmware;
-pub use firmware::{assign_check, catalog_lock_key, get_catalog_entry, lock_catalog_image, serves};
+pub use firmware::{
+  assign_check, bind_firmware, catalog_lock_key, get_catalog_entry, list_pigeon_firmware,
+  lock_catalog_image, serves, upload_firmware,
+};
 
 mod ops_probe;
 pub use ops_probe::probe_kratos_health;
