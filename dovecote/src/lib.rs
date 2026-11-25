@@ -3994,6 +3994,71 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
       },
     )
+    .delete_async(
+      "/flocks/:flock_id/firmware/:firmware_id",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(flock_id) = ctx
+          .param("flock_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Flock ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(firmware_id) = ctx
+          .param("firmware_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Firmware ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
+          console_error!("Failed to bind FIRMWARE_BUCKET");
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+        let mut client = client;
+        let Ok(access) = crate::helpers::authorize_flock(
+          &client,
+          &flock_id.to_string(),
+          &principal,
+          crate::helpers::FlockAction::Manage,
+        )
+        .await
+        else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if access.is_none() {
+          return Response::error("Forbidden: Only flock managers can delete firmware", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        match crate::helpers::delete_firmware(&mut client, &bucket, &flock_id, &firmware_id).await
+        {
+          Ok(Ok(Some(()))) => Response::empty()?.with_cors(&cors),
+          Ok(Ok(None)) => Response::error("Not Found: no such image in this flock's catalog", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Ok(Err((status, message))) => Response::error(message, status).unwrap().with_cors(&cors),
+          Err(_) => Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors),
+        }
+      },
+    )
     .get_async(
       "/pigeons/:pigeon_id/firmware",
       |req, ctx: RouteContext<()>| async move {

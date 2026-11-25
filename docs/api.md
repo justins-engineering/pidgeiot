@@ -68,6 +68,7 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`POST /flocks/:flock_id/firmware`](#post-flocksflock_idfirmware) | flock: manage | Upload an image into the flock's firmware catalog |
 | [`GET /flocks/:flock_id/firmware`](#get-flocksflock_idfirmware) | flock: view | List the flock's firmware catalog |
 | [`PUT /flocks/:flock_id/firmware/:firmware_id/binding`](#put-flocksflock_idfirmwarefirmware_idbinding) | flock: manage | Bind an unbound catalog image to one pigeon |
+| [`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id) | flock: manage | Delete a catalog image no pigeon of the flock targets |
 | [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware) | member | List the catalog images this pigeon may take |
 | [`GET /flocks/:flock_id/config`](#get-flocksflock_idconfig) | flock: view | Read the config layer every member inherits |
 | [`PUT /flocks/:flock_id/config`](#put-flocksflock_idconfig) | flock: manage | Replace the flock's config layer and send it to every member |
@@ -265,8 +266,9 @@ models above; dev and production don't set these vars, so it's a no-op there.
 
 ## Error conventions
 
-- Success responses are JSON (except `DELETE /pigeons/:pigeon_id`, which returns an empty body,
-  and the device log-chunk POST, which returns an empty body).
+- Success responses are JSON (except `DELETE /pigeons/:pigeon_id` and
+  `DELETE /flocks/:flock_id/firmware/:firmware_id`, which return an empty body, and the device
+  log-chunk POST, which returns an empty body).
 - Error responses are **plain text**, not JSON — read `response.text()`, not
   `response.json()`, when handling a non-2xx status.
 - Status codes used throughout: `400` (malformed JSON, missing/invalid path param, empty or
@@ -518,7 +520,7 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 | Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | no | no |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
-| Org-owned flocks: manage (create pigeons, upload and bind firmware, create alerts, be a transfer target) | yes | yes | no |
+| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, create alerts, be a transfer target) | yes | yes | no |
 | Org-shared pigeons: member-level routes (read, shadow get/put, telemetry, logs) | yes | yes | yes |
 | Org-shared pigeons: owner-level routes (delete, token refresh, ACL changes, shell) | yes | yes | no |
 | View billing overview (`GET /orgs/:id/billing`) | yes | yes | yes |
@@ -1468,6 +1470,10 @@ deletes its Postgres mirror row. Returns `200` with an empty body. As noted abov
 empty. For a `Nidd` pigeon the wipe includes its claim and downlink state, and its IMEI can be
 registered again; see [NIDD SIM changes and deletion](#nidd-sim-changes-and-deletion).
 
+Firmware catalog rows bound to the pigeon go with its Postgres row. Their R2 objects keep the
+binding, so those bytes can be uploaded again only bound to the same pigeon id, and no route
+deletes them.
+
 #### `POST /pigeons/batch`
 
 **Auth:** member (per pigeon)
@@ -1828,7 +1834,10 @@ matches against a pigeon's own `board`.
 `bound_pigeon_id` binds the image to that pigeon of this flock: use it for an image built with
 one pigeon's endpoint and token. The R2 object is stored with the same id as its
 `bound_pigeon_id` metadata. **A binding is never dropped, moved or added by a re-upload**: the
-same bytes uploaded again must state exactly the binding they carry. Binding an unbound row is
+same bytes uploaded again must state exactly the binding they carry. To change one, delete every
+catalog row holding the bytes
+([`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id))
+and upload again. Binding an unbound row is
 [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding).
 
 - `400` if `version` or `board` is missing/empty, or the body is empty.
@@ -1919,6 +1928,37 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
 - `409` when R2 no longer holds the bytes: upload them again first.
 - `500` when the R2 metadata names a pigeon the row does not (nothing is written), or storage
   failed.
+
+#### `DELETE /flocks/:flock_id/firmware/:firmware_id`
+
+**Auth:** flock: manage
+
+Deletes one row of the flock's catalog. The R2 object goes with it only when no other catalog
+row, in any flock, holds the same bytes. Returns `200` with an empty body; build the dashboard's
+list by dropping the row, not by reading the list again, which can answer the old list for about
+a minute.
+
+```sh
+curl -s -X DELETE https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id> \
+  -H 'Cookie: ory_kratos_session=<session_token>'
+```
+
+Refused with nothing deleted:
+
+- `400` for a malformed id; `403` if the caller does not manage the flock; `404` for a row that
+  is not in this flock's catalog.
+- `409` while a pigeon of this flock, or this flock's config, names the image as its firmware
+  target, naming the pigeons (at most five) and the config: assign another image first.
+- `409` when this is the last row holding the bytes and pigeons outside this flock still target
+  them: deleting it would remove bytes they download.
+- `500` "delete aborted before completion -- retry is safe" when R2 refused the delete; the row
+  is kept.
+
+The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target.
+That mirror is written best effort, so a target whose mirror write failed is not seen; such a
+pigeon then gets `404` for the image and keeps its running image. The delete does not look at
+what a device runs: a device never needs the server's bytes for its running image, and rolling
+back to a deleted image takes a re-upload.
 
 #### `GET /pigeons/:pigeon_id/firmware`
 

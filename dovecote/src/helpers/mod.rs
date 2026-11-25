@@ -198,8 +198,8 @@ pub use firmware::firmware_object_key;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;
 pub use firmware::{
-  assign_check, bind_firmware, catalog_lock_key, get_catalog_entry, list_pigeon_firmware,
-  lock_catalog_image, serves, upload_firmware,
+  assign_check, bind_firmware, catalog_lock_key, delete_firmware, get_catalog_entry,
+  list_pigeon_firmware, lock_catalog_image, serves, upload_firmware,
 };
 
 mod ops_probe;

@@ -831,6 +831,136 @@ async fn catalog_row_sha(
   Ok(rows.first().map(|row| row.get("sha256")))
 }
 
+/// What still names an image as one of its catalog rows is deleted, from the delete's own
+/// `RETURNING`, whose subqueries see the rows as they were before it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteFacts {
+  /// Names of this flock's pigeons whose target is the image.
+  pub flock_targets: Vec<String>,
+  /// How many pigeons outside this flock target it.
+  pub other_targets: i64,
+  /// Whether this flock's layer names it.
+  pub flock_layer: bool,
+  /// How many other flocks' layers name it.
+  pub other_layers: i64,
+  /// How many other catalog rows, in any flock, hold the same bytes.
+  pub other_rows: i64,
+}
+
+/// Whether a catalog row may be deleted, and `Ok(true)` when its bytes go too. This flock's
+/// pigeons and layer always hold it. Pigeons elsewhere download by sha256, not through this row,
+/// so they hold it only when it is the last row and its bytes would go.
+pub fn decide_delete(facts: &DeleteFacts) -> std::result::Result<bool, Refusal> {
+  if !facts.flock_targets.is_empty() || facts.flock_layer {
+    let list = target_list(&facts.flock_targets, facts.flock_layer, 0);
+    return Err(still_targeted(&list, "assign another image first"));
+  }
+  let last = facts.other_rows == 0;
+  if last && facts.other_targets + facts.other_layers > 0 {
+    return Err(refusal(
+      409,
+      "Conflict: pigeons outside this flock still download this image",
+    ));
+  }
+  Ok(last)
+}
+
+/// Deletes this flock's row `firmware_id` inside `tx` and answers what still names its bytes,
+/// `None` for no such row.
+async fn delete_catalog_row(
+  tx: &tokio_postgres::Transaction<'_>,
+  flock_id: &Uuid,
+  firmware_id: &Uuid,
+) -> Result<Option<DeleteFacts>> {
+  let rows = tx
+    .query_typed(
+      "DELETE FROM flock_firmware WHERE id = $1 AND flock_id = $2
+       RETURNING
+         (SELECT COALESCE(json_agg(COALESCE(p.name, p.id) ORDER BY p.name), '[]')::text
+          FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+          WHERE p.flock_id = $2
+            AND s.target_config #>> '{firmware,sha256}' = flock_firmware.sha256)
+           AS flock_targets,
+         (SELECT count(*) FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+          WHERE p.flock_id <> $2
+            AND s.target_config #>> '{firmware,sha256}' = flock_firmware.sha256)
+           AS other_targets,
+         EXISTS (SELECT 1 FROM flocks f WHERE f.id = $2
+           AND f.target_config #>> '{firmware,sha256}' = flock_firmware.sha256) AS flock_layer,
+         (SELECT count(*) FROM flocks f WHERE f.id <> $2
+           AND f.target_config #>> '{firmware,sha256}' = flock_firmware.sha256) AS other_layers,
+         (SELECT count(*) FROM flock_firmware o
+          WHERE o.sha256 = flock_firmware.sha256 AND o.id <> flock_firmware.id) AS other_rows;",
+      &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware catalog delete error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  let Some(row) = rows.first() else {
+    return Ok(None);
+  };
+  let targets_text: String = row.get("flock_targets");
+  Ok(Some(DeleteFacts {
+    flock_targets: serde_json::from_str(&targets_text)
+      .map_err(|e| Error::RustError(e.to_string()))?,
+    other_targets: row.get("other_targets"),
+    flock_layer: row.get("flock_layer"),
+    other_layers: row.get("other_layers"),
+    other_rows: row.get("other_rows"),
+  }))
+}
+
+/// Deletes this flock's catalog row `firmware_id` under its image's lock, by [`decide_delete`],
+/// and the R2 object with it when no other row anywhere holds the bytes. The object goes before
+/// the commit, so with the lock held no upload can store the bytes again in between; a failed
+/// delete of it rolls the row back. `Ok(Ok(None))` is an unknown row.
+pub async fn delete_firmware(
+  client: &mut Client,
+  bucket: &Bucket,
+  flock_id: &Uuid,
+  firmware_id: &Uuid,
+) -> Result<std::result::Result<Option<()>, Refusal>> {
+  ensure_flock_firmware_table(client).await?;
+  crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
+  let tx = client.transaction().await.map_err(|e| {
+    console_error!("Firmware delete transaction error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+
+  let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
+    return Ok(Ok(None));
+  };
+  let Some(lock_key) = catalog_lock_key(&sha256) else {
+    return Err(Error::RustError("catalog sha256 is not hex".into()));
+  };
+  lock_catalog_image(&tx, lock_key).await?;
+  let Some(facts) = delete_catalog_row(&tx, flock_id, firmware_id).await? else {
+    return Ok(Ok(None));
+  };
+  let remove_bytes = match decide_delete(&facts) {
+    Ok(remove_bytes) => remove_bytes,
+    Err(refused) => return Ok(Err(refused)),
+  };
+
+  if remove_bytes {
+    let object_key = firmware_object_key(&sha256);
+    if let Err(e) = bucket.delete(&object_key).await {
+      console_error!("Firmware object delete error for {object_key}: {e}");
+      return Ok(Err(refusal(
+        500,
+        "Internal Server Error: delete aborted before completion -- retry is safe",
+      )));
+    }
+  }
+  tx.commit().await.map_err(|e| {
+    console_error!("Firmware delete commit error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+  Ok(Ok(Some(())))
+}
+
 /// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's flock it may take, unbound
 /// or bound to it, newest first. One statement through the Postgres mirror's flock, so a row
 /// bound to another pigeon is never sent; `now()` keeps a fresh bind from being hidden by
@@ -1174,6 +1304,74 @@ mod tests {
   }
 
   #[test]
+  fn an_image_nothing_names_is_deleted_with_its_last_bytes() {
+    assert_eq!(decide_delete(&DeleteFacts::default()), Ok(true));
+    let shared = DeleteFacts {
+      other_rows: 1,
+      ..DeleteFacts::default()
+    };
+    assert_eq!(
+      decide_delete(&shared),
+      Ok(false),
+      "another row keeps the bytes"
+    );
+  }
+
+  #[test]
+  fn a_delete_is_refused_while_this_flock_names_the_image() {
+    let targeted = DeleteFacts {
+      flock_targets: vec!["Sign 73".to_string()],
+      other_rows: 1,
+      ..DeleteFacts::default()
+    };
+    let (code, message) = decide_delete(&targeted).unwrap_err();
+    assert_eq!(code, 409);
+    assert_eq!(
+      message,
+      "Conflict: still the firmware target of Sign 73; assign another image first"
+    );
+    let layer = DeleteFacts {
+      flock_layer: true,
+      other_rows: 1,
+      ..DeleteFacts::default()
+    };
+    let (code, message) = decide_delete(&layer).unwrap_err();
+    assert_eq!(code, 409);
+    assert!(message.contains("this flock's config"), "{message}");
+  }
+
+  #[test]
+  fn pigeons_elsewhere_hold_only_the_last_row() {
+    let outside = DeleteFacts {
+      other_targets: 1,
+      ..DeleteFacts::default()
+    };
+    assert_eq!(status(decide_delete(&outside)), 409);
+    let other_layer = DeleteFacts {
+      other_layers: 1,
+      ..DeleteFacts::default()
+    };
+    assert_eq!(status(decide_delete(&other_layer)), 409);
+    let shared = DeleteFacts {
+      other_targets: 1,
+      other_rows: 1,
+      ..DeleteFacts::default()
+    };
+    assert_eq!(decide_delete(&shared), Ok(false));
+  }
+
+  #[test]
+  fn a_delete_refusal_names_at_most_five_pigeons() {
+    let crowd = DeleteFacts {
+      flock_targets: (1..=8).map(|n| n.to_string()).collect(),
+      ..DeleteFacts::default()
+    };
+    let (_, message) = decide_delete(&crowd).unwrap_err();
+    assert!(message.contains("1, 2, 3, 4, 5 and 3 more;"), "{message}");
+    assert!(!message.contains('6'), "{message}");
+  }
+
+  #[test]
   fn a_target_list_names_five_then_counts() {
     let names: Vec<String> = (1..=7).map(|n| n.to_string()).collect();
     assert_eq!(target_list(&names, false, 0), "1, 2, 3, 4, 5 and 2 more");
@@ -1369,6 +1567,49 @@ mod pg {
           .expect("read")
           .as_deref(),
         Some(SHA)
+      );
+      drop(tx);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_delete_returns_what_still_names_the_image_from_before_it() {
+    run(async {
+      let db = Scratch::new("firmware_delete").await;
+      let mut client = db.client().await;
+      let here = new_flock(&client, None).await;
+      let there = new_flock(&client, None).await;
+      new_pigeon(&client, here, "p1").await;
+      new_pigeon(&client, there, "p2").await;
+      let row = image(&client, here, SHA, None).await;
+      let other = image(&client, there, SHA, None).await;
+      target(&client, "p1", SHA).await;
+      target(&client, "p2", SHA).await;
+
+      let tx = client.transaction().await.expect("begin");
+      let facts = delete_catalog_row(&tx, &here, &row)
+        .await
+        .expect("delete")
+        .expect("row found");
+      assert_eq!(
+        facts,
+        DeleteFacts {
+          flock_targets: vec!["p1".to_string()],
+          other_targets: 1,
+          flock_layer: false,
+          other_layers: 0,
+          other_rows: 1,
+        }
+      );
+      assert_eq!(
+        delete_catalog_row(&tx, &here, &other)
+          .await
+          .expect("delete"),
+        None,
+        "another flock's row is not found through this one"
       );
       drop(tx);
       drop(client);
