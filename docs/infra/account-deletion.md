@@ -156,9 +156,12 @@ Eight things survive it. Each needs a deliberate decision rather than a flag.
   be cleared short of deleting and recreating that pigeon. The plan prints
   one line per such grant.
 - **R2 firmware bytes.** Objects are content-addressed at
-  `firmware/<sha256>.bin` and shared across flocks; no route deletes them, and
-  the Privacy Policy says as much. Removing one is safe only once no
-  `flock_firmware` row in that environment still names that hash.
+  `firmware/<sha256>.bin` and shared across flocks.
+  `DELETE /flocks/:flock_id/firmware/:firmware_id` removes the bytes with the
+  last catalog row that names them. Bytes whose rows went with a deleted flock
+  or pigeon (both cascade) stay, with no row and no route to delete them.
+  Removing one is safe only once no `flock_firmware` row in that environment
+  still names that hash.
 - **Kratos `courier_messages`.** The table keys on the recipient address, not
   on an identity, so every verification and recovery mail ever queued for the
   address survives the identity. Removing those is a direct write against the
