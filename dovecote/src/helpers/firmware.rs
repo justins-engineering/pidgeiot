@@ -1648,6 +1648,59 @@ mod pg {
 
   #[test]
   #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_flock_write_waits_on_an_upload_of_its_image_without_a_deadlock() {
+    run(async {
+      let db = Scratch::new("firmware_lock_order").await;
+      let mut uploader = db.client().await;
+      let flock = new_flock(&uploader, None).await;
+
+      // An upload's database half: the image's lock, then its row, which key-shares the flock.
+      let upload = uploader.transaction().await.expect("begin");
+      lock_catalog_image(&upload, catalog_lock_key(SHA).expect("hex"))
+        .await
+        .expect("lock");
+      write_catalog_row(&upload, &flock, "1.0.0", 10, SHA, "nrf9160", None)
+        .await
+        .expect("write")
+        .expect("row");
+
+      let mut writer = db.client().await;
+      let writer_pid = pid(&writer).await;
+      let layer = serde_json::json!({"firmware": {"version": "1.0.0", "size": 10, "sha256": SHA}})
+        .to_string();
+      let write = tokio::spawn(async move {
+        crate::helpers::flock_config::write_flock_config(
+          &mut writer,
+          &flock,
+          &layer,
+          0,
+          Some(SHA),
+          |_, image_board, image_bound| {
+            assert_eq!(
+              image_board,
+              Some(Some("nrf9160")),
+              "the committed upload is seen"
+            );
+            assert!(!image_bound);
+            Ok(())
+          },
+        )
+        .await
+        .expect("write")
+        .expect("not refused")
+        .expect("flock found")
+        .config_version
+      });
+      wait_until_blocked(writer_pid).await;
+      upload.commit().await.expect("commit");
+      assert_eq!(write.await.expect("flock write"), 1);
+      drop(uploader);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
   fn a_second_write_of_one_image_waits_for_the_first() {
     run(async {
       let db = Scratch::new("firmware_lock").await;
