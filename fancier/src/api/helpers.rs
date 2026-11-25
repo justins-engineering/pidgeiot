@@ -112,6 +112,20 @@ pub async fn fetch_json_any_status(
 /// doesn't currently check the header. The response is still JSON, so
 /// `Accept: application/json` stays.
 pub async fn fetch_bytes(method: &str, path: &str, body: &[u8]) -> Option<Response> {
+  let response = fetch_bytes_any_status(method, path, body).await?;
+
+  if !response.ok() {
+    error!("{method} {path} failed with status: {}", response.status());
+    return None;
+  }
+
+  Some(response)
+}
+
+/// Like `fetch_bytes`, but hands back the `Response` whatever its status, as
+/// `fetch_json_any_status` does for JSON: the firmware upload shows the
+/// server's refusal text, which names why a binding was refused.
+pub async fn fetch_bytes_any_status(method: &str, path: &str, body: &[u8]) -> Option<Response> {
   let Ok(headers) = Headers::new() else {
     error!("Failed to create fetch headers!");
     return None;
@@ -122,12 +136,5 @@ pub async fn fetch_bytes(method: &str, path: &str, body: &[u8]) -> Option<Respon
     .ok()?;
 
   let array = js_sys::Uint8Array::from(body);
-  let response = dispatch(method, path, headers, Some(array.as_ref())).await?;
-
-  if !response.ok() {
-    error!("{method} {path} failed with status: {}", response.status());
-    return None;
-  }
-
-  Some(response)
+  dispatch(method, path, headers, Some(array.as_ref())).await
 }

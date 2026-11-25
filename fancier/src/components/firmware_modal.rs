@@ -40,7 +40,9 @@ fn extract_firmware_target(config: &JsonString) -> Option<FirmwareTarget> {
 /// itself instead of failing with a bare 400 -- dovecote still enforces
 /// the real check server-side regardless, so this being wrong in some edge
 /// case (e.g. stale client state) can't itself cause an incorrect
-/// assignment, only an avoidable failed request.
+/// assignment, only an avoidable failed request. A binding to one pigeon
+/// is not mirrored here: the server sends this pigeon no row bound to
+/// another, and refuses one if it is assigned anyway.
 fn boards_compatible(pigeon_board: Option<&str>, image_board: Option<&str>) -> bool {
   match (pigeon_board, image_board) {
     (Some(p), Some(i)) => p == i,
@@ -75,6 +77,31 @@ fn merge_firmware_target(
   Ok(value)
 }
 
+/// Whether `image` carries a binding to this pigeon, which the row shows as a
+/// "This pigeon only" badge.
+fn bound_here(image: &FirmwareImage, pigeon_id: &str) -> bool {
+  image.bound_pigeon_id.as_deref() == Some(pigeon_id)
+}
+
+/// Why this pigeon's page offers no Delete for an image, if it does not: the
+/// image is this pigeon's assigned target (the server refuses it too), or the
+/// image its device reports running, whose bytes a rollback would need again.
+fn delete_blocked(
+  sha256: &str,
+  target: Option<&FirmwareTarget>,
+  current: Option<&FirmwareTarget>,
+) -> Option<&'static str> {
+  if target.is_some_and(|t| t.sha256 == sha256) {
+    return Some("This pigeon's assigned target; assign another image before deleting it.");
+  }
+  if current.is_some_and(|c| c.sha256 == sha256) {
+    return Some(
+      "This pigeon runs this image; rolling back to it after a delete needs a re-upload.",
+    );
+  }
+  None
+}
+
 /// Owner-gated firmware upload + per-pigeon assignment. Rendered
 /// conditionally by the caller rather than a native `<dialog>`, per the
 /// reset-sensitive modal pattern in CLAUDE.md: the selected file,
@@ -85,7 +112,13 @@ fn merge_firmware_target(
 /// /flocks/:flock_id/firmware`) since firmware images are catalogued
 /// per-flock, not per-pigeon (`capsules::FirmwareImage`'s doc comment) --
 /// this pigeon's own "Upload Firmware" button is just a convenient place to
-/// reach the flock's catalog from. Assignment goes through the existing
+/// reach the flock's catalog from. An upload is bound to this pigeon by
+/// default, since an image built with its token belongs to it alone. The list
+/// is this pigeon's own (`api::firmware::list_for_pigeon`): the flock's
+/// unbound images and those bound to it, never another pigeon's. Delete
+/// removes a row from the flock's catalog after an inline confirm and drops
+/// it from the local list; the list is never read again to confirm a write
+/// (Hyperdrive's cache could answer the old one). Assignment goes through the existing
 /// shadow `PUT` (`api::pigeons::update_shadow`) with a merged
 /// `target_config.firmware` -- there is no separate "assign firmware"
 /// endpoint. `dovecote` never trusts a
@@ -111,10 +144,14 @@ pub fn FirmwareModal(
   let mut images: Signal<Option<Vec<FirmwareImage>>> = use_signal(|| None);
   let mut images_error = use_signal(|| false);
 
-  use_resource(move || async move {
-    match api::firmware::list(flock_id).await {
-      Some(list) => images.set(Some(list)),
-      None => images_error.set(true),
+  let list_pigeon_id = pigeon_id.clone();
+  use_resource(move || {
+    let pigeon_id = list_pigeon_id.clone();
+    async move {
+      match api::firmware::list_for_pigeon(&pigeon_id).await {
+        Some(list) => images.set(Some(list)),
+        None => images_error.set(true),
+      }
     }
   });
 
@@ -128,9 +165,15 @@ pub fn FirmwareModal(
   let mut is_uploading = use_signal(|| false);
   let mut upload_error = use_signal(|| Option::<String>::None);
   let mut upload_result: Signal<Option<FirmwareImage>> = use_signal(|| None);
+  // Checked by default: an image built with this pigeon's token is this pigeon's alone.
+  let mut bind_to_pigeon = use_signal(|| true);
 
   let mut assigning_id: Signal<Option<Uuid>> = use_signal(|| None);
   let mut assign_error = use_signal(|| Option::<String>::None);
+
+  let mut confirming_delete: Signal<Option<Uuid>> = use_signal(|| None);
+  let mut deleting_id: Signal<Option<Uuid>> = use_signal(|| None);
+  let mut delete_error = use_signal(|| Option::<String>::None);
 
   rsx! {
     div {
@@ -300,6 +343,21 @@ pub fn FirmwareModal(
             }
           }
 
+          div {
+            label { class: "label cursor-pointer justify-start gap-2",
+              input {
+                r#type: "checkbox",
+                class: "checkbox checkbox-sm",
+                checked: bind_to_pigeon(),
+                onchange: move |evt: Event<FormData>| bind_to_pigeon.set(evt.checked()),
+              }
+              span { class: "text-sm", "Built for this pigeon only (its credentials are in the image)" }
+            }
+            p { class: "text-xs text-base-content/60 mt-1",
+              "A binding cannot be undone: only this pigeon can be assigned the image or download it. To change it, delete the image and upload it again."
+            }
+          }
+
           if let Some(err) = upload_error.read().as_ref() {
             p { class: "text-error text-xs", "⚠️ {err}" }
           }
@@ -324,31 +382,40 @@ pub fn FirmwareModal(
             class: "btn btn-primary btn-sm self-start",
             disabled: selected_bytes.read().is_none() || version_input.read().trim().is_empty()
                 || board_input.read().trim().is_empty() || is_uploading() || is_hashing(),
-            onclick: move |_| {
-                let bytes = selected_bytes.read().clone();
-                let version = version_input.read().trim().to_string();
-                let board = board_input.read().trim().to_string();
-                async move {
-                    let Some(bytes) = bytes else {
-                        return;
-                    };
-                    is_uploading.set(true);
-                    upload_error.set(None);
-                    match api::firmware::upload(flock_id, &version, &board, &bytes).await {
-                        Some(image) => {
-                            is_uploading.set(false);
-                            upload_result.set(Some(image.clone()));
-                            if let Some(list) = images.write().as_mut() {
-                                list.retain(|existing| existing.sha256 != image.sha256);
-                                list.insert(0, image);
+            onclick: {
+                let pigeon_id = pigeon_id.clone();
+                move |_| {
+                    let bytes = selected_bytes.read().clone();
+                    let version = version_input.read().trim().to_string();
+                    let board = board_input.read().trim().to_string();
+                    let bound = bind_to_pigeon().then(|| pigeon_id.clone());
+                    async move {
+                        let Some(bytes) = bytes else {
+                            return;
+                        };
+                        is_uploading.set(true);
+                        upload_error.set(None);
+                        match api::firmware::upload(
+                                flock_id,
+                                &version,
+                                &board,
+                                bound.as_deref(),
+                                &bytes,
+                            )
+                            .await
+                        {
+                            Ok(image) => {
+                                is_uploading.set(false);
+                                upload_result.set(Some(image.clone()));
+                                if let Some(list) = images.write().as_mut() {
+                                    list.retain(|existing| existing.sha256 != image.sha256);
+                                    list.insert(0, image);
+                                }
                             }
-                        }
-                        None => {
-                            is_uploading.set(false);
-                            upload_error
-                                .set(
-                                    Some("Failed to upload firmware. Please try again.".to_string()),
-                                );
+                            Err(message) => {
+                                is_uploading.set(false);
+                                upload_error.set(Some(message));
+                            }
                         }
                     }
                 }
@@ -364,6 +431,9 @@ pub fn FirmwareModal(
         div { class: "divider text-xs", "Assign to this pigeon" }
 
         if let Some(err) = assign_error.read().as_ref() {
+          p { class: "text-error text-xs mb-2", "⚠️ {err}" }
+        }
+        if let Some(err) = delete_error.read().as_ref() {
           p { class: "text-error text-xs mb-2", "⚠️ {err}" }
         }
 
@@ -409,11 +479,37 @@ pub fn FirmwareModal(
                             sha256: image.sha256.clone(),
                         };
                         let short_sha = image.sha256.chars().take(12).collect::<String>();
+                        let is_bound_here = bound_here(&image, &pigeon_id);
+                        let blocked = delete_blocked(
+                            &image.sha256,
+                            target_target.as_ref(),
+                            current_target.as_ref(),
+                        );
+                        let delete_title = blocked
+                            .unwrap_or("Delete this image from the flock's catalog");
+                        let confirm_text = {
+                            let mut text = String::with_capacity(
+                                40 + image.version.len() + short_sha.len(),
+                            );
+                            text.push_str("Delete ");
+                            text.push_str(&image.version);
+                            text.push_str(" (");
+                            text.push_str(&short_sha);
+                            text.push_str(") from the flock's catalog?");
+                            text
+                        };
                         rsx! {
                           tr {
                             td {
                               class: "font-mono text-xs wrap-anywhere sm:break-normal",
                               "{image.version}"
+                              if is_bound_here {
+                                span {
+                                  class: "badge badge-info badge-xs ms-1 font-sans",
+                                  title: "Built for this pigeon only: no other pigeon can be assigned or download it.",
+                                  "This pigeon only"
+                                }
+                              }
                             }
                             td { class: "font-mono text-xs wrap-anywhere sm:break-normal",
                               match image.board.as_deref() {
@@ -484,6 +580,53 @@ pub fn FirmwareModal(
                                 if !boards_match && !is_current_target {
                                   span { class: "text-warning text-xs", "board mismatch" }
                                 }
+                                if confirming_delete() == Some(image_id) {
+                                  span { class: "text-xs text-end", "{confirm_text}" }
+                                  div { class: "flex gap-1",
+                                    button {
+                                      class: "btn btn-ghost btn-xs",
+                                      r#type: "button",
+                                      onclick: move |_| confirming_delete.set(None),
+                                      "Cancel"
+                                    }
+                                    button {
+                                      class: "btn btn-error btn-xs",
+                                      r#type: "button",
+                                      disabled: deleting_id() == Some(image_id),
+                                      onclick: move |_| async move {
+                                          deleting_id.set(Some(image_id));
+                                          delete_error.set(None);
+                                          match api::firmware::delete(flock_id, image_id).await {
+                                              Ok(()) => {
+                                                  if let Some(list) = images.write().as_mut() {
+                                                      list.retain(|kept| kept.id != image_id);
+                                                  }
+                                              }
+                                              Err(message) => delete_error.set(Some(message)),
+                                          }
+                                          deleting_id.set(None);
+                                          confirming_delete.set(None);
+                                      },
+                                      if deleting_id() == Some(image_id) {
+                                        span { class: "loading loading-spinner loading-xs" }
+                                      } else {
+                                        "Delete"
+                                      }
+                                    }
+                                  }
+                                } else {
+                                  button {
+                                    class: "btn btn-ghost btn-xs text-error",
+                                    r#type: "button",
+                                    disabled: blocked.is_some(),
+                                    title: delete_title,
+                                    onclick: move |_| {
+                                        delete_error.set(None);
+                                        confirming_delete.set(Some(image_id));
+                                    },
+                                    "Delete"
+                                  }
+                                }
                               }
                             }
                           }
@@ -503,8 +646,10 @@ pub fn FirmwareModal(
 
 #[cfg(test)]
 mod tests {
-  use super::{boards_compatible, extract_firmware_target, merge_firmware_target};
-  use capsules::{FirmwareTarget, JsonString};
+  use super::{
+    boards_compatible, bound_here, delete_blocked, extract_firmware_target, merge_firmware_target,
+  };
+  use capsules::{FirmwareImage, FirmwareTarget, JsonString};
 
   #[test]
   fn boards_match_when_both_set_and_equal() {
@@ -587,6 +732,47 @@ mod tests {
     };
     let merged = merge_firmware_target(&cfg, &target).expect("object config must merge");
     assert_eq!(merged["firmware"]["version"], "0.2.0+0");
+  }
+
+  fn image(bound: Option<&str>) -> FirmwareImage {
+    FirmwareImage {
+      id: uuid::Uuid::nil(),
+      flock_id: uuid::Uuid::nil(),
+      version: "0.13.12".to_string(),
+      size: 1,
+      sha256: "aaaa".to_string(),
+      board: None,
+      bound_pigeon_id: bound.map(str::to_string),
+      uploaded_at: time::OffsetDateTime::UNIX_EPOCH,
+    }
+  }
+
+  #[test]
+  fn the_badge_marks_an_image_bound_to_this_pigeon() {
+    assert!(bound_here(&image(Some("p1")), "p1"));
+    assert!(!bound_here(&image(None), "p1"));
+    assert!(!bound_here(&image(Some("p2")), "p1"));
+  }
+
+  fn target(sha256: &str) -> FirmwareTarget {
+    FirmwareTarget {
+      version: "0.13.12".to_string(),
+      size: 1,
+      sha256: sha256.to_string(),
+    }
+  }
+
+  #[test]
+  fn delete_is_withheld_for_the_assigned_and_the_running_image() {
+    let assigned = target("aaaa");
+    let running = target("bbbb");
+    assert!(delete_blocked("aaaa", Some(&assigned), Some(&running)).is_some());
+    assert!(delete_blocked("bbbb", Some(&assigned), Some(&running)).is_some());
+    assert_eq!(
+      delete_blocked("cccc", Some(&assigned), Some(&running)),
+      None
+    );
+    assert_eq!(delete_blocked("aaaa", None, None), None);
   }
 
   #[test]

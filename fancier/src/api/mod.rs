@@ -13,4 +13,4 @@ pub mod pigeons;
 pub mod rules;
 pub mod telemetry;
 pub mod terms;
-pub use helpers::{fetch_bytes, fetch_json, fetch_json_any_status};
+pub use helpers::{fetch_bytes, fetch_bytes_any_status, fetch_json, fetch_json_any_status};
