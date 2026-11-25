@@ -3074,7 +3074,8 @@ struct PigeonBoardFlockRow {
 /// matching `flock_firmware` row for this sha256 in this pigeon's flock,
 /// or an explicit mismatch all reject with 400. Only a confirmed match
 /// passes -- both the pigeon and the image must be tagged with a board
-/// before assigning firmware at all.
+/// before assigning firmware at all. A row bound to another pigeon then
+/// rejects with 409: its bytes carry that pigeon's identity.
 async fn check_firmware_board_compat(
   pigeons: &Pigeons,
   firmware_value: &serde_json::Value,
@@ -3115,27 +3116,28 @@ async fn check_firmware_board_compat(
     }
   };
 
-  let image_board =
-    match crate::helpers::get_firmware_board(&client, &pigeon_row.flock_id, &target.sha256).await {
-      Ok(board) => board,
+  let entry =
+    match crate::helpers::get_catalog_entry(&client, &pigeon_row.flock_id, &target.sha256).await {
+      Ok(entry) => entry,
       Err(e) => {
-        console_error!("Shadow UPDATE: firmware board lookup failed: {e}");
+        console_error!("Shadow UPDATE: firmware catalog lookup failed: {e}");
         return Err(Response::error("Internal Server Error", 500));
       }
     };
 
-  match (&pigeon_row.board, &image_board) {
-    (Some(p), Some(i)) if p == i => Ok(()),
-    (p, i) => {
+  let pigeon_id = pigeons.state.id().to_string();
+  match crate::helpers::assign_check(entry.as_ref(), pigeon_row.board.as_deref(), &pigeon_id) {
+    Ok(()) => Ok(()),
+    Err((status, message)) => {
+      let image_board = entry.as_ref().and_then(|e| e.board.as_deref());
+      let bound = entry.as_ref().is_some_and(|e| e.bound_pigeon_id.is_some());
       console_error!(
-        "Shadow UPDATE: REJECTED firmware assignment for pigeon {} -- pigeon board={p:?}, image board={i:?} (sha256={})",
-        pigeons.state.id(),
+        "Shadow UPDATE: REJECTED firmware assignment for pigeon {pigeon_id} -- pigeon \
+         board={:?}, image board={image_board:?}, bound={bound} (sha256={})",
+        pigeon_row.board,
         target.sha256
       );
-      Err(Response::error(
-        "Bad Request: Firmware/pigeon board mismatch or unset (fail-closed) -- tag both the pigeon and the firmware image with a matching board before assigning",
-        400,
-      ))
+      Err(Response::error(message, status))
     }
   }
 }
@@ -4228,9 +4230,10 @@ async fn send_nidd_downlink(
 }
 
 /// Reads the span from R2 and sends it as `FOTA_CHUNK` frames in order, one per 1280 bytes, each
-/// awaited before the next. An image R2 does not hold, or holds at another size than the target's,
-/// draws `FOTA_NONE`, so the device stops: objects are content-addressed and never change size. A
-/// failed or short read sends nothing, since the device asks again for what it did not get.
+/// awaited before the next. An image R2 does not hold, holds at another size than the target's,
+/// or holds bound to another pigeon draws `FOTA_NONE`, so the device stops: objects are
+/// content-addressed and never change size. A failed or short read sends nothing, since the
+/// device asks again for what it did not get.
 async fn send_nidd_chunks(
   env: &Env,
   pigeon_id: &str,
@@ -4241,16 +4244,16 @@ async fn send_nidd_chunks(
   length: u32,
 ) {
   // `None` draws `FOTA_NONE`.
-  let bytes = match read_firmware_span(env, sha256, offset, length).await {
-    Ok(Some((size, _))) if size != u64::from(total) => {
+  let bytes = match read_firmware_span(env, pigeon_id, sha256, offset, length).await {
+    Ok(FirmwareSpan::Bytes(size, _)) if size != u64::from(total) => {
       console_error!(
         "nidd_dl kind=chunk outcome=size_mismatch offset={offset} size={size} total={total} \
          pigeon={pigeon_id}"
       );
       None
     }
-    Ok(Some((_, bytes))) if bytes.len() == length as usize => Some(bytes),
-    Ok(Some((_, bytes))) => {
+    Ok(FirmwareSpan::Bytes(_, bytes)) if bytes.len() == length as usize => Some(bytes),
+    Ok(FirmwareSpan::Bytes(_, bytes)) => {
       console_error!(
         "nidd_dl kind=chunk outcome=short_read offset={offset} got={} want={length} \
          pigeon={pigeon_id}",
@@ -4258,8 +4261,14 @@ async fn send_nidd_chunks(
       );
       return;
     }
-    Ok(None) => {
+    Ok(FirmwareSpan::NoObject) => {
       console_error!("nidd_dl kind=chunk outcome=no_object offset={offset} pigeon={pigeon_id}");
+      None
+    }
+    Ok(FirmwareSpan::Refused) => {
+      console_error!(
+        "nidd_dl kind=chunk outcome=bound_elsewhere offset={offset} pigeon={pigeon_id}"
+      );
       None
     }
     Err(e) => {
@@ -4294,15 +4303,26 @@ async fn send_nidd_chunks(
   }
 }
 
-/// The stored image's whole size and `length` of its bytes from `offset`; `None` when R2 holds no
-/// such object, and fewer bytes than asked when its body is shorter. An error past
+/// What one R2 read of a firmware span found.
+enum FirmwareSpan {
+  /// R2 holds no such object.
+  NoObject,
+  /// The object is bound to another pigeon, or its binding could not be read.
+  Refused,
+  /// The image's whole size, and its bytes from the offset asked for.
+  Bytes(u64, Vec<u8>),
+}
+
+/// `length` bytes of the stored image from `offset`, fewer when its body is shorter, if the object
+/// serves `pigeon_id` (`helpers::serves`, the HTTPS download's rule). An error past
 /// `NIDD_FOTA_READ_LIMIT`, since nothing else bounds the tail and a late chunk is lost anyway.
 async fn read_firmware_span(
   env: &Env,
+  pigeon_id: &str,
   sha256: &str,
   offset: u32,
   length: u32,
-) -> Result<Option<(u64, Vec<u8>)>> {
+) -> Result<FirmwareSpan> {
   let bucket = env.bucket("FIRMWARE_BUCKET")?;
   let key = crate::helpers::firmware_object_key(sha256);
   let range = Range::OffsetWithLength {
@@ -4311,12 +4331,18 @@ async fn read_firmware_span(
   };
   let read = async {
     let Some(object) = bucket.get(&key).range(range).execute().await? else {
-      return Ok(None);
+      return Ok(FirmwareSpan::NoObject);
     };
+    if !crate::helpers::serves(object.custom_metadata().ok().as_ref(), pigeon_id) {
+      return Ok(FirmwareSpan::Refused);
+    }
     let size = object.size();
     match object.body() {
-      Some(body) => body.bytes().await.map(|bytes| Some((size, bytes))),
-      None => Ok(Some((size, Vec::new()))),
+      Some(body) => body
+        .bytes()
+        .await
+        .map(|bytes| FirmwareSpan::Bytes(size, bytes)),
+      None => Ok(FirmwareSpan::Bytes(size, Vec::new())),
     }
   };
   within(NIDD_FOTA_READ_LIMIT, read)

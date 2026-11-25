@@ -212,19 +212,25 @@ pub async fn list_flock_firmware(
   Ok(rows.iter().map(image_from_row).collect())
 }
 
-/// Board declared for one flock's catalog image, looked up by content hash
-/// -- the enforcement lookup behind
-/// `objects/pigeons.rs::check_firmware_board_compat`'s fail-closed
-/// board-compatibility check. Returns `Ok(None)` both when the column is
-/// genuinely unset (untagged image) and when no catalog row matches at all
-/// (e.g. a stale/foreign sha256 not in this flock's catalog) -- the
-/// caller's fail-closed rule rejects either way, so this doesn't need to
-/// distinguish them; use `list_flock_firmware` if you do.
-pub async fn get_firmware_board(
+/// The R2 custom-metadata key that carries an object's binding, read on every download.
+pub const BOUND_PIGEON_KEY: &str = "bound_pigeon_id";
+
+/// What the assign check needs of one flock's catalog row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogEntry {
+  pub board: Option<String>,
+  pub bound_pigeon_id: Option<String>,
+}
+
+/// One flock's catalog row for an image, looked up by content hash -- the enforcement lookup
+/// behind `objects/pigeons.rs::check_firmware_board_compat`. `Ok(None)` when no row matches (a
+/// stale or foreign sha256), which [`assign_check`] refuses. `now()` keeps the statement out of
+/// Hyperdrive's query cache, so a row bound a moment ago is seen bound.
+pub async fn get_catalog_entry(
   client: &Client,
   flock_id_str: &str,
   sha256: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<CatalogEntry>> {
   ensure_flock_firmware_table(client).await?;
 
   let flock_uuid = Uuid::parse_str(flock_id_str)
@@ -232,16 +238,86 @@ pub async fn get_firmware_board(
 
   let rows = client
     .query_typed(
-      "SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+      "SELECT board, bound_pigeon_id, now() AS read_at
+       FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
       &[(&flock_uuid, Type::UUID), (&sha256, Type::TEXT)],
     )
     .await
     .map_err(|e| {
-      console_error!("Firmware board lookup error: {e}");
+      console_error!("Firmware catalog entry lookup error: {e}");
       Error::RustError("Internal Server Error".into())
     })?;
 
-  Ok(rows.into_iter().next().and_then(|row| row.get("board")))
+  Ok(rows.first().map(|row| CatalogEntry {
+    board: row.get("board"),
+    bound_pigeon_id: row.get("bound_pigeon_id"),
+  }))
+}
+
+/// The refusal of a pigeon-layer image built for another pigeon.
+pub const BOUND_TO_ANOTHER: (u16, &str) =
+  (409, "Conflict: this image is built for another pigeon only");
+
+/// Whether `pigeon_id`, of board `pigeon_board`, may take `entry` in its own layer. Fail-closed:
+/// both boards set and equal (400 otherwise, no row included), then the row unbound or bound to
+/// this pigeon (409 otherwise).
+pub fn assign_check(
+  entry: Option<&CatalogEntry>,
+  pigeon_board: Option<&str>,
+  pigeon_id: &str,
+) -> std::result::Result<(), (u16, &'static str)> {
+  let image_board = entry.and_then(|e| e.board.as_deref());
+  match (pigeon_board, image_board) {
+    (Some(p), Some(i)) if p == i => {}
+    _ => {
+      return Err((
+        400,
+        "Bad Request: Firmware/pigeon board mismatch or unset (fail-closed) -- tag both the \
+         pigeon and the firmware image with a matching board before assigning",
+      ));
+    }
+  }
+  match entry.and_then(|e| e.bound_pigeon_id.as_deref()) {
+    Some(bound) if bound != pigeon_id => Err(BOUND_TO_ANOTHER),
+    _ => Ok(()),
+  }
+}
+
+/// Whether an R2 object may be served to `pigeon_id`: its metadata names no binding, or this
+/// pigeon. `None` is metadata that could not be read, which refuses. An object with no metadata
+/// serves anyone, as every object uploaded before bindings existed does.
+pub fn serves(
+  metadata: Option<&std::collections::HashMap<String, String>>,
+  pigeon_id: &str,
+) -> bool {
+  metadata.is_some_and(|m| {
+    m.get(BOUND_PIGEON_KEY)
+      .is_none_or(|bound| bound == pigeon_id)
+  })
+}
+
+/// The `pg_advisory_xact_lock` key every catalog write for one image takes first: the sha256's
+/// first 16 hex digits as a `bigint`. No other advisory lock exists in dovecote, so keys cannot
+/// collide with another use. `None` for text that is not hex there, which names no catalog row,
+/// since every row's sha256 is computed by the server.
+pub fn catalog_lock_key(sha256: &str) -> Option<i64> {
+  let head = sha256.get(..16)?;
+  if !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return None;
+  }
+  u64::from_str_radix(head, 16).ok().map(|key| key as i64)
+}
+
+/// Takes the image's catalog lock inside `tx`, held to its end. A separate statement from any
+/// read that follows, so that read's snapshot starts after the lock is granted.
+pub async fn lock_catalog_image(tx: &tokio_postgres::Transaction<'_>, key: i64) -> Result<()> {
+  tx.query_typed("SELECT pg_advisory_xact_lock($1);", &[(&key, Type::INT8)])
+    .await
+    .map(|_| ())
+    .map_err(|e| {
+      console_error!("Firmware catalog lock error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })
 }
 
 /// Hex-encoded (lowercase) SHA-256 of `bytes`, computed server-side — the
@@ -256,4 +332,96 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     .iter()
     .map(|b| format!("{b:02x}"))
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::collections::HashMap;
+
+  const BOARD: &str = "circuitdojo_feather/nrf9160/ns";
+
+  fn entry(board: Option<&str>, bound: Option<&str>) -> CatalogEntry {
+    CatalogEntry {
+      board: board.map(str::to_string),
+      bound_pigeon_id: bound.map(str::to_string),
+    }
+  }
+
+  #[test]
+  fn an_image_bound_to_this_pigeon_is_assignable() {
+    let own = entry(Some(BOARD), Some("p1"));
+    assert_eq!(assign_check(Some(&own), Some(BOARD), "p1"), Ok(()));
+  }
+
+  #[test]
+  fn an_image_bound_to_another_pigeon_is_refused() {
+    let other = entry(Some(BOARD), Some("p2"));
+    assert_eq!(
+      assign_check(Some(&other), Some(BOARD), "p1"),
+      Err(BOUND_TO_ANOTHER)
+    );
+  }
+
+  #[test]
+  fn an_unbound_image_keeps_the_board_rule() {
+    let unbound = entry(Some(BOARD), None);
+    assert_eq!(assign_check(Some(&unbound), Some(BOARD), "p1"), Ok(()));
+    let status = |e: Option<&CatalogEntry>, board| assign_check(e, board, "p1").unwrap_err().0;
+    assert_eq!(
+      status(Some(&unbound), Some("esp32c6_devkitc/esp32c6/hpcore")),
+      400
+    );
+    assert_eq!(status(Some(&unbound), None), 400);
+    assert_eq!(status(Some(&entry(None, None)), Some(BOARD)), 400);
+    assert_eq!(status(None, Some(BOARD)), 400, "no row in this flock");
+  }
+
+  #[test]
+  fn a_board_mismatch_is_named_before_the_binding() {
+    let other = entry(Some("esp32c6_devkitc/esp32c6/hpcore"), Some("p2"));
+    assert_eq!(
+      assign_check(Some(&other), Some(BOARD), "p1").unwrap_err().0,
+      400
+    );
+  }
+
+  fn meta(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+      .iter()
+      .map(|(k, v)| (k.to_string(), v.to_string()))
+      .collect()
+  }
+
+  #[test]
+  fn an_object_with_no_binding_serves_anyone() {
+    assert!(serves(Some(&meta(&[])), "p1"));
+    assert!(serves(Some(&meta(&[("other", "p2")])), "p1"));
+  }
+
+  #[test]
+  fn a_bound_object_serves_its_own_pigeon_only() {
+    let bound = meta(&[(BOUND_PIGEON_KEY, "p1")]);
+    assert!(serves(Some(&bound), "p1"));
+    assert!(!serves(Some(&bound), "p2"));
+  }
+
+  #[test]
+  fn unreadable_metadata_serves_nobody() {
+    assert!(!serves(None, "p1"));
+  }
+
+  #[test]
+  fn the_lock_key_is_the_first_sixteen_hex_digits() {
+    let sha = "1234abcd000000010000000000000000000000000000000000000000000000ff";
+    assert_eq!(catalog_lock_key(sha), Some(0x1234abcd_00000001));
+    assert_eq!(catalog_lock_key("0000000000000001ab"), Some(1));
+    assert_eq!(catalog_lock_key("abc"), None, "too short");
+    assert_eq!(
+      catalog_lock_key("+000000000000001"),
+      None,
+      "a sign is not hex"
+    );
+    assert_eq!(catalog_lock_key("zzzzzzzzzzzzzzzzzz"), None);
+  }
 }

@@ -1757,6 +1757,12 @@ this information for this fleet's swap-mode builds. **Every pigeon and every fir
 be explicitly tagged with a matching `board` before an assignment will succeed** — there's no
 grandfather exemption for pre-existing untagged rows.
 
+After the board check, an image whose catalog row is bound to another pigeon (`bound_pigeon_id`,
+see [Firmware](#firmware)) is refused with `409`: its bytes carry that pigeon's endpoint and
+token. The row is read fresh, not from Hyperdrive's cache. A pigeon whose own layer already names
+such an image is refused on every write that keeps that `firmware` key; drop or replace it to edit
+its other keys.
+
 #### `GET /flocks/:flock_id/shadow/versions`
 
 **Auth:** flock: view
@@ -1786,6 +1792,18 @@ per-pigeon — they're shared across every pigeon in a flock's hardware fleet ra
 duplicated per-pigeon. The binary itself lives in R2, content-addressed by `sha256`
 (`firmware/<sha256>.bin`); only metadata lives in Postgres. A pigeon's *assigned* firmware is a
 separate, per-pigeon concern set via its own shadow (see above), not here.
+
+**An image can be bound to one pigeon.** An HTTPS image carries its pigeon's endpoint and token
+built in, so on any other pigeon it takes that pigeon's identity. A bound row has
+`bound_pigeon_id` set, and the R2 object carries the same id as custom metadata
+`bound_pigeon_id`. The server refuses, failing closed:
+
+- a shadow `PUT` that assigns a bound image to any pigeon but its own (`409`);
+- a flock config that names a bound image (`409`), since a flock layer reaches every member;
+- a device download of a bound object by any other pigeon: `403` on
+  [`GET /device/pigeons/:pigeon_id/firmware`](#get-devicepigeonspigeon_idfirmware), and
+  `STATUS FOTA_NONE` on a NIDD `FOTA_REQ`. An object whose metadata cannot be read is refused the
+  same way; one with no metadata serves any pigeon.
 
 #### `POST /flocks/:flock_id/firmware`
 
@@ -1952,6 +1970,8 @@ Refused with nothing written:
   per pigeon. A pigeon opts out of the flock's image with `"firmware": null` in its layer, or pins
   another with its own `firmware` key, which is how to canary a rollout.
 - `409` when the flock holds a production sign's pigeon.
+- `409` for a `firmware` key naming an image bound to one pigeon. Give it to that pigeon in its
+  own layer.
 - `409` when `config_version` is not the stored version: the layer changed since the caller read
   it. A stale editor never replaces a newer layer; read it again (after about a minute, since the
   `GET` may be answered from cache) and edit that.
@@ -3836,6 +3856,8 @@ in its ~256 KB of RAM.
 - `401` for a missing/invalid/expired bearer token.
 - `404` if this pigeon's shadow currently has no `firmware` key set, or the assigned image is
   somehow missing from R2.
+- `403` if the R2 object is bound to another pigeon (its `bound_pigeon_id` metadata), or its
+  metadata cannot be read, before any byte is sent. The device keeps its running image.
 - `200` (whole image) or `206 Partial Content` (a `Range` was honored).
 
 Response headers: `Content-Length`, `Accept-Ranges: bytes`, `Content-Range` (on a `206`), `ETag`,
@@ -4307,11 +4329,12 @@ to 7 digits, and `<len>` is at least 1. dovecote answers in the tail of that upl
 connection is up, with `min(len, 5120, total - offset)` bytes from `offset` as `FOTA_CHUNK`
 frames of 1280 bytes each, the last one shorter only where that span ends, each with `<total>`
 the target's `size`. A request whose `<sha16>` is not the assigned image's, or that arrives with
-no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds
-or holds at another size than the target's; one whose offset is not inside the image, or whose
-body does not parse, is dropped (`rejected`) with no reply, and a read of the target or the store
-that fails, or comes back short, sends nothing, so the device asks again. The platform keeps no
-transfer state, so a device that misses a chunk asks for it again, any offset, as often as it needs:
+no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds,
+holds at another size than the target's, or holds bound to another pigeon; one whose offset is
+not inside the image, or whose body does not parse, is dropped (`rejected`) with no reply, and a
+read of the target or the store that fails, or comes back short, sends nothing, so the device asks
+again. The platform keeps no transfer state, so a device that misses a chunk asks for it again, any
+offset, as often as it needs:
 a repeated `FOTA_REQ`, under any `requestId`, is answered again, and the device keeps the first
 chunk it gets for each offset. The image is verified on the device, by its full SHA-256 and its
 MCUboot signature, not chunk by chunk. A device that never sends a `FOTA_REQ` never draws a

@@ -1895,6 +1895,15 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return refuse("Not Found: Firmware object missing from storage", 404);
         };
 
+        // Read on the same get: an image built for another pigeon carries its identity, so it
+        // is refused whatever this pigeon's target says. The object's canonical id, never the
+        // path's spelling of it, is what a binding names.
+        let pigeon_key = obj_id.to_string();
+        if !crate::helpers::serves(object.custom_metadata().ok().as_ref(), &pigeon_key) {
+          console_error!("Firmware REFUSED: {object_key} is not bound to pigeon {pigeon_key}");
+          return refuse("Forbidden: this image is built for another pigeon", 403);
+        }
+
         let Some(body) = object.body() else {
           console_error!("R2 object body unexpectedly absent for {object_key}");
           return refuse("Internal Server Error", 500);
@@ -2744,7 +2753,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &config_json,
           body.config_version,
           firmware_sha.as_deref(),
-          |members, image_board| check_flock_write(members, layer_bytes, image_board),
+          |members, image_board, image_bound| {
+            check_flock_write(members, layer_bytes, image_board, image_bound)
+          },
         )
         .await
         {
