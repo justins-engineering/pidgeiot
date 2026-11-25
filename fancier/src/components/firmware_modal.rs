@@ -442,10 +442,10 @@ pub fn FirmwareModal(
             div { class: "loading loading-spinner text-primary loading-sm" }
           },
           None => rsx! {
-            p { class: "text-error text-xs", "Failed to load this flock's firmware catalog." }
+            p { class: "text-error text-xs", "Failed to load this pigeon's firmware." }
           },
           Some(list) if list.is_empty() => rsx! {
-            p { class: "text-base-content/50 italic text-sm", "No firmware uploaded for this flock yet." }
+            p { class: "text-base-content/50 italic text-sm", "No firmware for this pigeon yet." }
           },
           Some(list) => rsx! {
             div { class: "overflow-x-auto",
@@ -625,6 +625,11 @@ pub fn FirmwareModal(
                                         confirming_delete.set(Some(image_id));
                                     },
                                     "Delete"
+                                  }
+                                  if let Some(reason) = blocked {
+                                    span { class: "text-xs text-end text-base-content/50",
+                                      "{reason}"
+                                    }
                                   }
                                 }
                               }
