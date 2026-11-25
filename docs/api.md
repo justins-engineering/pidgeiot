@@ -1808,7 +1808,7 @@ built in, so on any other pigeon it takes that pigeon's identity. A bound row ha
 
 - a shadow `PUT` that assigns a bound image to any pigeon but its own (`409`);
 - a flock config that names a bound image (`409`), since a flock layer reaches every member;
-- a device download of a bound object by any other pigeon: `403` on
+- a device download of a bound object by any other pigeon: `404` on
   [`GET /device/pigeons/:pigeon_id/firmware`](#get-devicepigeonspigeon_idfirmware), and
   `STATUS FOTA_NONE` on a NIDD `FOTA_REQ`. An object whose metadata cannot be read is refused the
   same way; one with no metadata serves any pigeon.
@@ -3963,10 +3963,11 @@ writes chunks straight to the MCUboot secondary flash slot rather than buffering
 in its ~256 KB of RAM.
 
 - `401` for a missing/invalid/expired bearer token.
-- `404` if this pigeon's shadow currently has no `firmware` key set, or the assigned image is
-  somehow missing from R2.
-- `403` if the R2 object is bound to another pigeon (its `bound_pigeon_id` metadata), or its
-  metadata cannot be read, before any byte is sent. The device keeps its running image.
+- `404` if this pigeon's shadow currently has no `firmware` key set, the assigned image is
+  somehow missing from R2, or the R2 object is bound to another pigeon (its `bound_pigeon_id`
+  metadata) or its metadata cannot be read. The last two are refused before any byte is sent,
+  and not with `403`, which loft turns into CoAP `4.03`, read by the device as refused
+  credentials. The device keeps its running image.
 - `200` (whole image) or `206 Partial Content` (a `Range` was honored).
 
 Response headers: `Content-Length`, `Accept-Ranges: bytes`, `Content-Range` (on a `206`), `ETag`,

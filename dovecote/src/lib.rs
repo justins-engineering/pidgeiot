@@ -1901,7 +1901,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         let pigeon_key = obj_id.to_string();
         if !crate::helpers::serves(object.custom_metadata().ok().as_ref(), &pigeon_key) {
           console_error!("Firmware REFUSED: {object_key} is not bound to pigeon {pigeon_key}");
-          return refuse("Forbidden: this image is built for another pigeon", 403);
+          let (status, message) = crate::helpers::NOT_SERVED;
+          return refuse(message, status);
         }
 
         let Some(body) = object.body() else {

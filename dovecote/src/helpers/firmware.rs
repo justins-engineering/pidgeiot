@@ -214,6 +214,10 @@ pub async fn get_catalog_entry(
 pub const BOUND_TO_ANOTHER: (u16, &str) =
   (409, "Conflict: this image is built for another pigeon only");
 
+/// The refusal of a device download of an image bound to another pigeon. Not 403: loft turns
+/// that into CoAP 4.03, which the device reads as refused credentials and holds every request on.
+pub const NOT_SERVED: (u16, &str) = (404, "Not Found: this image is built for another pigeon");
+
 /// Whether `pigeon_id`, of board `pigeon_board`, may take `entry` in its own layer. Fail-closed:
 /// both boards set and equal (400 otherwise, no row included), then the row unbound or bound to
 /// this pigeon (409 otherwise).
@@ -1074,6 +1078,14 @@ mod tests {
   #[test]
   fn unreadable_metadata_serves_nobody() {
     assert!(!serves(None, "p1"));
+  }
+
+  #[test]
+  fn a_refused_download_is_not_a_credential_refusal() {
+    assert_eq!(
+      NOT_SERVED.0, 404,
+      "loft maps 403 to CoAP 4.03, and pigeon holds every request on it"
+    );
   }
 
   #[test]
