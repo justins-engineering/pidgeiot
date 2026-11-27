@@ -1853,7 +1853,9 @@ and upload again. Binding an unbound row is
 - `409` if the bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata)
   and the upload states no binding (upload them bound to that pigeon), or another one.
 - `409` if the upload states a binding the bytes do not carry yet while this flock's catalog
-  already holds them unbound (bind that row, or delete it and upload again), another flock's
+  already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's
+  Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete
+  it and upload again), another flock's
   catalog holds them
   unbound, or another pigeon or a flock's config targets them. These messages never name the
   other pigeon or flock: identical bytes can sit in another account's flock.

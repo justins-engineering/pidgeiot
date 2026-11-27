@@ -441,8 +441,9 @@ pub fn decide_upload(
     (Some(_), Some(_)) | (None, None) => Ok(()),
     (None, Some(_)) if facts.this_row.is_some() => Err(refusal(
       409,
-      "Conflict: this image is already in this flock's catalog unbound; bind that row \
-       (PUT /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again",
+      "Conflict: this image is already in this flock's catalog unbound; bind it with \"Bind to \
+       this pigeon\" on its row in the pigeon's Firmware list (API: PUT \
+       /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again",
     )),
     (None, Some(_)) if !facts.other_rows.is_empty() => Err(refusal(409, HELD_UNBOUND_ELSEWHERE)),
     (None, Some(_)) if facts.targeted_by_others() => Err(refusal(
@@ -1275,8 +1276,9 @@ mod tests {
       decide_upload(&unbound, None, Some("p1")),
       Err(refusal(
         409,
-        "Conflict: this image is already in this flock's catalog unbound; bind that row \
-         (PUT /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again"
+        "Conflict: this image is already in this flock's catalog unbound; bind it with \
+         \"Bind to this pigeon\" on its row in the pigeon's Firmware list (API: PUT \
+         /flocks/:flock_id/firmware/:firmware_id/binding), or delete it and upload again"
       )),
       "add"
     );

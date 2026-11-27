@@ -1,11 +1,12 @@
 // Dovecote's firmware routes (docs/api.md's "Firmware" section). Firmware
 // images are catalogued per-flock, not per-pigeon (see capsules::FirmwareImage's
 // doc comment), and a pigeon's page reads only the images that pigeon may take
-// (`list_for_pigeon`) -- assigning one is a separate concern handled through the
-// existing `api::pigeons::update_shadow`, not here.
-use crate::api::orgs::error_text;
+// (`list_for_pigeon`) and may bind one of them to itself (`bind`) -- assigning one
+// is a separate concern handled through the existing `api::pigeons::update_shadow`,
+// not here.
+use crate::api::orgs::{error_text, parse, to_body};
 use crate::api::{fetch_bytes_any_status, fetch_json, fetch_json_any_status};
-use capsules::FirmwareImage;
+use capsules::{FirmwareBindingRequest, FirmwareImage};
 use uuid::Uuid;
 use wasm_bindgen_futures::JsFuture;
 
@@ -93,17 +94,49 @@ pub async fn list_for_pigeon(pigeon_id: &str) -> Option<Vec<FirmwareImage>> {
   serde_wasm_bindgen::from_value::<Vec<FirmwareImage>>(json).ok()
 }
 
-/// `DELETE /flocks/:flock_id/firmware/:firmware_id` -- `Err` carries the
-/// server's refusal text, which names who still targets the image.
-pub async fn delete(flock_id: Uuid, firmware_id: Uuid) -> Result<(), String> {
+/// `/flocks/:flock_id/firmware/:firmware_id` followed by `suffix`.
+fn row_path(flock_id: Uuid, firmware_id: Uuid, suffix: &str) -> String {
   let flock_id = flock_id.to_string();
   let firmware_id = firmware_id.to_string();
-  let mut path = String::with_capacity(18 + flock_id.len() + firmware_id.len());
+  let mut path = String::with_capacity(18 + flock_id.len() + firmware_id.len() + suffix.len());
   path.push_str("/flocks/");
   path.push_str(&flock_id);
   path.push_str("/firmware/");
   path.push_str(&firmware_id);
+  path.push_str(suffix);
+  path
+}
 
+/// `PUT /flocks/:flock_id/firmware/:firmware_id/binding` -- binds an unbound
+/// image to `pigeon_id` for good and answers the bound row. `Err` carries the
+/// server's refusal text, which names any other pigeon that still targets it.
+pub async fn bind(
+  flock_id: Uuid,
+  firmware_id: Uuid,
+  pigeon_id: &str,
+) -> Result<FirmwareImage, String> {
+  let path = row_path(flock_id, firmware_id, "/binding");
+  let request = FirmwareBindingRequest {
+    pigeon_id: pigeon_id.to_string(),
+  };
+  let Some(body) = to_body(&request) else {
+    return Err("Failed to encode request".to_string());
+  };
+  let Some(response) = fetch_json_any_status("PUT", &path, Some(&body)).await else {
+    return Err("Network error".to_string());
+  };
+  if !response.ok() {
+    return Err(error_text(&response).await);
+  }
+  parse::<FirmwareImage>(response)
+    .await
+    .ok_or_else(|| "Failed to parse response".to_string())
+}
+
+/// `DELETE /flocks/:flock_id/firmware/:firmware_id` -- `Err` carries the
+/// server's refusal text, which names who still targets the image.
+pub async fn delete(flock_id: Uuid, firmware_id: Uuid) -> Result<(), String> {
+  let path = row_path(flock_id, firmware_id, "");
   let Some(response) = fetch_json_any_status("DELETE", &path, None).await else {
     return Err("Network error".to_string());
   };
@@ -115,8 +148,19 @@ pub async fn delete(flock_id: Uuid, firmware_id: Uuid) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-  use super::upload_path;
+  use super::{row_path, upload_path};
   use uuid::Uuid;
+
+  #[test]
+  fn a_binding_names_its_row_under_its_flock() {
+    let path = row_path(Uuid::nil(), Uuid::max(), "/binding");
+    assert_eq!(
+      path,
+      "/flocks/00000000-0000-0000-0000-000000000000/firmware/\
+       ffffffff-ffff-ffff-ffff-ffffffffffff/binding"
+    );
+    assert_eq!(path.len(), path.capacity());
+  }
 
   #[test]
   fn an_unbound_upload_names_no_binding() {

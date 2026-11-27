@@ -83,6 +83,23 @@ fn bound_here(image: &FirmwareImage, pigeon_id: &str) -> bool {
   image.bound_pigeon_id.as_deref() == Some(pigeon_id)
 }
 
+/// The inline confirm for binding an unbound image to this pigeon: names the
+/// image by its version and sha256 prefix, and says the binding is for good.
+fn bind_confirm_text(version: &str, short_sha: &str) -> String {
+  const HEAD: &str = "Bind image ";
+  const SHA: &str = " (sha256 ";
+  const TAIL: &str = ") to this pigeon only? A binding cannot be undone: no other pigeon can \
+                      then be assigned it or download it.";
+  let mut text =
+    String::with_capacity(HEAD.len() + version.len() + SHA.len() + short_sha.len() + TAIL.len());
+  text.push_str(HEAD);
+  text.push_str(version);
+  text.push_str(SHA);
+  text.push_str(short_sha);
+  text.push_str(TAIL);
+  text
+}
+
 /// Why this pigeon's page offers no Delete for an image, if it does not: the
 /// image is this pigeon's assigned target (the server refuses it too), or the
 /// image its device reports running, whose bytes a rollback would need again.
@@ -115,7 +132,9 @@ fn delete_blocked(
 /// reach the flock's catalog from. An upload is bound to this pigeon by
 /// default, since an image built with its token belongs to it alone. The list
 /// is this pigeon's own (`api::firmware::list_for_pigeon`): the flock's
-/// unbound images and those bound to it, never another pigeon's. Delete
+/// unbound images and those bound to it, never another pigeon's. An unbound
+/// row offers "Bind to this pigeon" (`api::firmware::bind`) after an inline
+/// confirm and takes the bound row from the response. Delete
 /// removes a row from the flock's catalog after an inline confirm and drops
 /// it from the local list; the list is never read again to confirm a write
 /// (Hyperdrive's cache could answer the old one). Assignment goes through the existing
@@ -174,6 +193,10 @@ pub fn FirmwareModal(
   let mut confirming_delete: Signal<Option<Uuid>> = use_signal(|| None);
   let mut deleting_id: Signal<Option<Uuid>> = use_signal(|| None);
   let mut delete_error = use_signal(|| Option::<String>::None);
+
+  let mut confirming_bind: Signal<Option<Uuid>> = use_signal(|| None);
+  let mut binding_id: Signal<Option<Uuid>> = use_signal(|| None);
+  let mut bind_error = use_signal(|| Option::<String>::None);
 
   rsx! {
     div {
@@ -436,6 +459,9 @@ pub fn FirmwareModal(
         if let Some(err) = delete_error.read().as_ref() {
           p { class: "text-error text-xs mb-2", "⚠️ {err}" }
         }
+        if let Some(err) = bind_error.read().as_ref() {
+          p { class: "text-error text-xs mb-2", "⚠️ {err}" }
+        }
 
         match images.read().clone() {
           None if !images_error() => rsx! {
@@ -480,6 +506,9 @@ pub fn FirmwareModal(
                         };
                         let short_sha = image.sha256.chars().take(12).collect::<String>();
                         let is_bound_here = bound_here(&image, &pigeon_id);
+                        let is_unbound = image.bound_pigeon_id.is_none();
+                        let bind_text = bind_confirm_text(&image.version, &short_sha);
+                        let bind_pigeon_id = pigeon_id.clone();
                         let blocked = delete_blocked(
                             &image.sha256,
                             target_target.as_ref(),
@@ -580,6 +609,63 @@ pub fn FirmwareModal(
                                 if !boards_match && !is_current_target {
                                   span { class: "text-warning text-xs", "board mismatch" }
                                 }
+                                if is_unbound && confirming_bind() == Some(image_id) {
+                                  span { class: "text-xs text-end", "{bind_text}" }
+                                  div { class: "flex gap-1",
+                                    button {
+                                      class: "btn btn-ghost btn-xs",
+                                      r#type: "button",
+                                      onclick: move |_| confirming_bind.set(None),
+                                      "Cancel"
+                                    }
+                                    button {
+                                      class: "btn btn-primary btn-xs",
+                                      r#type: "button",
+                                      disabled: binding_id() == Some(image_id),
+                                      onclick: move |_| {
+                                          let pigeon_id = bind_pigeon_id.clone();
+                                          async move {
+                                              binding_id.set(Some(image_id));
+                                              bind_error.set(None);
+                                              let bound =
+                                                  api::firmware::bind(flock_id, image_id, &pigeon_id)
+                                                      .await;
+                                              match bound {
+                                                  Ok(bound) => {
+                                                      if let Some(list) = images.write().as_mut() {
+                                                          for row in list.iter_mut() {
+                                                              if row.id == image_id {
+                                                                  *row = bound.clone();
+                                                              }
+                                                          }
+                                                      }
+                                                  }
+                                                  Err(message) => bind_error.set(Some(message)),
+                                              }
+                                              binding_id.set(None);
+                                              confirming_bind.set(None);
+                                          }
+                                      },
+                                      if binding_id() == Some(image_id) {
+                                        span { class: "loading loading-spinner loading-xs" }
+                                      } else {
+                                        "Bind"
+                                      }
+                                    }
+                                  }
+                                } else if is_unbound {
+                                  button {
+                                    class: "btn btn-ghost btn-xs",
+                                    r#type: "button",
+                                    title: "Only this pigeon can then be assigned or download this image.",
+                                    onclick: move |_| {
+                                        bind_error.set(None);
+                                        confirming_delete.set(None);
+                                        confirming_bind.set(Some(image_id));
+                                    },
+                                    "Bind to this pigeon"
+                                  }
+                                }
                                 if confirming_delete() == Some(image_id) {
                                   span { class: "text-xs text-end", "{confirm_text}" }
                                   div { class: "flex gap-1",
@@ -622,6 +708,7 @@ pub fn FirmwareModal(
                                     title: delete_title,
                                     onclick: move |_| {
                                         delete_error.set(None);
+                                        confirming_bind.set(None);
                                         confirming_delete.set(Some(image_id));
                                     },
                                     "Delete"
@@ -652,7 +739,8 @@ pub fn FirmwareModal(
 #[cfg(test)]
 mod tests {
   use super::{
-    boards_compatible, bound_here, delete_blocked, extract_firmware_target, merge_firmware_target,
+    bind_confirm_text, boards_compatible, bound_here, delete_blocked, extract_firmware_target,
+    merge_firmware_target,
   };
   use capsules::{FirmwareImage, FirmwareTarget, JsonString};
 
@@ -757,6 +845,17 @@ mod tests {
     assert!(bound_here(&image(Some("p1")), "p1"));
     assert!(!bound_here(&image(None), "p1"));
     assert!(!bound_here(&image(Some("p2")), "p1"));
+  }
+
+  #[test]
+  fn the_bind_confirm_names_the_image_and_says_it_is_for_good() {
+    let text = bind_confirm_text("0.13.12", "56af496f0d2c");
+    assert!(
+      text.starts_with("Bind image 0.13.12 (sha256 56af496f0d2c) to this pigeon only?"),
+      "{text}"
+    );
+    assert!(text.contains("A binding cannot be undone"), "{text}");
+    assert_eq!(text.len(), text.capacity());
   }
 
   fn target(sha256: &str) -> FirmwareTarget {
