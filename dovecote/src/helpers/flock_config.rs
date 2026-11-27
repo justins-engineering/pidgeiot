@@ -518,7 +518,9 @@ pub async fn read_flock_layer(client: &Client, flock_id: &Uuid) -> Result<Option
 
 /// Mirrors a pigeon's shadow and the flock version it took, and answers the layer its flock
 /// holds now. A write, so the answer is never a cached one: a move compares it with the version
-/// it installed, which closes the window a flock write could otherwise slip through.
+/// it installed, which closes the window a flock write could otherwise slip through. The target
+/// and the flock version are taken only from a view not older than the mirror's, as
+/// [`crate::helpers::update_shadow_pg_db`] takes them.
 pub async fn mirror_flock_apply_pg_db(
   client: &Client,
   pigeon_id: &str,
@@ -531,12 +533,12 @@ pub async fn mirror_flock_apply_pg_db(
   let rows = client
     .query_typed(
       "UPDATE pigeon_shadow SET
-         target_version = $2,
+         target_config = CASE WHEN target_version > $2 THEN target_config ELSE $4::jsonb END,
+         flock_version = CASE WHEN target_version > $2 THEN flock_version ELSE $7 END,
+         target_version = GREATEST(target_version, $2),
          current_version = $3,
-         target_config = $4::jsonb,
          current_config = $5::jsonb,
-         updated_at = $6,
-         flock_version = $7
+         updated_at = $6
        WHERE id = $1
        RETURNING
          (SELECT target_config::text FROM flocks WHERE id = $8) AS flock_config,

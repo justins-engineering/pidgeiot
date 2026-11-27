@@ -3192,13 +3192,51 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   };
 
   // No await from here to the write: a flock apply that ran during the board check's await is
-  // in the layer read below, and none can land between that read and the write. Every return
-  // before the commit drops `held`, which rolls its mirror write back.
+  // in the layer read below, and none can land between that read and the write. A refusal
+  // drops `held`, which rolls its mirror write back.
+  let nidd = match write_own_layer(pigeons, &body.target_config, pigeon_layer) {
+    Ok(nidd) => nidd,
+    Err(refused) => return refused,
+  };
+  let view = read_shadow_view(pigeons);
+  // The target is written, so a failed commit is logged, not answered: the gateway's mirror
+  // write after this response still records it.
+  if let Some(held) = held {
+    let shadow = view.as_ref().ok().map(|view| &view.shadow);
+    let pigeon_id = pigeons.state.id().to_string();
+    if let Err(e) = crate::helpers::finish_assignment(held, &pigeon_id, shadow).await {
+      console_error!("Shadow UPDATE: firmware assign commit error: {e}");
+    }
+  }
+
+  match view {
+    Ok(view) => {
+      broadcast_shadow_update(pigeons, &view.shadow);
+      if let Some(identity) = nidd {
+        plan_nidd_push(pigeons, identity, &view.shadow);
+      }
+      Response::from_json(&view)
+    }
+    Err(e) => {
+      console_error!("PigeonShadow READ error: {e}");
+      Response::error("Internal Server Error", 500)
+    }
+  }
+}
+
+/// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and
+/// answers the pigeon's NIDD identity for the push. `Err` is the response for a write refused or
+/// failed before the target changed.
+fn write_own_layer(
+  pigeons: &Pigeons,
+  target_config: &serde_json::Value,
+  pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+) -> std::result::Result<Option<NiddIdentity>, Result<Response>> {
   let layers = match read_layers(&pigeons.sql) {
     Ok(layers) => layers,
     Err(e) => {
       console_error!("Shadow UPDATE: layers READ error: {e}");
-      return Response::error("Internal Server Error", 500);
+      return Err(Response::error("Internal Server Error", 500));
     }
   };
   let effective = capsules::effective_text(&layers.flock_layer(), pigeon_layer);
@@ -3221,42 +3259,22 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
         .push_str("Payload Too Large: this NIDD pigeon's target_config must serialize to at most ");
       message.push_str(&cap);
       message.push_str(" bytes");
-      return Response::error(message, 413);
+      return Err(Response::error(message, 413));
     }
   }
 
-  if let Err(e) = write_pigeon_layer(&pigeons.sql, &body.target_config.to_string()) {
+  if let Err(e) = write_pigeon_layer(&pigeons.sql, &target_config.to_string()) {
     console_error!("Shadow UPDATE: pigeon layer WRITE error: {e}");
-    return Response::error("Internal Server Error", 500);
+    return Err(Response::error("Internal Server Error", 500));
   }
   if let Err(e) = pigeons.sql.exec(
     "UPDATE pigeon_shadow SET target_config = ? WHERE id = (SELECT id FROM pigeons LIMIT 1);",
     vec![effective.into()],
   ) {
     console_error!("Shadow UPDATE execution error: {e}");
-    return Response::error("Internal Server Error", 500);
+    return Err(Response::error("Internal Server Error", 500));
   }
-  // The target is written, so a failed commit is logged, not answered: the gateway's mirror
-  // write after this response still records it.
-  if let Some(held) = held
-    && let Err(e) = held.commit().await
-  {
-    console_error!("Shadow UPDATE: firmware assign commit error: {e}");
-  }
-
-  match read_shadow_view(pigeons) {
-    Ok(view) => {
-      broadcast_shadow_update(pigeons, &view.shadow);
-      if let Some(identity) = nidd {
-        plan_nidd_push(pigeons, identity, &view.shadow);
-      }
-      Response::from_json(&view)
-    }
-    Err(e) => {
-      console_error!("PigeonShadow READ error: {e}");
-      Response::error("Internal Server Error", 500)
-    }
-  }
+  Ok(nidd)
 }
 
 /// This pigeon's `pigeon_layers` row; every column `None` before its first layer write.

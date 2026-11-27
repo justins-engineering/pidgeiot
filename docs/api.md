@@ -1772,11 +1772,14 @@ pigeon (`bound_pigeon_id`, see [Firmware](#firmware)) is refused with `409`: its
 pigeon's endpoint and token. A pigeon whose own layer already names such an image is refused on
 every write that keeps that `firmware` key; drop or replace it to edit its other keys.
 
-The row is read under the image's catalog lock, the one every catalog write takes, and the image
-is written into the Postgres mirror of this pigeon's target before the lock is released, so a
-delete or a bind of the same image at the same moment either finishes first and refuses this
-write, or waits and refuses itself. `500` when this pigeon has no shadow row in Postgres: nothing
-is assigned, since a delete could not see the target.
+The row is read under the image's catalog lock, the one every catalog write takes, and the new
+target and its `target_version` are written into the Postgres mirror of this pigeon's target
+before the lock is released. A later mirror write from an older view keeps them. So a delete or
+a bind of the same image at the same moment either finishes first and refuses this write, or
+waits and refuses itself. The one gap is a reset of the pigeon's object between its write and
+the commit, which a deploy does to every object: the write answers `500`, and the mirror lacks
+the image until the pigeon's next mirror write. `500` when this pigeon has no shadow row in
+Postgres: nothing is assigned, since a delete could not see the target.
 
 #### `GET /flocks/:flock_id/shadow/versions`
 
@@ -1968,8 +1971,8 @@ Refused with nothing deleted:
 
 The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target,
 under the image's catalog lock. A shadow `PUT` naming the image writes it into that mirror under
-the same lock before the pigeon takes it, so a delete and an assign at the same moment never both
-succeed. The rest of the mirror is written best effort, so a target whose mirror write failed
+the same lock, and a later mirror write from an older view keeps it, so a delete and an assign at
+the same moment do not both succeed (the one gap is under the shadow `PUT`). The rest of the mirror is written best effort, so a target whose mirror write failed
 some other way is not seen; such a pigeon then gets `404` for the image and keeps its running
 image. The delete does not look at
 what a device runs: a device never needs the server's bytes for its running image, and rolling

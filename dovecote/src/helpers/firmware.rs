@@ -245,6 +245,36 @@ pub async fn hold_assignment<'c>(
   Ok(Ok(tx))
 }
 
+/// Ends a [`hold_assignment`] after the pigeon's object wrote its target: mirrors the object's
+/// `shadow` when it could be read, then commits. The version matters as much as the config: a
+/// mirror write from a view read before this one carries an older `target_version`, which
+/// [`crate::helpers::update_shadow_pg_db`] then leaves this target alone for.
+pub async fn finish_assignment(
+  tx: tokio_postgres::Transaction<'_>,
+  pigeon_id: &str,
+  shadow: Option<&capsules::PigeonShadow>,
+) -> Result<()> {
+  if let Some(shadow) = shadow {
+    tx.execute_typed(
+      "UPDATE pigeon_shadow SET target_version = $2, target_config = $3::jsonb WHERE id = $1;",
+      &[
+        (&pigeon_id, Type::TEXT),
+        (&shadow.target_version, Type::INT4),
+        (&shadow.target_config.to_string(), Type::TEXT),
+      ],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware assign mirror write error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  }
+  tx.commit().await.map_err(|e| {
+    console_error!("Firmware assign commit error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })
+}
+
 /// The refusal of an image this pigeon's flock's catalog does not hold: never uploaded there, or
 /// deleted while the assign waited for it.
 pub const NOT_IN_CATALOG: (u16, &str) = (
@@ -2126,6 +2156,129 @@ mod pg {
         .expect("assignable"),
       );
       assert_eq!(mirrored(&client, "p1").await, None);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  /// A shadow view at `version` whose target names `sha`, as an object answers it.
+  fn view(version: i32, sha: &str) -> capsules::PigeonShadow {
+    let config = serde_json::json!({ "firmware": firmware(sha) }).to_string();
+    capsules::PigeonShadow {
+      target_version: version,
+      target_config: capsules::JsonString::new(config).expect("json"),
+      ..capsules::PigeonShadow::default()
+    }
+  }
+
+  const OTHER: &str = "9999abcd00000000000000000000000000000000000000000000000000000000";
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_mirror_write_from_before_an_assign_does_not_let_a_delete_through() {
+    run(async {
+      let db = Scratch::new("firmware_stale_mirror").await;
+      let mut assigner = db.client().await;
+      let (flock, row) = assign_fixture(&assigner).await;
+      let held = hold_assignment(
+        &mut assigner,
+        &flock.to_string(),
+        "p1",
+        Some("nrf9160"),
+        SHA,
+        &firmware(SHA),
+      )
+      .await
+      .expect("hold")
+      .expect("assignable");
+
+      // A device report whose view the object read before the assign wrote.
+      let reporter = db.client().await;
+      let reporter_pid = pid(&reporter).await;
+      let report = tokio::spawn(async move {
+        crate::helpers::update_shadow_pg_db(reporter, "p1", &view(0, OTHER))
+          .await
+          .expect("mirror write")
+      });
+      wait_until_blocked(reporter_pid).await;
+
+      let mut deleter = db.client().await;
+      let deleter_pid = pid(&deleter).await;
+      let delete = tokio::spawn(async move {
+        let tx = deleter.transaction().await.expect("begin");
+        lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+          .await
+          .expect("lock");
+        let facts = delete_catalog_row(&tx, &flock, &row)
+          .await
+          .expect("delete")
+          .expect("row found");
+        decide_delete(&facts)
+      });
+      wait_until_blocked(deleter_pid).await;
+
+      finish_assignment(held, "p1", Some(&view(1, SHA)))
+        .await
+        .expect("commit");
+      report.await.expect("report ran");
+      let deleted = delete.await.expect("delete ran");
+      assert_eq!(mirrored(&assigner, "p1").await.as_deref(), Some(SHA));
+      let (code, message) = deleted.unwrap_err();
+      assert_eq!(code, 409);
+      assert!(message.contains("p1"), "{message}");
+      drop(assigner);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_older_mirror_write_keeps_the_target_and_takes_the_report() {
+    run(async {
+      let db = Scratch::new("firmware_older_mirror").await;
+      let client = db.client().await;
+      let (flock, _) = assign_fixture(&client).await;
+      client
+        .execute(
+          "UPDATE pigeon_shadow SET target_version = 2, flock_version = 5,
+             target_config = $2::text::jsonb WHERE id = $1",
+          &[&"p1", &view(2, SHA).target_config.to_string()],
+        )
+        .await
+        .expect("assigned");
+      async fn read(client: &Client) -> tokio_postgres::Row {
+        client
+          .query_one(
+            "SELECT target_version, flock_version, target_config #>> '{firmware,sha256}',
+               current_config::text
+             FROM pigeon_shadow WHERE id = 'p1'",
+            &[],
+          )
+          .await
+          .expect("mirror")
+      }
+
+      let mut older = view(1, OTHER);
+      older.current_version = 1;
+      older.current_config = capsules::JsonString::new(r#"{"a":1}"#.to_string()).expect("json");
+      crate::helpers::update_shadow_pg_db(db.client().await, "p1", &older)
+        .await
+        .expect("mirror write");
+      crate::helpers::flock_config::mirror_flock_apply_pg_db(&client, "p1", &flock, &older, 1)
+        .await
+        .expect("flock mirror write");
+      let row = read(&client).await;
+      assert_eq!(row.get::<_, i32>(0), 2, "the version stays");
+      assert_eq!(row.get::<_, i32>(1), 5, "the flock version stays");
+      assert_eq!(row.get::<_, Option<String>>(2).as_deref(), Some(SHA));
+      assert_eq!(row.get::<_, String>(3), r#"{"a": 1}"#, "the report lands");
+
+      crate::helpers::update_shadow_pg_db(db.client().await, "p1", &view(3, OTHER))
+        .await
+        .expect("mirror write");
+      let row = read(&client).await;
+      assert_eq!(row.get::<_, i32>(0), 3);
+      assert_eq!(row.get::<_, Option<String>>(2).as_deref(), Some(OTHER));
       drop(client);
       db.drop().await;
     });
