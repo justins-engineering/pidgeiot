@@ -1619,6 +1619,38 @@ mod tests {
   }
 
   #[test]
+  fn a_bind_after_a_member_takes_the_flock_layer_is_refused_naming_the_member() {
+    // A member's apply mirrors its target under the image's lock, so the bind reads it.
+    let taken = CatalogFacts {
+      flock_targets: vec!["Lobby".to_string()],
+      flock_layer: true,
+      ..unbound_row()
+    };
+    assert_eq!(
+      decide_bind(&taken, None, Some(None), "p1"),
+      Err((
+        409,
+        "Conflict: still the firmware target of Lobby and this flock's config; assign them \
+         another image before binding it"
+          .to_string()
+      ))
+    );
+    let layer_moved_on = CatalogFacts {
+      flock_layer: false,
+      ..taken
+    };
+    assert_eq!(
+      decide_bind(&layer_moved_on, None, Some(None), "p1"),
+      Err((
+        409,
+        "Conflict: still the firmware target of Lobby; assign them another image before \
+         binding it"
+          .to_string()
+      ))
+    );
+  }
+
+  #[test]
   fn a_bind_needs_the_stored_bytes_and_agreeing_metadata() {
     // A bound upload of an unbound row is refused, so the way back is an unbound one first.
     assert_eq!(
@@ -1652,6 +1684,19 @@ mod tests {
       Ok(false),
       "another row keeps the bytes"
     );
+  }
+
+  #[test]
+  fn an_upload_after_a_delete_removed_the_last_bytes_stores_them_afresh() {
+    assert_eq!(
+      decide_delete(&DeleteFacts::default()),
+      Ok(true),
+      "the bytes go"
+    );
+    // The upload then finds no row, no target and no object: whatever binding the deleted row
+    // had went with it, so the bytes are written again unbound or bound to any member.
+    assert_eq!(decide_upload(&facts(), None, None), Ok(()));
+    assert_eq!(decide_upload(&facts(), None, Some("p2")), Ok(()));
   }
 
   #[test]
