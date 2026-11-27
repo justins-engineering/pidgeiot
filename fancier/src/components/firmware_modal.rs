@@ -723,8 +723,10 @@ pub fn FirmwareModal(
                                   span { class: "text-warning text-xs", "board mismatch" }
                                 }
                                 if can_bind {
+                                  // A btn keeps its height, so a wrapped label would draw over
+                                  // its neighbours; the list scrolls sideways instead.
                                   button {
-                                    class: "btn btn-ghost btn-xs",
+                                    class: "btn btn-ghost btn-xs whitespace-nowrap",
                                     r#type: "button",
                                     title: "Only this pigeon can then be assigned or download this image.",
                                     onclick: move |_| {
