@@ -2089,8 +2089,9 @@ Refused with nothing written:
   carry. That key is top-level, so advancing it gives **every** member a new `target_version`,
   including one that pins its own `firmware` or opts out with `"firmware": null`: each such
   member's FOTA attempt budget reopens on its own image, and each `Nidd` member gets a downlink.
-- `400` for a `firmware` key unless the image and **every** member are tagged with one board, the
-  same fail-closed rule as a pigeon's own assignment. A flock that mixes boards assigns firmware
+- `400` for a `firmware` key unless the image is in this flock's catalog (an image deleted a
+  moment ago is not) and it and **every** member are tagged with one board, the same fail-closed
+  rule as a pigeon's own assignment. A flock that mixes boards assigns firmware
   per pigeon. A pigeon opts out of the flock's image with `"firmware": null` in its layer, or pins
   another with its own `firmware` key, which is how to canary a rollout.
 - `409` when the flock holds a production sign's pigeon.

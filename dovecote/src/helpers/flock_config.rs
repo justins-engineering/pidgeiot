@@ -88,8 +88,9 @@ pub struct FlockMember {
 
 /// The checks a flock write runs against its members, as `(status, message)`: no field pigeon,
 /// the NIDD floor when any member is a Nidd pigeon, and for a layer naming firmware
-/// (`image_board` is `Some`) one tagged board across the image and every member, and an image
-/// bound to no pigeon (`image_bound`), since a layer reaches every member, now and later.
+/// (`image_board` is `Some`, holding `None` for an untagged image or no catalog row) one tagged
+/// board across the image and every member, and an image bound to no pigeon (`image_bound`),
+/// since a layer reaches every member, now and later.
 pub fn check_flock_write(
   members: &[FlockMember],
   layer_bytes: usize,
@@ -116,7 +117,8 @@ pub fn check_flock_write(
     if !flock_firmware_allowed(image_board, &boards) {
       return Err((
         400,
-        "Bad Request: flock firmware needs the image and every pigeon tagged with one board",
+        "Bad Request: flock firmware needs an image in this flock's catalog, and it and every \
+         pigeon tagged with one board",
       ));
     }
     if image_bound {
@@ -641,11 +643,13 @@ mod tests {
       member("p2", Some(BOARD), "Coap"),
     ];
     assert!(check_flock_write(&same, 10, Some(Some(BOARD)), false).is_ok());
-    assert_eq!(
-      check_flock_write(&same, 10, Some(None), false)
-        .unwrap_err()
-        .0,
-      400
+    // No catalog row reads as an untagged image: one deleted while this write waited on its
+    // lock is refused with a message that names the catalog.
+    let (code, message) = check_flock_write(&same, 10, Some(None), false).unwrap_err();
+    assert_eq!(code, 400);
+    assert!(
+      message.contains("an image in this flock's catalog"),
+      "{message}"
     );
     let mixed = [
       member("p1", Some(BOARD), "Https"),
