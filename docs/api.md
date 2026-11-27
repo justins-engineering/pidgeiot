@@ -1972,7 +1972,8 @@ Refused with nothing deleted:
 The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target,
 under the image's catalog lock. A shadow `PUT` naming the image writes it into that mirror under
 the same lock, and a later mirror write from an older view keeps it, so a delete and an assign at
-the same moment do not both succeed (the one gap is under the shadow `PUT`). The rest of the mirror is written best effort, so a target whose mirror write failed
+the same moment do not both succeed (the one gap is under the shadow `PUT`). A member taking a
+flock layer that names the image holds the same lock while it writes its mirror. The rest of the mirror is written best effort, so a target whose mirror write failed
 some other way is not seen; such a pigeon then gets `404` for the image and keeps its running
 image. The delete does not look at
 what a device runs: a device never needs the server's bytes for its running image, and rolling
@@ -2030,6 +2031,13 @@ its own config is not a JSON object, the flock's `firmware` is not built for its
 `Nidd` pigeon) the merged config is over what one downlink frame carries. Writing the same layer
 again is a **resync**: it moves `config_version` and re-sends to every member, and members already
 on it compute the same text and see no new `target_version`.
+
+A message whose layer names an image is taken, and the member's Postgres mirror written, under
+that image's catalog lock, the one a delete or a bind of the image takes, so neither passes a
+member taking it. A message is dropped when the flock's catalog no longer holds its image unbound
+or bound to that member: a delete or bind refuses while the flock's current layer names the
+image, so the flock has moved past that layer, and its newer message follows. Such a dropped
+message's `adopt` keys are dropped with it.
 
 A pigeon created into a configured flock takes its layer the same way, through the queue. A move
 ([`PUT /pigeons/:pigeon_id/flock`](#put-pigeonspigeon_idflock)) installs the destination's layer

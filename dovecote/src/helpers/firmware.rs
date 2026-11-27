@@ -2286,6 +2286,87 @@ mod pg {
 
   #[test]
   #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_flock_layer_whose_image_left_the_catalog_is_not_held() {
+    use crate::helpers::flock_config::hold_flock_apply;
+    run(async {
+      let db = Scratch::new("firmware_flock_apply_gone").await;
+      let mut client = db.client().await;
+      let (flock, row) = assign_fixture(&client).await;
+      client
+        .execute(
+          "UPDATE flock_firmware SET bound_pigeon_id = 'p2' WHERE id = $1",
+          &[&row],
+        )
+        .await
+        .expect("bind");
+      let held = hold_flock_apply(&mut client, &flock, "p1", SHA)
+        .await
+        .expect("hold")
+        .is_some();
+      assert!(!held, "bound to another member");
+      let held = hold_flock_apply(&mut client, &flock, "p2", SHA)
+        .await
+        .expect("hold")
+        .is_some();
+      assert!(held, "bound to this member");
+      client
+        .execute("DELETE FROM flock_firmware WHERE id = $1", &[&row])
+        .await
+        .expect("delete");
+      let held = hold_flock_apply(&mut client, &flock, "p2", SHA)
+        .await
+        .expect("hold")
+        .is_some();
+      assert!(!held, "deleted");
+      assert_eq!(mirrored(&client, "p1").await, None);
+      assert_eq!(mirrored(&client, "p2").await, None);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_delete_waits_on_a_member_taking_a_flock_layer_of_its_image_and_then_refuses() {
+    use crate::helpers::flock_config::{hold_flock_apply, mirror_flock_apply_pg_db};
+    run(async {
+      let db = Scratch::new("firmware_flock_apply_delete").await;
+      let mut consumer = db.client().await;
+      let (flock, row) = assign_fixture(&consumer).await;
+      let held = hold_flock_apply(&mut consumer, &flock, "p1", SHA)
+        .await
+        .expect("hold")
+        .expect("in the catalog");
+
+      let mut deleter = db.client().await;
+      let deleter_pid = pid(&deleter).await;
+      let delete = tokio::spawn(async move {
+        let tx = deleter.transaction().await.expect("begin");
+        lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+          .await
+          .expect("lock");
+        let facts = delete_catalog_row(&tx, &flock, &row)
+          .await
+          .expect("delete")
+          .expect("row found");
+        decide_delete(&facts)
+      });
+      wait_until_blocked(deleter_pid).await;
+
+      mirror_flock_apply_pg_db(held.client(), "p1", &flock, &view(1, SHA), 5)
+        .await
+        .expect("mirror");
+      held.commit().await.expect("commit");
+      let (code, message) = delete.await.expect("delete ran").unwrap_err();
+      assert_eq!(code, 409);
+      assert!(message.contains("p1"), "{message}");
+      drop(consumer);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
   fn a_second_write_of_one_image_waits_for_the_first() {
     run(async {
       let db = Scratch::new("firmware_lock").await;

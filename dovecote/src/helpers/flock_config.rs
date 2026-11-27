@@ -516,6 +516,53 @@ pub async fn read_flock_layer(client: &Client, flock_id: &Uuid) -> Result<Option
   Ok(rows.first().and_then(FlockLayer::from_row))
 }
 
+/// The sha256 of the image a stored flock layer's `firmware` names, `None` for none.
+pub fn layer_image(config_json: &str) -> Option<String> {
+  let layer: Value = serde_json::from_str(config_json).ok()?;
+  Some(layer.get("firmware")?.get("sha256")?.as_str()?.to_string())
+}
+
+/// Whether a member may take a flock layer naming an image whose row in the flock's catalog is
+/// `row` (`None` for no row, else its binding): the row is there, unbound or bound to it.
+pub fn layer_image_held(row: Option<Option<&str>>, pigeon_id: &str) -> bool {
+  row.is_some_and(|bound| bound.is_none_or(|bound| bound == pigeon_id))
+}
+
+/// Starts a member's apply of a flock layer naming image `sha256` under the image's catalog
+/// lock, as a shadow PUT naming one does. `None` when the flock's catalog no longer holds the
+/// image for this member ([`layer_image_held`]): a delete or bind refuses while the flock's
+/// current layer names the image, so this is a layer the flock has moved past, and the caller
+/// drops it for the newer apply that follows. Otherwise the caller applies, mirrors the answer
+/// inside the returned transaction and commits, so a delete or bind waiting on the lock sees
+/// the member's target.
+pub async fn hold_flock_apply<'c>(
+  client: &'c mut Client,
+  flock_id: &Uuid,
+  pigeon_id: &str,
+  sha256: &str,
+) -> Result<Option<tokio_postgres::Transaction<'c>>> {
+  let Some(key) = crate::helpers::catalog_lock_key(sha256) else {
+    return Ok(None);
+  };
+  let tx = client
+    .transaction()
+    .await
+    .map_err(|e| db_error("Flock apply transaction error", e))?;
+  crate::helpers::lock_catalog_image(&tx, key).await?;
+  let rows = tx
+    .query_typed(
+      "SELECT bound_pigeon_id, now() AS read_at
+       FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+      &[(flock_id, Type::UUID), (&sha256, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| db_error("Flock apply image read error", e))?;
+  let row = rows
+    .first()
+    .map(|row| row.get::<_, Option<String>>("bound_pigeon_id"));
+  Ok(layer_image_held(row.as_ref().map(Option::as_deref), pigeon_id).then_some(tx))
+}
+
 /// Mirrors a pigeon's shadow and the flock version it took, and answers the layer its flock
 /// holds now. A write, so the answer is never a cached one: a move compares it with the version
 /// it installed, which closes the window a flock write could otherwise slip through. The target
@@ -613,6 +660,21 @@ mod tests {
       "matched whole, never by prefix"
     );
     assert!(!is_field_pigeon("p1"));
+  }
+
+  #[test]
+  fn a_member_takes_a_layer_image_only_while_the_catalog_holds_it_for_it() {
+    let layer = r#"{"log":1,"firmware":{"version":"1.0.0","size":10,"sha256":"ab"}}"#;
+    assert_eq!(layer_image(layer).as_deref(), Some("ab"));
+    assert_eq!(layer_image(r#"{"log":1}"#), None);
+    assert_eq!(layer_image(r#"{"firmware":null}"#), None);
+    assert!(layer_image_held(Some(None), "p1"));
+    assert!(layer_image_held(Some(Some("p1")), "p1"));
+    assert!(
+      !layer_image_held(Some(Some("p2")), "p1"),
+      "bound to another"
+    );
+    assert!(!layer_image_held(None, "p1"), "deleted");
   }
 
   #[test]
