@@ -3193,10 +3193,15 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
 
   // No await from here to the write: a flock apply that ran during the board check's await is
   // in the layer read below, and none can land between that read and the write. A refusal
-  // drops `held`, which rolls its mirror write back.
+  // rolls the hold's mirror write back.
   let nidd = match write_own_layer(pigeons, &body.target_config, pigeon_layer) {
     Ok(nidd) => nidd,
-    Err(refused) => return refused,
+    Err(refused) => {
+      if let Some(held) = held {
+        crate::helpers::abandon(held).await;
+      }
+      return refused;
+    }
   };
   let view = read_shadow_view(pigeons);
   // The target is written, so a failed commit is logged, not answered: the gateway's mirror

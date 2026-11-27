@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::FirmwareImage;
-use tokio_postgres::{Client, types::Type};
+use tokio_postgres::{Client, Transaction, error::SqlState, types::Type};
 use uuid::Uuid;
 use worker::{Bucket, Error, Result, console_error};
 
 use crate::helpers::missing_schema_objects;
+use crate::helpers::rule_store;
 
 /// Set once this isolate has found the firmware catalog complete.
 static TABLE_READY: AtomicBool = AtomicBool::new(false);
@@ -181,9 +182,9 @@ pub struct CatalogEntry {
 /// Starts a pigeon-layer assign of the image `firmware` names, under the image's catalog lock:
 /// reads this flock's row, runs [`assign_check`], and writes the image into the pigeon's Postgres
 /// mirror, which is what a delete or bind of the image checks under the same lock. The caller
-/// writes the pigeon's own target and then commits; dropping the transaction rolls the mirror
-/// write back. So a delete or bind either finished first and is seen here, or waits and sees
-/// this target.
+/// writes the pigeon's own target and then ends the hold with [`finish_assignment`], or with
+/// [`abandon`] when it writes nothing, which rolls the mirror write back. So a delete or bind
+/// either finished first and is seen here, or waits and sees this target.
 pub async fn hold_assignment<'c>(
   client: &'c mut Client,
   flock_id_str: &str,
@@ -200,16 +201,49 @@ pub async fn hold_assignment<'c>(
     return Ok(Err(NOT_IN_CATALOG));
   };
 
-  let tx = client.transaction().await.map_err(|e| {
-    console_error!("Firmware assign transaction error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-  lock_catalog_image(&tx, lock_key).await?;
+  let tx = begin_catalog(client).await?;
+  match check_assignment(
+    &tx,
+    &flock_uuid,
+    lock_key,
+    pigeon_id,
+    pigeon_board,
+    sha256,
+    firmware,
+  )
+  .await
+  {
+    Ok(Ok(())) => Ok(Ok(tx)),
+    Ok(Err(refused)) => {
+      abandon(tx).await;
+      Ok(Err(refused))
+    }
+    Err(e) => {
+      abandon(tx).await;
+      Err(e)
+    }
+  }
+}
+
+/// [`hold_assignment`]'s statements inside its transaction: the lock, the row's check and the
+/// mirror write.
+async fn check_assignment(
+  tx: &Transaction<'_>,
+  flock_uuid: &Uuid,
+  lock_key: i64,
+  pigeon_id: &str,
+  pigeon_board: Option<&str>,
+  sha256: &str,
+  firmware: &serde_json::Value,
+) -> Result<std::result::Result<(), (u16, &'static str)>> {
+  if !lock_catalog_image(tx, lock_key).await? {
+    return Ok(Err(IMAGE_BUSY));
+  }
   let rows = tx
     .query_typed(
       "SELECT board, bound_pigeon_id, now() AS read_at
        FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
-      &[(&flock_uuid, Type::UUID), (&sha256, Type::TEXT)],
+      &[(flock_uuid, Type::UUID), (&sha256, Type::TEXT)],
     )
     .await
     .map_err(|e| {
@@ -242,7 +276,7 @@ pub async fn hold_assignment<'c>(
   if mirrored.is_empty() {
     return Ok(Err(NO_SHADOW_ROW));
   }
-  Ok(Ok(tx))
+  Ok(Ok(()))
 }
 
 /// Ends a [`hold_assignment`] after the pigeon's object wrote its target: mirrors the object's
@@ -250,29 +284,33 @@ pub async fn hold_assignment<'c>(
 /// mirror write from a view read before this one carries an older `target_version`, which
 /// [`crate::helpers::update_shadow_pg_db`] then leaves this target alone for.
 pub async fn finish_assignment(
-  tx: tokio_postgres::Transaction<'_>,
+  tx: Transaction<'_>,
   pigeon_id: &str,
   shadow: Option<&capsules::PigeonShadow>,
 ) -> Result<()> {
-  if let Some(shadow) = shadow {
-    tx.execute_typed(
-      "UPDATE pigeon_shadow SET target_version = $2, target_config = $3::jsonb WHERE id = $1;",
-      &[
-        (&pigeon_id, Type::TEXT),
-        (&shadow.target_version, Type::INT4),
-        (&shadow.target_config.to_string(), Type::TEXT),
-      ],
-    )
-    .await
-    .map_err(|e| {
-      console_error!("Firmware assign mirror write error: {e}");
-      Error::RustError("Internal Server Error".into())
-    })?;
-  }
-  tx.commit().await.map_err(|e| {
+  let mirrored = match shadow {
+    Some(shadow) => tx
+      .execute_typed(
+        "UPDATE pigeon_shadow SET target_version = $2, target_config = $3::jsonb WHERE id = $1;",
+        &[
+          (&pigeon_id, Type::TEXT),
+          (&shadow.target_version, Type::INT4),
+          (&shadow.target_config.to_string(), Type::TEXT),
+        ],
+      )
+      .await
+      .map(|_| ())
+      .map_err(|e| {
+        console_error!("Firmware assign mirror write error: {e}");
+        Error::RustError("Internal Server Error".into())
+      }),
+    None => Ok(()),
+  };
+  rule_store::end(tx, mirrored, |e| {
     console_error!("Firmware assign commit error: {e}");
     Error::RustError("Internal Server Error".into())
   })
+  .await
 }
 
 /// The refusal of an image this pigeon's flock's catalog does not hold: never uploaded there, or
@@ -351,16 +389,66 @@ pub fn catalog_lock_key(sha256: &str) -> Option<i64> {
   u64::from_str_radix(head, 16).ok().map(|key| key as i64)
 }
 
-/// Takes the image's catalog lock inside `tx`, held to its end. A separate statement from any
-/// read that follows, so that read's snapshot starts after the lock is granted.
-pub async fn lock_catalog_image(tx: &tokio_postgres::Transaction<'_>, key: i64) -> Result<()> {
-  tx.query_typed("SELECT pg_advisory_xact_lock($1);", &[(&key, Type::INT8)])
+/// Takes the image's catalog lock inside `tx`, held to its end; `false` when another write of
+/// the image held it past the transaction's lock timeout ([`begin_catalog`]). A separate
+/// statement from any read that follows, so that read's snapshot starts after the lock is
+/// granted.
+pub async fn lock_catalog_image(tx: &Transaction<'_>, key: i64) -> Result<bool> {
+  match tx
+    .query_typed("SELECT pg_advisory_xact_lock($1);", &[(&key, Type::INT8)])
     .await
-    .map(|_| ())
-    .map_err(|e| {
+  {
+    Ok(_) => Ok(true),
+    Err(e) if e.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => Ok(false),
+    Err(e) => {
       console_error!("Firmware catalog lock error: {e}");
-      Error::RustError("Internal Server Error".into())
-    })
+      Err(Error::RustError("Internal Server Error".into()))
+    }
+  }
+}
+
+/// The refusal of a catalog write that waited past its lock timeout on another write of the
+/// same image, such as a bind re-putting its bytes.
+pub const IMAGE_BUSY: (u16, &str) = (
+  503,
+  "Service Unavailable: this image is being changed; try again",
+);
+
+/// Opens a catalog transaction under the rule store's lock and statement timeouts, so a write
+/// waiting on an image's lock answers [`IMAGE_BUSY`] instead of holding the request. End it with
+/// [`end_catalog`] or [`abandon`], never by dropping it: through Hyperdrive a dropped
+/// transaction's rollback lost a reply ([`rule_store::end`]).
+pub async fn begin_catalog(client: &mut Client) -> Result<Transaction<'_>> {
+  rule_store::begin(client).await.map_err(|e| {
+    console_error!("Firmware catalog transaction error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })
+}
+
+/// Rolls back a catalog transaction that wrote nothing it keeps, waiting for the reply.
+pub async fn abandon(tx: Transaction<'_>) {
+  let _ = tx.rollback().await;
+}
+
+/// Ends a catalog transaction on its body's outcome through [`rule_store::end`]: commits a
+/// write, rolls back a refusal or an error, and answers the outcome.
+pub async fn end_catalog<T, R>(
+  tx: Transaction<'_>,
+  outcome: Result<std::result::Result<T, R>>,
+) -> Result<std::result::Result<T, R>> {
+  let body = match outcome {
+    Ok(Ok(value)) => Ok(value),
+    other => Err(other),
+  };
+  let ended = rule_store::end(tx, body, |e| {
+    console_error!("Firmware catalog commit error: {e}");
+    Err(Error::RustError("Internal Server Error".into()))
+  })
+  .await;
+  match ended {
+    Ok(value) => Ok(Ok(value)),
+    Err(other) => other,
+  }
 }
 
 /// Hex-encoded (lowercase) SHA-256 of `bytes`, computed server-side — the
@@ -769,36 +857,35 @@ pub async fn upload_firmware(
   let size = bytes.len() as i64;
   let object_key = firmware_object_key(sha256);
 
-  let tx = client.transaction().await.map_err(|e| {
-    console_error!("Firmware upload transaction error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-  lock_catalog_image(&tx, lock_key).await?;
-  let Ok(r2) = head_binding(bucket, &object_key).await else {
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
-  };
-  let facts = read_catalog_facts(&tx, &flock_uuid, sha256, bound).await?;
-  if let Err(refused) = decide_upload(&facts, r2.flatten().as_deref(), bound) {
-    return Ok(Err(refused));
-  }
+  let tx = begin_catalog(client).await?;
+  let outcome = async {
+    if !lock_catalog_image(&tx, lock_key).await? {
+      return Ok(Err(refusal(IMAGE_BUSY.0, IMAGE_BUSY.1)));
+    }
+    let Ok(r2) = head_binding(bucket, &object_key).await else {
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    };
+    let facts = read_catalog_facts(&tx, &flock_uuid, sha256, bound).await?;
+    if let Err(refused) = decide_upload(&facts, r2.flatten().as_deref(), bound) {
+      return Ok(Err(refused));
+    }
 
-  let Some(image) =
-    write_catalog_row(&tx, &flock_uuid, version, size, sha256, board, bound).await?
-  else {
-    return Ok(Err(refusal(
-      409,
-      "Conflict: this image's binding differs from the upload's; read the catalog again",
-    )));
-  };
+    let Some(image) =
+      write_catalog_row(&tx, &flock_uuid, version, size, sha256, board, bound).await?
+    else {
+      return Ok(Err(refusal(
+        409,
+        "Conflict: this image's binding differs from the upload's; read the catalog again",
+      )));
+    };
 
-  if !put_object(bucket, &object_key, bytes, bound).await {
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
+    if !put_object(bucket, &object_key, bytes, bound).await {
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    }
+    Ok::<_, Error>(Ok(image))
   }
-  tx.commit().await.map_err(|e| {
-    console_error!("Firmware upload commit error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-  Ok(Ok(image))
+  .await;
+  end_catalog(tx, outcome).await
 }
 
 /// Binds this flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
@@ -814,103 +901,101 @@ pub async fn bind_firmware(
 ) -> Result<std::result::Result<Option<FirmwareImage>, Refusal>> {
   ensure_flock_firmware_table(client).await?;
   crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
-  let tx = client.transaction().await.map_err(|e| {
-    console_error!("Firmware bind transaction error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-
-  // The lock's key is the row's sha256, so it is read first and the row read again after.
-  let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
-    return Ok(Ok(None));
-  };
-  let Some(lock_key) = catalog_lock_key(&sha256) else {
-    return Err(Error::RustError("catalog sha256 is not hex".into()));
-  };
-  lock_catalog_image(&tx, lock_key).await?;
-  let rows = tx
-    .query_typed(
-      "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at,
-         now() AS read_at
-       FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
-      &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
-    )
-    .await
-    .map_err(|e| {
-      console_error!("Firmware bind read error: {e}");
-      Error::RustError("Internal Server Error".into())
-    })?;
-  let Some(current) = rows.first().map(image_from_row) else {
-    return Ok(Ok(None));
-  };
-
-  let object_key = firmware_object_key(&sha256);
-  let Ok(r2) = head_binding(bucket, &object_key).await else {
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
-  };
-  let facts = read_catalog_facts(&tx, flock_id, &sha256, Some(pigeon_id)).await?;
-  let plan = match decide_bind(
-    &facts,
-    current.bound_pigeon_id.as_deref(),
-    r2.as_ref().map(Option::as_deref),
-    pigeon_id,
-  ) {
-    Ok(plan) => plan,
-    Err(refused) => return Ok(Err(refused)),
-  };
-
-  let image = match plan {
-    BindPlan::Done => return Ok(Ok(Some(current))),
-    BindPlan::Repair => current,
-    BindPlan::Bind => {
-      let rows = tx
-        .query_typed(
-          "UPDATE flock_firmware SET bound_pigeon_id = $3
-           WHERE id = $1 AND flock_id = $2 AND bound_pigeon_id IS NULL
-           RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
-          &[
-            (firmware_id, Type::UUID),
-            (flock_id, Type::UUID),
-            (&pigeon_id, Type::TEXT),
-          ],
-        )
-        .await
-        .map_err(|e| {
-          console_error!("Firmware bind write error: {e}");
-          Error::RustError("Internal Server Error".into())
-        })?;
-      let Some(row) = rows.first() else {
-        return Ok(Err(refusal(
-          409,
-          "Conflict: a bound image never changes; delete it and upload again",
-        )));
-      };
-      image_from_row(row)
+  let tx = begin_catalog(client).await?;
+  let outcome = async {
+    // The lock's key is the row's sha256, so it is read first and the row read again after.
+    let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
+      return Ok(Ok(None));
+    };
+    let Some(lock_key) = catalog_lock_key(&sha256) else {
+      return Err(Error::RustError("catalog sha256 is not hex".into()));
+    };
+    if !lock_catalog_image(&tx, lock_key).await? {
+      return Ok(Err(refusal(IMAGE_BUSY.0, IMAGE_BUSY.1)));
     }
-  };
+    let rows = tx
+      .query_typed(
+        "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at,
+           now() AS read_at
+         FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
+        &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
+      )
+      .await
+      .map_err(|e| {
+        console_error!("Firmware bind read error: {e}");
+        Error::RustError("Internal Server Error".into())
+      })?;
+    let Some(current) = rows.first().map(image_from_row) else {
+      return Ok(Ok(None));
+    };
 
-  let bytes = match bucket.get(&object_key).execute().await {
-    Ok(Some(object)) => match object.body() {
-      Some(body) => body.bytes().await.ok(),
-      None => None,
-    },
-    _ => None,
-  };
-  let Some(bytes) = bytes else {
-    console_error!("Firmware bind: reading {object_key} back failed");
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
-  };
-  if !read_back_whole(&bytes, &sha256, image.size) {
-    console_error!("Firmware bind: {object_key} read back short or altered");
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
+    let object_key = firmware_object_key(&sha256);
+    let Ok(r2) = head_binding(bucket, &object_key).await else {
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    };
+    let facts = read_catalog_facts(&tx, flock_id, &sha256, Some(pigeon_id)).await?;
+    let plan = match decide_bind(
+      &facts,
+      current.bound_pigeon_id.as_deref(),
+      r2.as_ref().map(Option::as_deref),
+      pigeon_id,
+    ) {
+      Ok(plan) => plan,
+      Err(refused) => return Ok(Err(refused)),
+    };
+
+    let image = match plan {
+      BindPlan::Done => return Ok(Ok(Some(current))),
+      BindPlan::Repair => current,
+      BindPlan::Bind => {
+        let rows = tx
+          .query_typed(
+            "UPDATE flock_firmware SET bound_pigeon_id = $3
+             WHERE id = $1 AND flock_id = $2 AND bound_pigeon_id IS NULL
+             RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
+            &[
+              (firmware_id, Type::UUID),
+              (flock_id, Type::UUID),
+              (&pigeon_id, Type::TEXT),
+            ],
+          )
+          .await
+          .map_err(|e| {
+            console_error!("Firmware bind write error: {e}");
+            Error::RustError("Internal Server Error".into())
+          })?;
+        let Some(row) = rows.first() else {
+          return Ok(Err(refusal(
+            409,
+            "Conflict: a bound image never changes; delete it and upload again",
+          )));
+        };
+        image_from_row(row)
+      }
+    };
+
+    let bytes = match bucket.get(&object_key).execute().await {
+      Ok(Some(object)) => match object.body() {
+        Some(body) => body.bytes().await.ok(),
+        None => None,
+      },
+      _ => None,
+    };
+    let Some(bytes) = bytes else {
+      console_error!("Firmware bind: reading {object_key} back failed");
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    };
+    if !read_back_whole(&bytes, &sha256, image.size) {
+      console_error!("Firmware bind: {object_key} read back short or altered");
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    }
+    if !put_object(bucket, &object_key, bytes, Some(pigeon_id)).await {
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    }
+    Ok::<_, Error>(Ok(Some(image)))
   }
-  if !put_object(bucket, &object_key, bytes, Some(pigeon_id)).await {
-    return Ok(Err(refusal(500, STORAGE_FAILED)));
-  }
-  tx.commit().await.map_err(|e| {
-    console_error!("Firmware bind commit error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-  Ok(Ok(Some(image)))
+  .await;
+  end_catalog(tx, outcome).await
 }
 
 /// The sha256 of this flock's catalog row `firmware_id`, `None` for none. Inside the write's
@@ -1026,41 +1111,39 @@ pub async fn delete_firmware(
 ) -> Result<std::result::Result<Option<()>, Refusal>> {
   ensure_flock_firmware_table(client).await?;
   crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
-  let tx = client.transaction().await.map_err(|e| {
-    console_error!("Firmware delete transaction error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-
-  let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
-    return Ok(Ok(None));
-  };
-  let Some(lock_key) = catalog_lock_key(&sha256) else {
-    return Err(Error::RustError("catalog sha256 is not hex".into()));
-  };
-  lock_catalog_image(&tx, lock_key).await?;
-  let Some(facts) = delete_catalog_row(&tx, flock_id, firmware_id).await? else {
-    return Ok(Ok(None));
-  };
-  let remove_bytes = match decide_delete(&facts) {
-    Ok(remove_bytes) => remove_bytes,
-    Err(refused) => return Ok(Err(refused)),
-  };
-
-  if remove_bytes {
-    let object_key = firmware_object_key(&sha256);
-    if let Err(e) = bucket.delete(&object_key).await {
-      console_error!("Firmware object delete error for {object_key}: {e}");
-      return Ok(Err(refusal(
-        500,
-        "Internal Server Error: delete aborted before completion -- retry is safe",
-      )));
+  let tx = begin_catalog(client).await?;
+  let outcome = async {
+    let Some(sha256) = catalog_row_sha(&tx, flock_id, firmware_id).await? else {
+      return Ok(Ok(None));
+    };
+    let Some(lock_key) = catalog_lock_key(&sha256) else {
+      return Err(Error::RustError("catalog sha256 is not hex".into()));
+    };
+    if !lock_catalog_image(&tx, lock_key).await? {
+      return Ok(Err(refusal(IMAGE_BUSY.0, IMAGE_BUSY.1)));
     }
+    let Some(facts) = delete_catalog_row(&tx, flock_id, firmware_id).await? else {
+      return Ok(Ok(None));
+    };
+    let remove_bytes = match decide_delete(&facts) {
+      Ok(remove_bytes) => remove_bytes,
+      Err(refused) => return Ok(Err(refused)),
+    };
+
+    if remove_bytes {
+      let object_key = firmware_object_key(&sha256);
+      if let Err(e) = bucket.delete(&object_key).await {
+        console_error!("Firmware object delete error for {object_key}: {e}");
+        return Ok(Err(refusal(
+          500,
+          "Internal Server Error: delete aborted before completion -- retry is safe",
+        )));
+      }
+    }
+    Ok::<_, Error>(Ok(Some(())))
   }
-  tx.commit().await.map_err(|e| {
-    console_error!("Firmware delete commit error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-  Ok(Ok(Some(())))
+  .await;
+  end_catalog(tx, outcome).await
 }
 
 /// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's flock it may take, unbound
@@ -2361,6 +2444,55 @@ mod pg {
       assert_eq!(code, 409);
       assert!(message.contains("p1"), "{message}");
       drop(consumer);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_write_held_past_the_lock_timeout_answers_busy_and_keeps_no_lock() {
+    run(async {
+      let db = Scratch::new("firmware_lock_timeout").await;
+      let mut holder = db.client().await;
+      let (flock, _) = assign_fixture(&holder).await;
+      let tx = holder.transaction().await.expect("begin");
+      lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+        .await
+        .expect("lock");
+
+      let mut assigner = db.client().await;
+      let assigner_pid = pid(&assigner).await;
+      let flock = flock.to_string();
+      let held = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        hold_assignment(
+          &mut assigner,
+          &flock,
+          "p1",
+          Some("nrf9160"),
+          SHA,
+          &firmware(SHA),
+        ),
+      )
+      .await
+      .expect("answered within the lock timeout")
+      .expect("hold");
+      assert_eq!(held.map(drop), Err(IMAGE_BUSY));
+      let locks: i64 = tx
+        .query_one(
+          "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1",
+          &[&assigner_pid],
+        )
+        .await
+        .expect("locks")
+        .get(0);
+      assert_eq!(locks, 0);
+      assigner
+        .execute("SELECT 1", &[])
+        .await
+        .expect("the connection answers its next statement");
+      drop(tx);
+      drop(holder);
       db.drop().await;
     });
   }

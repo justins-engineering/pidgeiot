@@ -398,79 +398,76 @@ where
   ensure_flock_config_columns(client).await?;
   crate::helpers::ensure_flock_firmware_table(client).await?;
 
-  let tx = client
-    .transaction()
-    .await
-    .map_err(|e| db_error("Flock config transaction error", e))?;
+  let tx = crate::helpers::begin_catalog(client).await?;
+  let outcome = async {
+    if let Some(key) = firmware_sha.and_then(crate::helpers::catalog_lock_key)
+      && !crate::helpers::lock_catalog_image(&tx, key).await?
+    {
+      return Ok(Err(crate::helpers::IMAGE_BUSY));
+    }
 
-  if let Some(key) = firmware_sha.and_then(crate::helpers::catalog_lock_key) {
-    crate::helpers::lock_catalog_image(&tx, key).await?;
+    let locked = tx
+      .query_typed(
+        "SELECT id FROM flocks WHERE id = $1 FOR UPDATE;",
+        &[(flock_id, Type::UUID)],
+      )
+      .await
+      .map_err(|e| db_error("Flock config lock error", e))?;
+    if locked.is_empty() {
+      return Ok(Ok(None));
+    }
+
+    let rows = tx
+      .query_typed(
+        "UPDATE flocks SET target_config = $2::jsonb, config_version = config_version + 1
+         WHERE id = $1 AND config_version = $4
+         RETURNING target_config::text AS target_config, config_version,
+           (SELECT COALESCE(json_agg(json_build_object(
+               'id', p.id,
+               'board', p.board,
+               'variant', (SELECT k FROM jsonb_object_keys(p.connector) AS k LIMIT 1)
+             )), '[]')::text
+            FROM pigeons p WHERE p.flock_id = $1) AS members,
+           (SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $3) AS image_board,
+           (SELECT bound_pigeon_id IS NOT NULL FROM flock_firmware
+            WHERE flock_id = $1 AND sha256 = $3) AS image_bound;",
+        &[
+          (flock_id, Type::UUID),
+          (&config_json, Type::TEXT),
+          (&firmware_sha, Type::TEXT),
+          (&expected_version, Type::INT4),
+        ],
+      )
+      .await
+      .map_err(|e| db_error("Flock config write error", e))?;
+
+    let Some(row) = rows.into_iter().next() else {
+      return Ok(Err(STALE_VERSION));
+    };
+    let members_text: String = row.get("members");
+    let members: Vec<FlockMember> =
+      serde_json::from_str(&members_text).map_err(|e| Error::RustError(e.to_string()))?;
+    let image_board: Option<String> = row.get("image_board");
+    // No row reads NULL, which the board rule already refuses.
+    let image_bound: Option<bool> = row.get("image_bound");
+
+    if let Err(refused) = check(
+      &members,
+      firmware_sha.map(|_| image_board.as_deref()),
+      image_bound.unwrap_or(false),
+    ) {
+      return Ok(Err(refused));
+    }
+
+    Ok::<_, Error>(Ok(Some(FlockWrite {
+      config_json: row.get("target_config"),
+      config_version: row.get("config_version"),
+      members,
+      image_board,
+    })))
   }
-
-  let locked = tx
-    .query_typed(
-      "SELECT id FROM flocks WHERE id = $1 FOR UPDATE;",
-      &[(flock_id, Type::UUID)],
-    )
-    .await
-    .map_err(|e| db_error("Flock config lock error", e))?;
-  if locked.is_empty() {
-    return Ok(Ok(None));
-  }
-
-  let rows = tx
-    .query_typed(
-      "UPDATE flocks SET target_config = $2::jsonb, config_version = config_version + 1
-       WHERE id = $1 AND config_version = $4
-       RETURNING target_config::text AS target_config, config_version,
-         (SELECT COALESCE(json_agg(json_build_object(
-             'id', p.id,
-             'board', p.board,
-             'variant', (SELECT k FROM jsonb_object_keys(p.connector) AS k LIMIT 1)
-           )), '[]')::text
-          FROM pigeons p WHERE p.flock_id = $1) AS members,
-         (SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $3) AS image_board,
-         (SELECT bound_pigeon_id IS NOT NULL FROM flock_firmware
-          WHERE flock_id = $1 AND sha256 = $3) AS image_bound;",
-      &[
-        (flock_id, Type::UUID),
-        (&config_json, Type::TEXT),
-        (&firmware_sha, Type::TEXT),
-        (&expected_version, Type::INT4),
-      ],
-    )
-    .await
-    .map_err(|e| db_error("Flock config write error", e))?;
-
-  let Some(row) = rows.into_iter().next() else {
-    return Ok(Err(STALE_VERSION));
-  };
-  let members_text: String = row.get("members");
-  let members: Vec<FlockMember> =
-    serde_json::from_str(&members_text).map_err(|e| Error::RustError(e.to_string()))?;
-  let image_board: Option<String> = row.get("image_board");
-  // No row reads NULL, which the board rule already refuses.
-  let image_bound: Option<bool> = row.get("image_bound");
-
-  if let Err(refused) = check(
-    &members,
-    firmware_sha.map(|_| image_board.as_deref()),
-    image_bound.unwrap_or(false),
-  ) {
-    // Dropping the transaction rolls it back; nothing was committed.
-    return Ok(Err(refused));
-  }
-
-  tx.commit()
-    .await
-    .map_err(|e| db_error("Flock config commit error", e))?;
-
-  Ok(Ok(Some(FlockWrite {
-    config_json: row.get("target_config"),
-    config_version: row.get("config_version"),
-    members,
-    image_board,
-  })))
+  .await;
+  crate::helpers::end_catalog(tx, outcome).await
 }
 
 /// A flock's layer as a create, a move or a mirror reads it, with the board of the image its
@@ -534,7 +531,8 @@ pub fn layer_image_held(row: Option<Option<&str>>, pigeon_id: &str) -> bool {
 /// current layer names the image, so this is a layer the flock has moved past, and the caller
 /// drops it for the newer apply that follows. Otherwise the caller applies, mirrors the answer
 /// inside the returned transaction and commits, so a delete or bind waiting on the lock sees
-/// the member's target.
+/// the member's target. `Err` includes a lock wait past [`crate::helpers::begin_catalog`]'s
+/// timeout, which the caller retries.
 pub async fn hold_flock_apply<'c>(
   client: &'c mut Client,
   flock_id: &Uuid,
@@ -544,23 +542,41 @@ pub async fn hold_flock_apply<'c>(
   let Some(key) = crate::helpers::catalog_lock_key(sha256) else {
     return Ok(None);
   };
-  let tx = client
-    .transaction()
-    .await
-    .map_err(|e| db_error("Flock apply transaction error", e))?;
-  crate::helpers::lock_catalog_image(&tx, key).await?;
-  let rows = tx
-    .query_typed(
-      "SELECT bound_pigeon_id, now() AS read_at
-       FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
-      &[(flock_id, Type::UUID), (&sha256, Type::TEXT)],
-    )
-    .await
-    .map_err(|e| db_error("Flock apply image read error", e))?;
-  let row = rows
-    .first()
-    .map(|row| row.get::<_, Option<String>>("bound_pigeon_id"));
-  Ok(layer_image_held(row.as_ref().map(Option::as_deref), pigeon_id).then_some(tx))
+  let tx = crate::helpers::begin_catalog(client).await?;
+  let held = async {
+    if !crate::helpers::lock_catalog_image(&tx, key).await? {
+      return Err(Error::RustError(
+        "the image's catalog lock timed out".into(),
+      ));
+    }
+    let rows = tx
+      .query_typed(
+        "SELECT bound_pigeon_id, now() AS read_at
+         FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+        &[(flock_id, Type::UUID), (&sha256, Type::TEXT)],
+      )
+      .await
+      .map_err(|e| db_error("Flock apply image read error", e))?;
+    let row = rows
+      .first()
+      .map(|row| row.get::<_, Option<String>>("bound_pigeon_id"));
+    Ok::<_, Error>(layer_image_held(
+      row.as_ref().map(Option::as_deref),
+      pigeon_id,
+    ))
+  }
+  .await;
+  match held {
+    Ok(true) => Ok(Some(tx)),
+    Ok(false) => {
+      crate::helpers::abandon(tx).await;
+      Ok(None)
+    }
+    Err(e) => {
+      crate::helpers::abandon(tx).await;
+      Err(e)
+    }
+  }
 }
 
 /// Mirrors a pigeon's shadow and the flock version it took, and answers the layer its flock
