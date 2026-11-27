@@ -646,8 +646,10 @@ pub fn FirmwareModal(
                               class: "font-mono text-xs wrap-anywhere sm:break-normal",
                               "{image.version}"
                               if is_bound_here {
+                                // A badge keeps its height, so text wrapped to a narrow column
+                                // would spill out of it; the column keeps the badge's width.
                                 span {
-                                  class: "badge badge-info badge-xs ms-1 font-sans",
+                                  class: "badge badge-info badge-xs ms-1 font-sans whitespace-nowrap",
                                   title: "Built for this pigeon only: no other pigeon can be assigned or download it.",
                                   "This pigeon only"
                                 }
@@ -655,8 +657,13 @@ pub fn FirmwareModal(
                             }
                             td { class: "font-mono text-xs wrap-anywhere sm:break-normal",
                               match image.board.as_deref() {
+                                // A board name may wrap after its slashes, so the badge's width
+                                // in the first column does not push the actions out of the modal.
                                 Some(board) => rsx! {
-                                  "{board}"
+                                  for part in board.split_inclusive('/') {
+                                    "{part}"
+                                    wbr {}
+                                  }
                                 },
                                 None => rsx! {
                                   span { class: "text-base-content/50 italic", "untagged" }
