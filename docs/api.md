@@ -1937,9 +1937,9 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
 - `400` for an empty `pigeon_id`, or one that names no pigeon in this flock.
 - `403` if the caller does not manage the flock.
 - `404` for a row that is not in this flock's catalog.
-- `409` when the row is bound to another pigeon: a bound image never changes; delete it and
-  upload again.
-- `409` when another flock's catalog holds the same bytes.
+- `409` when the row is bound to another pigeon: a binding never changes. The pigeon's list
+  never shows such a row, so it was bound a moment ago; reopen the list.
+- `409` when another flock's catalog holds the same bytes: upload a different build.
 - `409` when other pigeons or a flock's config target the image, naming this flock's pigeons
   (at most five) and counting the rest: assign them another image before binding it. The pigeon
   being bound may target it. An assign of the image to another pigeon at the same moment is

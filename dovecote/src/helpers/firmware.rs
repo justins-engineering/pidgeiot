@@ -503,7 +503,12 @@ impl CatalogFacts {
 const INCONSISTENT: &str =
   "Internal Server Error: this image's catalog rows and stored bytes disagree on its binding";
 const NOT_IN_FLOCK: &str = "Bad Request: bound_pigeon_id names no pigeon in this flock";
-const HELD_UNBOUND_ELSEWHERE: &str = "Conflict: another flock's catalog holds this image unbound";
+const HELD_UNBOUND_ELSEWHERE: &str =
+  "Conflict: another flock's catalog holds these bytes unbound; upload a different build";
+/// A bind of a row another pigeon holds. Not "delete it": that would remove the other pigeon's
+/// image, and the dashboard lists no row bound to another pigeon, so this one was bound since.
+const BOUND_ELSEWHERE: &str =
+  "Conflict: this image was just bound to another pigeon; close and reopen the list";
 
 /// The binding the bytes carry. Every row and the R2 object agree on one; R2 holding none while
 /// the rows hold one is what a re-upload through an older dovecote leaves, and the rows win
@@ -636,10 +641,7 @@ pub fn decide_bind(
 ) -> std::result::Result<BindPlan, Refusal> {
   if let Some(bound) = bound {
     if bound != pigeon_id {
-      return Err(refusal(
-        409,
-        "Conflict: a bound image never changes; delete it and upload again",
-      ));
+      return Err(refusal(409, BOUND_ELSEWHERE));
     }
     return match r2 {
       Some(Some(r2)) if r2 != pigeon_id => Err(refusal(500, INCONSISTENT)),
@@ -966,10 +968,7 @@ pub async fn bind_firmware(
             Error::RustError("Internal Server Error".into())
           })?;
         let Some(row) = rows.first() else {
-          return Ok(Err(refusal(
-            409,
-            "Conflict: a bound image never changes; delete it and upload again",
-          )));
+          return Ok(Err(refusal(409, BOUND_ELSEWHERE)));
         };
         image_from_row(row)
       }
@@ -1445,7 +1444,14 @@ mod tests {
       other_rows: vec![None],
       ..facts()
     };
-    assert_eq!(status(decide_upload(&elsewhere, None, Some("p1"))), 409);
+    assert_eq!(
+      decide_upload(&elsewhere, None, Some("p1")),
+      Err((
+        409,
+        "Conflict: another flock's catalog holds these bytes unbound; upload a different build"
+          .to_string()
+      ))
+    );
     assert_eq!(decide_upload(&elsewhere, None, None), Ok(()));
   }
 
@@ -1567,8 +1573,12 @@ mod tests {
       ..facts()
     };
     assert_eq!(
-      status(decide_bind(&held, Some("p2"), Some(Some("p2")), "p1")),
-      409
+      decide_bind(&held, Some("p2"), Some(Some("p2")), "p1"),
+      Err((
+        409,
+        "Conflict: this image was just bound to another pigeon; close and reopen the list"
+          .to_string()
+      ))
     );
   }
 

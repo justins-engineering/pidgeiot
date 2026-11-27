@@ -100,6 +100,26 @@ fn bind_confirm_text(version: &str, short_sha: &str) -> String {
   text
 }
 
+/// The inline confirm for deleting an image from the flock's catalog.
+fn delete_confirm_text(version: &str, short_sha: &str) -> String {
+  const HEAD: &str = "Delete ";
+  const TAIL: &str = ") from the flock's catalog?";
+  let mut text =
+    String::with_capacity(HEAD.len() + version.len() + 2 + short_sha.len() + TAIL.len());
+  text.push_str(HEAD);
+  text.push_str(version);
+  text.push_str(" (");
+  text.push_str(short_sha);
+  text.push_str(TAIL);
+  text
+}
+
+/// Whether a row offers "Bind to this pigeon": unbound, and assignable to this pigeon by board.
+/// A bound image of another board could never be assigned to any pigeon.
+fn offers_bind(image: &FirmwareImage, pigeon_board: Option<&str>) -> bool {
+  image.bound_pigeon_id.is_none() && boards_compatible(pigeon_board, image.board.as_deref())
+}
+
 /// Why this pigeon's page offers no Delete for an image, if it does not: the
 /// image is this pigeon's assigned target (the server refuses it too), or the
 /// image its device reports running, whose bytes a rollback would need again.
@@ -133,9 +153,9 @@ fn delete_blocked(
 /// default, since an image built with its token belongs to it alone. The list
 /// is this pigeon's own (`api::firmware::list_for_pigeon`): the flock's
 /// unbound images and those bound to it, never another pigeon's. An unbound
-/// row offers "Bind to this pigeon" (`api::firmware::bind`) after an inline
-/// confirm and takes the bound row from the response. Delete
-/// removes a row from the flock's catalog after an inline confirm and drops
+/// row of this pigeon's board offers "Bind to this pigeon" (`api::firmware::bind`)
+/// after a confirm above the list and takes the bound row from the response.
+/// Delete removes a row from the flock's catalog after a confirm and drops
 /// it from the local list; the list is never read again to confirm a write
 /// (Hyperdrive's cache could answer the old one). Assignment goes through the existing
 /// shadow `PUT` (`api::pigeons::update_shadow`) with a merged
@@ -476,6 +496,110 @@ pub fn FirmwareModal(
             p { class: "text-base-content/50 italic text-sm", "No firmware for this pigeon yet." }
           },
           Some(list) => rsx! {
+            // The confirms sit above the list, not in its row: at phone width the list scrolls
+            // sideways and a confirm in the actions column lands off screen.
+            if let Some(image) = confirming_bind()
+                .and_then(|id| list.iter().find(|i| i.id == id))
+            {
+              {
+                  let image_id = image.id;
+                  let short_sha = image.sha256.chars().take(12).collect::<String>();
+                  let text = bind_confirm_text(&image.version, &short_sha);
+                  let pigeon_id = pigeon_id.clone();
+                  rsx! {
+                    div { class: "flex flex-col gap-1 mb-2",
+                      span { class: "text-xs", "{text}" }
+                      div { class: "flex gap-1",
+                        button {
+                          class: "btn btn-ghost btn-xs",
+                          r#type: "button",
+                          onclick: move |_| confirming_bind.set(None),
+                          "Cancel"
+                        }
+                        button {
+                          class: "btn btn-primary btn-xs",
+                          r#type: "button",
+                          disabled: binding_id() == Some(image_id),
+                          onclick: move |_| {
+                              let pigeon_id = pigeon_id.clone();
+                              async move {
+                                  binding_id.set(Some(image_id));
+                                  bind_error.set(None);
+                                  let bound =
+                                      api::firmware::bind(flock_id, image_id, &pigeon_id).await;
+                                  match bound {
+                                      Ok(bound) => {
+                                          if let Some(list) = images.write().as_mut() {
+                                              for row in list.iter_mut() {
+                                                  if row.id == image_id {
+                                                      *row = bound.clone();
+                                                  }
+                                              }
+                                          }
+                                      }
+                                      Err(message) => bind_error.set(Some(message)),
+                                  }
+                                  binding_id.set(None);
+                                  confirming_bind.set(None);
+                              }
+                          },
+                          if binding_id() == Some(image_id) {
+                            span { class: "loading loading-spinner loading-xs" }
+                          } else {
+                            "Bind"
+                          }
+                        }
+                      }
+                    }
+                  }
+              }
+            }
+            if let Some(image) = confirming_delete()
+                .and_then(|id| list.iter().find(|i| i.id == id))
+            {
+              {
+                  let image_id = image.id;
+                  let short_sha = image.sha256.chars().take(12).collect::<String>();
+                  let text = delete_confirm_text(&image.version, &short_sha);
+                  rsx! {
+                    div { class: "flex flex-col gap-1 mb-2",
+                      span { class: "text-xs", "{text}" }
+                      div { class: "flex gap-1",
+                        button {
+                          class: "btn btn-ghost btn-xs",
+                          r#type: "button",
+                          onclick: move |_| confirming_delete.set(None),
+                          "Cancel"
+                        }
+                        button {
+                          class: "btn btn-error btn-xs",
+                          r#type: "button",
+                          disabled: deleting_id() == Some(image_id),
+                          onclick: move |_| async move {
+                              deleting_id.set(Some(image_id));
+                              delete_error.set(None);
+                              match api::firmware::delete(flock_id, image_id).await {
+                                  Ok(()) => {
+                                      if let Some(list) = images.write().as_mut() {
+                                          list.retain(|kept| kept.id != image_id);
+                                      }
+                                  }
+                                  Err(message) => delete_error.set(Some(message)),
+                              }
+                              deleting_id.set(None);
+                              confirming_delete.set(None);
+                          },
+                          if deleting_id() == Some(image_id) {
+                            span { class: "loading loading-spinner loading-xs" }
+                          } else {
+                            "Delete"
+                          }
+                        }
+                      }
+                    }
+                  }
+              }
+            }
             div { class: "overflow-x-auto",
               table { class: "table table-sm",
                 thead {
@@ -508,9 +632,7 @@ pub fn FirmwareModal(
                         };
                         let short_sha = image.sha256.chars().take(12).collect::<String>();
                         let is_bound_here = bound_here(&image, &pigeon_id);
-                        let is_unbound = image.bound_pigeon_id.is_none();
-                        let bind_text = bind_confirm_text(&image.version, &short_sha);
-                        let bind_pigeon_id = pigeon_id.clone();
+                        let can_bind = offers_bind(&image, pigeon_board.as_deref());
                         let blocked = delete_blocked(
                             &image.sha256,
                             target_target.as_ref(),
@@ -518,17 +640,6 @@ pub fn FirmwareModal(
                         );
                         let delete_title = blocked
                             .unwrap_or("Delete this image from the flock's catalog");
-                        let confirm_text = {
-                            let mut text = String::with_capacity(
-                                40 + image.version.len() + short_sha.len(),
-                            );
-                            text.push_str("Delete ");
-                            text.push_str(&image.version);
-                            text.push_str(" (");
-                            text.push_str(&short_sha);
-                            text.push_str(") from the flock's catalog?");
-                            text
-                        };
                         rsx! {
                           tr {
                             td {
@@ -611,114 +722,36 @@ pub fn FirmwareModal(
                                 if !boards_match && !is_current_target {
                                   span { class: "text-warning text-xs", "board mismatch" }
                                 }
-                                if is_unbound && confirming_bind() == Some(image_id) {
-                                  span { class: "text-xs text-end", "{bind_text}" }
-                                  div { class: "flex gap-1",
-                                    button {
-                                      class: "btn btn-ghost btn-xs",
-                                      r#type: "button",
-                                      onclick: move |_| confirming_bind.set(None),
-                                      "Cancel"
-                                    }
-                                    button {
-                                      class: "btn btn-primary btn-xs",
-                                      r#type: "button",
-                                      disabled: binding_id() == Some(image_id),
-                                      onclick: move |_| {
-                                          let pigeon_id = bind_pigeon_id.clone();
-                                          async move {
-                                              binding_id.set(Some(image_id));
-                                              bind_error.set(None);
-                                              let bound =
-                                                  api::firmware::bind(flock_id, image_id, &pigeon_id)
-                                                      .await;
-                                              match bound {
-                                                  Ok(bound) => {
-                                                      if let Some(list) = images.write().as_mut() {
-                                                          for row in list.iter_mut() {
-                                                              if row.id == image_id {
-                                                                  *row = bound.clone();
-                                                              }
-                                                          }
-                                                      }
-                                                  }
-                                                  Err(message) => bind_error.set(Some(message)),
-                                              }
-                                              binding_id.set(None);
-                                              confirming_bind.set(None);
-                                          }
-                                      },
-                                      if binding_id() == Some(image_id) {
-                                        span { class: "loading loading-spinner loading-xs" }
-                                      } else {
-                                        "Bind"
-                                      }
-                                    }
-                                  }
-                                } else if is_unbound {
+                                if can_bind {
                                   button {
                                     class: "btn btn-ghost btn-xs",
                                     r#type: "button",
                                     title: "Only this pigeon can then be assigned or download this image.",
                                     onclick: move |_| {
                                         bind_error.set(None);
+                                        delete_error.set(None);
                                         confirming_delete.set(None);
                                         confirming_bind.set(Some(image_id));
                                     },
                                     "Bind to this pigeon"
                                   }
                                 }
-                                if confirming_delete() == Some(image_id) {
-                                  span { class: "text-xs text-end", "{confirm_text}" }
-                                  div { class: "flex gap-1",
-                                    button {
-                                      class: "btn btn-ghost btn-xs",
-                                      r#type: "button",
-                                      onclick: move |_| confirming_delete.set(None),
-                                      "Cancel"
-                                    }
-                                    button {
-                                      class: "btn btn-error btn-xs",
-                                      r#type: "button",
-                                      disabled: deleting_id() == Some(image_id),
-                                      onclick: move |_| async move {
-                                          deleting_id.set(Some(image_id));
-                                          delete_error.set(None);
-                                          match api::firmware::delete(flock_id, image_id).await {
-                                              Ok(()) => {
-                                                  if let Some(list) = images.write().as_mut() {
-                                                      list.retain(|kept| kept.id != image_id);
-                                                  }
-                                              }
-                                              Err(message) => delete_error.set(Some(message)),
-                                          }
-                                          deleting_id.set(None);
-                                          confirming_delete.set(None);
-                                      },
-                                      if deleting_id() == Some(image_id) {
-                                        span { class: "loading loading-spinner loading-xs" }
-                                      } else {
-                                        "Delete"
-                                      }
-                                    }
-                                  }
-                                } else {
-                                  button {
-                                    class: "btn btn-ghost btn-xs text-error",
-                                    r#type: "button",
-                                    disabled: blocked.is_some(),
-                                    title: delete_title,
-                                    onclick: move |_| {
-                                        delete_error.set(None);
-                                        confirming_bind.set(None);
-                                        confirming_delete.set(Some(image_id));
-                                    },
-                                    "Delete"
-                                  }
-                                  if let Some(reason) = blocked {
-                                    span { class: "text-xs text-end text-base-content/50",
-                                      "{reason}"
-                                    }
+                                button {
+                                  class: "btn btn-ghost btn-xs text-error",
+                                  r#type: "button",
+                                  disabled: blocked.is_some(),
+                                  title: delete_title,
+                                  onclick: move |_| {
+                                      delete_error.set(None);
+                                      bind_error.set(None);
+                                      confirming_bind.set(None);
+                                      confirming_delete.set(Some(image_id));
+                                  },
+                                  "Delete"
+                                }
+                                if let Some(reason) = blocked {
+                                  span { class: "text-xs text-end text-base-content/50",
+                                    "{reason}"
                                   }
                                 }
                               }
@@ -741,8 +774,8 @@ pub fn FirmwareModal(
 #[cfg(test)]
 mod tests {
   use super::{
-    bind_confirm_text, boards_compatible, bound_here, delete_blocked, extract_firmware_target,
-    merge_firmware_target,
+    bind_confirm_text, boards_compatible, bound_here, delete_blocked, delete_confirm_text,
+    extract_firmware_target, merge_firmware_target, offers_bind,
   };
   use capsules::{FirmwareImage, FirmwareTarget, JsonString};
 
@@ -857,6 +890,32 @@ mod tests {
       "{text}"
     );
     assert!(text.contains("A binding cannot be undone"), "{text}");
+    assert_eq!(text.len(), text.capacity());
+  }
+
+  #[test]
+  fn bind_is_offered_only_for_an_unbound_image_of_this_pigeons_board() {
+    let board = "circuitdojo_feather/nrf9160/ns";
+    let mut unbound = image(None);
+    unbound.board = Some(board.to_string());
+    assert!(offers_bind(&unbound, Some(board)));
+    assert!(!offers_bind(
+      &unbound,
+      Some("esp32c6_devkitc/esp32c6/hpcore")
+    ));
+    assert!(!offers_bind(&unbound, None));
+    let mut bound = image(Some("p1"));
+    bound.board = Some(board.to_string());
+    assert!(!offers_bind(&bound, Some(board)));
+  }
+
+  #[test]
+  fn the_delete_confirm_names_the_image() {
+    let text = delete_confirm_text("0.13.12", "56af496f0d2c");
+    assert_eq!(
+      text,
+      "Delete 0.13.12 (56af496f0d2c) from the flock's catalog?"
+    );
     assert_eq!(text.len(), text.capacity());
   }
 
