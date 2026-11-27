@@ -3076,10 +3076,16 @@ struct PigeonBoardFlockRow {
 /// passes -- both the pigeon and the image must be tagged with a board
 /// before assigning firmware at all. A row bound to another pigeon then
 /// rejects with 409: its bytes carry that pigeon's identity.
-async fn check_firmware_board_compat(
+///
+/// The check runs under the image's catalog lock and leaves it held in the
+/// returned transaction, with the image already in the Postgres mirror a
+/// delete or bind reads (`helpers::hold_assignment`): the caller writes the
+/// target and commits, or drops the transaction to undo the mirror write.
+async fn check_firmware_board_compat<'c>(
   pigeons: &Pigeons,
+  client: &'c mut tokio_postgres::Client,
   firmware_value: &serde_json::Value,
-) -> Result<(), Result<Response, worker::Error>> {
+) -> Result<tokio_postgres::Transaction<'c>, Result<Response, worker::Error>> {
   let target = match serde_json::from_value::<FirmwareTarget>(firmware_value.clone()) {
     Ok(t) => t,
     Err(e) => {
@@ -3108,36 +3114,30 @@ async fn check_firmware_board_compat(
     }
   };
 
-  let client = match crate::helpers::get_db_client(&pigeons.env).await {
-    Ok(client) => client,
-    Err(e) => {
-      console_error!("Shadow UPDATE: board check skipped, Hyperdrive connection failed: {e}");
-      return Err(Response::error("Internal Server Error", 500));
-    }
-  };
-
-  let entry =
-    match crate::helpers::get_catalog_entry(&client, &pigeon_row.flock_id, &target.sha256).await {
-      Ok(entry) => entry,
-      Err(e) => {
-        console_error!("Shadow UPDATE: firmware catalog lookup failed: {e}");
-        return Err(Response::error("Internal Server Error", 500));
-      }
-    };
-
   let pigeon_id = pigeons.state.id().to_string();
-  match crate::helpers::assign_check(entry.as_ref(), pigeon_row.board.as_deref(), &pigeon_id) {
-    Ok(()) => Ok(()),
-    Err((status, message)) => {
-      let image_board = entry.as_ref().and_then(|e| e.board.as_deref());
-      let bound = entry.as_ref().is_some_and(|e| e.bound_pigeon_id.is_some());
+  match crate::helpers::hold_assignment(
+    client,
+    &pigeon_row.flock_id,
+    &pigeon_id,
+    pigeon_row.board.as_deref(),
+    &target.sha256,
+    firmware_value,
+  )
+  .await
+  {
+    Ok(Ok(tx)) => Ok(tx),
+    Ok(Err((status, message))) => {
       console_error!(
         "Shadow UPDATE: REJECTED firmware assignment for pigeon {pigeon_id} -- pigeon \
-         board={:?}, image board={image_board:?}, bound={bound} (sha256={})",
+         board={:?}, {status} {message} (sha256={})",
         pigeon_row.board,
         target.sha256
       );
       Err(Response::error(message, status))
+    }
+    Err(e) => {
+      console_error!("Shadow UPDATE: firmware catalog check failed: {e}");
+      Err(Response::error("Internal Server Error", 500))
     }
   }
 }
@@ -3170,13 +3170,30 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   }
 
   // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and a
-  // flock's image was checked against every member when the flock wrote it.
-  if let Some(firmware_value) = pigeon_layer.get("firmware").filter(|v| !v.is_null()) {
-    unwrap_or_return_response!(check_firmware_board_compat(pigeons, firmware_value).await);
+  // flock's image was checked against every member when the flock wrote it. The image's catalog
+  // lock is held from the check to the commit after this pigeon's own write, so a delete or bind
+  // of the image cannot land between them.
+  let firmware_value = pigeon_layer.get("firmware").filter(|v| !v.is_null());
+  let mut client = None;
+  if firmware_value.is_some() {
+    match crate::helpers::get_db_client(&pigeons.env).await {
+      Ok(opened) => client = Some(opened),
+      Err(e) => {
+        console_error!("Shadow UPDATE: board check skipped, Hyperdrive connection failed: {e}");
+        return Response::error("Internal Server Error", 500);
+      }
+    }
   }
+  let held = match (client.as_mut(), firmware_value) {
+    (Some(client), Some(firmware_value)) => Some(unwrap_or_return_response!(
+      check_firmware_board_compat(pigeons, client, firmware_value).await
+    )),
+    _ => None,
+  };
 
   // No await from here to the write: a flock apply that ran during the board check's await is
-  // in the layer read below, and none can land between that read and the write.
+  // in the layer read below, and none can land between that read and the write. Every return
+  // before the commit drops `held`, which rolls its mirror write back.
   let layers = match read_layers(&pigeons.sql) {
     Ok(layers) => layers,
     Err(e) => {
@@ -3218,6 +3235,13 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   ) {
     console_error!("Shadow UPDATE execution error: {e}");
     return Response::error("Internal Server Error", 500);
+  }
+  // The target is written, so a failed commit is logged, not answered: the gateway's mirror
+  // write after this response still records it.
+  if let Some(held) = held
+    && let Err(e) = held.commit().await
+  {
+    console_error!("Shadow UPDATE: firmware assign commit error: {e}");
   }
 
   match read_shadow_view(pigeons) {

@@ -1765,11 +1765,18 @@ this information for this fleet's swap-mode builds. **Every pigeon and every fir
 be explicitly tagged with a matching `board` before an assignment will succeed** — there's no
 grandfather exemption for pre-existing untagged rows.
 
-After the board check, an image whose catalog row is bound to another pigeon (`bound_pigeon_id`,
-see [Firmware](#firmware)) is refused with `409`: its bytes carry that pigeon's endpoint and
-token. The row is read fresh, not from Hyperdrive's cache. A pigeon whose own layer already names
-such an image is refused on every write that keeps that `firmware` key; drop or replace it to edit
-its other keys.
+An image this pigeon's flock's catalog does not hold, never uploaded there or deleted a moment
+ago, is refused with `400` "this image is not in this pigeon's flock's catalog; upload it there
+or pick another image". After the board check, an image whose catalog row is bound to another
+pigeon (`bound_pigeon_id`, see [Firmware](#firmware)) is refused with `409`: its bytes carry that
+pigeon's endpoint and token. A pigeon whose own layer already names such an image is refused on
+every write that keeps that `firmware` key; drop or replace it to edit its other keys.
+
+The row is read under the image's catalog lock, the one every catalog write takes, and the image
+is written into the Postgres mirror of this pigeon's target before the lock is released, so a
+delete or a bind of the same image at the same moment either finishes first and refuses this
+write, or waits and refuses itself. `500` when this pigeon has no shadow row in Postgres: nothing
+is assigned, since a delete could not see the target.
 
 #### `GET /flocks/:flock_id/shadow/versions`
 
@@ -1925,7 +1932,9 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
   upload again.
 - `409` when another flock's catalog holds the same bytes.
 - `409` when other pigeons or a flock's config target the image, naming this flock's pigeons
-  (at most five) and counting the rest. The pigeon being bound may target it.
+  (at most five) and counting the rest: assign them another image before binding it. The pigeon
+  being bound may target it. An assign of the image to another pigeon at the same moment is
+  seen, since both take the image's catalog lock; whichever comes second is refused.
 - `409` when R2 no longer holds the bytes: upload them again first.
 - `500` when the R2 metadata names a pigeon the row does not (nothing is written), or storage
   failed.
@@ -1955,9 +1964,12 @@ Refused with nothing deleted:
 - `500` "delete aborted before completion -- retry is safe" when R2 refused the delete; the row
   is kept.
 
-The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target.
-That mirror is written best effort, so a target whose mirror write failed is not seen; such a
-pigeon then gets `404` for the image and keeps its running image. The delete does not look at
+The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target,
+under the image's catalog lock. A shadow `PUT` naming the image writes it into that mirror under
+the same lock before the pigeon takes it, so a delete and an assign at the same moment never both
+succeed. The rest of the mirror is written best effort, so a target whose mirror write failed
+some other way is not seen; such a pigeon then gets `404` for the image and keeps its running
+image. The delete does not look at
 what a device runs: a device never needs the server's bytes for its running image, and rolling
 back to a deleted image takes a re-upload.
 

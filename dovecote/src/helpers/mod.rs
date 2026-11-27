@@ -198,7 +198,7 @@ pub use firmware::firmware_object_key;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;
 pub use firmware::{
-  NOT_SERVED, assign_check, bind_firmware, catalog_lock_key, delete_firmware, get_catalog_entry,
+  NOT_SERVED, bind_firmware, catalog_lock_key, delete_firmware, hold_assignment,
   list_pigeon_firmware, lock_catalog_image, serves, upload_firmware,
 };
 

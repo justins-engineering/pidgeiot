@@ -178,21 +178,34 @@ pub struct CatalogEntry {
   pub bound_pigeon_id: Option<String>,
 }
 
-/// One flock's catalog row for an image, looked up by content hash -- the enforcement lookup
-/// behind `objects/pigeons.rs::check_firmware_board_compat`. `Ok(None)` when no row matches (a
-/// stale or foreign sha256), which [`assign_check`] refuses. `now()` keeps the statement out of
-/// Hyperdrive's query cache, so a row bound a moment ago is seen bound.
-pub async fn get_catalog_entry(
-  client: &Client,
+/// Starts a pigeon-layer assign of the image `firmware` names, under the image's catalog lock:
+/// reads this flock's row, runs [`assign_check`], and writes the image into the pigeon's Postgres
+/// mirror, which is what a delete or bind of the image checks under the same lock. The caller
+/// writes the pigeon's own target and then commits; dropping the transaction rolls the mirror
+/// write back. So a delete or bind either finished first and is seen here, or waits and sees
+/// this target.
+pub async fn hold_assignment<'c>(
+  client: &'c mut Client,
   flock_id_str: &str,
+  pigeon_id: &str,
+  pigeon_board: Option<&str>,
   sha256: &str,
-) -> Result<Option<CatalogEntry>> {
+  firmware: &serde_json::Value,
+) -> Result<std::result::Result<tokio_postgres::Transaction<'c>, (u16, &'static str)>> {
   ensure_flock_firmware_table(client).await?;
-
   let flock_uuid = Uuid::parse_str(flock_id_str)
     .map_err(|e| Error::RustError(format!("Invalid flock_id format: {e}")))?;
+  // Every row's sha256 is the server's hex, so other text names no row.
+  let Some(lock_key) = catalog_lock_key(sha256) else {
+    return Ok(Err(NOT_IN_CATALOG));
+  };
 
-  let rows = client
+  let tx = client.transaction().await.map_err(|e| {
+    console_error!("Firmware assign transaction error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
+  lock_catalog_image(&tx, lock_key).await?;
+  let rows = tx
     .query_typed(
       "SELECT board, bound_pigeon_id, now() AS read_at
        FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
@@ -203,31 +216,74 @@ pub async fn get_catalog_entry(
       console_error!("Firmware catalog entry lookup error: {e}");
       Error::RustError("Internal Server Error".into())
     })?;
-
-  Ok(rows.first().map(|row| CatalogEntry {
+  let entry = rows.first().map(|row| CatalogEntry {
     board: row.get("board"),
     bound_pigeon_id: row.get("bound_pigeon_id"),
-  }))
+  });
+  if let Err(refused) = assign_check(entry.as_ref(), pigeon_board, pigeon_id) {
+    return Ok(Err(refused));
+  }
+
+  let mirrored = tx
+    .query_typed(
+      "UPDATE pigeon_shadow
+       SET target_config = jsonb_set(COALESCE(target_config, '{}'::jsonb), '{firmware}', $2::jsonb)
+       WHERE id = $1 RETURNING id;",
+      &[
+        (&pigeon_id, Type::TEXT),
+        (&firmware.to_string(), Type::TEXT),
+      ],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware assign mirror write error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  if mirrored.is_empty() {
+    return Ok(Err(NO_SHADOW_ROW));
+  }
+  Ok(Ok(tx))
 }
 
+/// The refusal of an image this pigeon's flock's catalog does not hold: never uploaded there, or
+/// deleted while the assign waited for it.
+pub const NOT_IN_CATALOG: (u16, &str) = (
+  400,
+  "Bad Request: this image is not in this pigeon's flock's catalog; upload it there or pick \
+   another image",
+);
+
+/// The refusal of an assign whose pigeon has no Postgres shadow row: a delete could not see the
+/// target, so it is not written.
+const NO_SHADOW_ROW: (u16, &str) = (
+  500,
+  "Internal Server Error: this pigeon's shadow is missing from the database, so nothing was \
+   assigned; an operator must restore its row",
+);
+
 /// The refusal of a pigeon-layer image built for another pigeon.
-pub const BOUND_TO_ANOTHER: (u16, &str) =
-  (409, "Conflict: this image is built for another pigeon only");
+pub const BOUND_TO_ANOTHER: (u16, &str) = (
+  409,
+  "Conflict: this image is built for another pigeon only; pick another image, or upload one \
+   built for this pigeon",
+);
 
 /// The refusal of a device download of an image bound to another pigeon. Not 403: loft turns
 /// that into CoAP 4.03, which the device reads as refused credentials and holds every request on.
 pub const NOT_SERVED: (u16, &str) = (404, "Not Found: this image is built for another pigeon");
 
 /// Whether `pigeon_id`, of board `pigeon_board`, may take `entry` in its own layer. Fail-closed:
-/// both boards set and equal (400 otherwise, no row included), then the row unbound or bound to
-/// this pigeon (409 otherwise).
+/// a row in this flock's catalog ([`NOT_IN_CATALOG`] otherwise), both boards set and equal (400
+/// otherwise), then the row unbound or bound to this pigeon ([`BOUND_TO_ANOTHER`] otherwise).
 pub fn assign_check(
   entry: Option<&CatalogEntry>,
   pigeon_board: Option<&str>,
   pigeon_id: &str,
 ) -> std::result::Result<(), (u16, &'static str)> {
-  let image_board = entry.and_then(|e| e.board.as_deref());
-  match (pigeon_board, image_board) {
+  let Some(entry) = entry else {
+    return Err(NOT_IN_CATALOG);
+  };
+  match (pigeon_board, entry.board.as_deref()) {
     (Some(p), Some(i)) if p == i => {}
     _ => {
       return Err((
@@ -237,7 +293,7 @@ pub fn assign_check(
       ));
     }
   }
-  match entry.and_then(|e| e.bound_pigeon_id.as_deref()) {
+  match entry.bound_pigeon_id.as_deref() {
     Some(bound) if bound != pigeon_id => Err(BOUND_TO_ANOTHER),
     _ => Ok(()),
   }
@@ -486,7 +542,7 @@ pub fn decide_bind(
     );
     return Err(still_targeted(
       &list,
-      "only the pigeon it is bound to may target it",
+      "assign them another image before binding it",
     ));
   }
   match r2 {
@@ -1043,7 +1099,63 @@ mod tests {
     );
     assert_eq!(status(Some(&unbound), None), 400);
     assert_eq!(status(Some(&entry(None, None)), Some(BOARD)), 400);
-    assert_eq!(status(None, Some(BOARD)), 400, "no row in this flock");
+  }
+
+  // The orderings of an assign against a delete or a bind of the same image. Each holds the
+  // image's catalog lock, so the second sees the first's committed result; these are the
+  // decisions it then makes.
+
+  #[test]
+  fn an_assign_after_a_delete_finds_no_row_and_says_what_to_do() {
+    assert_eq!(assign_check(None, Some(BOARD), "p1"), Err(NOT_IN_CATALOG));
+    assert_eq!(assign_check(None, None, "p1"), Err(NOT_IN_CATALOG));
+    assert!(
+      NOT_IN_CATALOG
+        .1
+        .contains("upload it there or pick another image")
+    );
+  }
+
+  #[test]
+  fn a_delete_after_an_assign_is_refused_naming_the_pigeon() {
+    let (code, message) = decide_delete(&DeleteFacts {
+      flock_targets: vec!["devstack170 A".to_string()],
+      other_rows: 0,
+      ..DeleteFacts::default()
+    })
+    .unwrap_err();
+    assert_eq!(code, 409);
+    assert_eq!(
+      message,
+      "Conflict: still the firmware target of devstack170 A; assign another image first"
+    );
+  }
+
+  #[test]
+  fn an_assign_after_a_bind_to_another_pigeon_is_refused() {
+    let bound = entry(Some(BOARD), Some("pA"));
+    assert_eq!(
+      assign_check(Some(&bound), Some(BOARD), "pB"),
+      Err(BOUND_TO_ANOTHER)
+    );
+    assert!(BOUND_TO_ANOTHER.1.contains("pick another image"));
+  }
+
+  #[test]
+  fn a_bind_after_an_assign_to_another_pigeon_is_refused_naming_it() {
+    let targeted = CatalogFacts {
+      this_row: Some(None),
+      pigeon_in_flock: true,
+      flock_targets: vec!["devstack170 B".to_string()],
+      ..CatalogFacts::default()
+    };
+    let (code, message) = decide_bind(&targeted, None, Some(None), "pA").unwrap_err();
+    assert_eq!(code, 409);
+    assert_eq!(
+      message,
+      "Conflict: still the firmware target of devstack170 B; assign them another image before \
+       binding it"
+    );
   }
 
   #[test]
@@ -1744,6 +1856,275 @@ mod pg {
       upload.commit().await.expect("commit");
       assert_eq!(write.await.expect("flock write"), 1);
       drop(uploader);
+      db.drop().await;
+    });
+  }
+
+  async fn empty_shadow(client: &Client, pigeon: &str) {
+    client
+      .execute(
+        "INSERT INTO pigeon_shadow (id, updated_at, target_config) VALUES ($1, 0, '{}')",
+        &[&pigeon],
+      )
+      .await
+      .expect("shadow");
+  }
+
+  /// The image a pigeon's mirrored target names, as a delete and a bind read it.
+  async fn mirrored(client: &Client, pigeon: &str) -> Option<String> {
+    client
+      .query_one(
+        "SELECT target_config #>> '{firmware,sha256}' FROM pigeon_shadow WHERE id = $1",
+        &[&pigeon],
+      )
+      .await
+      .expect("mirror")
+      .get(0)
+  }
+
+  fn firmware(sha: &str) -> serde_json::Value {
+    serde_json::json!({"version": "1.0.0", "size": 10, "sha256": sha})
+  }
+
+  /// One flock holding pigeons `p1` and `p2`, each with an empty mirrored target, and an unbound
+  /// image of board `nrf9160`.
+  async fn assign_fixture(client: &Client) -> (Uuid, Uuid) {
+    let flock = new_flock(client, None).await;
+    for id in ["p1", "p2"] {
+      new_pigeon(client, flock, id).await;
+      empty_shadow(client, id).await;
+    }
+    let row = image(client, flock, SHA, None).await;
+    (flock, row)
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_delete_waits_on_an_assign_of_its_image_and_then_refuses() {
+    run(async {
+      let db = Scratch::new("firmware_assign_delete").await;
+      let mut assigner = db.client().await;
+      let (flock, row) = assign_fixture(&assigner).await;
+      let held = hold_assignment(
+        &mut assigner,
+        &flock.to_string(),
+        "p1",
+        Some("nrf9160"),
+        SHA,
+        &firmware(SHA),
+      )
+      .await
+      .expect("hold")
+      .expect("assignable");
+
+      let mut deleter = db.client().await;
+      let deleter_pid = pid(&deleter).await;
+      let delete = tokio::spawn(async move {
+        let tx = deleter.transaction().await.expect("begin");
+        lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+          .await
+          .expect("lock");
+        let facts = delete_catalog_row(&tx, &flock, &row)
+          .await
+          .expect("delete")
+          .expect("row found");
+        decide_delete(&facts)
+      });
+      wait_until_blocked(deleter_pid).await;
+      held.commit().await.expect("commit");
+      let (code, message) = delete.await.expect("delete ran").unwrap_err();
+      assert_eq!(code, 409);
+      assert!(message.contains("p1"), "{message}");
+      drop(assigner);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_assign_waits_on_a_delete_of_its_image_and_then_refuses() {
+    run(async {
+      let db = Scratch::new("firmware_delete_assign").await;
+      let mut deleter = db.client().await;
+      let (flock, row) = assign_fixture(&deleter).await;
+      let tx = deleter.transaction().await.expect("begin");
+      lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+        .await
+        .expect("lock");
+      let facts = delete_catalog_row(&tx, &flock, &row)
+        .await
+        .expect("delete")
+        .expect("row found");
+      assert_eq!(decide_delete(&facts), Ok(true), "nothing names it yet");
+
+      let mut assigner = db.client().await;
+      let assigner_pid = pid(&assigner).await;
+      let assign = tokio::spawn(async move {
+        let flock = flock.to_string();
+        let held = hold_assignment(
+          &mut assigner,
+          &flock,
+          "p1",
+          Some("nrf9160"),
+          SHA,
+          &firmware(SHA),
+        )
+        .await
+        .expect("hold");
+        held.map(drop)
+      });
+      wait_until_blocked(assigner_pid).await;
+      tx.commit().await.expect("commit");
+      assert_eq!(assign.await.expect("assign ran"), Err(NOT_IN_CATALOG));
+      assert_eq!(
+        mirrored(&deleter, "p1").await,
+        None,
+        "no target was mirrored"
+      );
+      drop(deleter);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_assign_waits_on_a_bind_of_its_image_to_another_pigeon_and_then_refuses() {
+    run(async {
+      let db = Scratch::new("firmware_bind_assign").await;
+      let mut binder = db.client().await;
+      let (flock, row) = assign_fixture(&binder).await;
+      let tx = binder.transaction().await.expect("begin");
+      lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+        .await
+        .expect("lock");
+      tx.execute(
+        "UPDATE flock_firmware SET bound_pigeon_id = 'p1' WHERE id = $1",
+        &[&row],
+      )
+      .await
+      .expect("bind");
+
+      let mut assigner = db.client().await;
+      let assigner_pid = pid(&assigner).await;
+      let assign = tokio::spawn(async move {
+        let flock = flock.to_string();
+        let held = hold_assignment(
+          &mut assigner,
+          &flock,
+          "p2",
+          Some("nrf9160"),
+          SHA,
+          &firmware(SHA),
+        )
+        .await
+        .expect("hold");
+        held.map(drop)
+      });
+      wait_until_blocked(assigner_pid).await;
+      tx.commit().await.expect("commit");
+      assert_eq!(assign.await.expect("assign ran"), Err(BOUND_TO_ANOTHER));
+      assert_eq!(
+        mirrored(&binder, "p2").await,
+        None,
+        "no target was mirrored"
+      );
+      drop(binder);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_bind_waits_on_an_assign_of_its_image_to_another_pigeon_and_then_refuses() {
+    run(async {
+      let db = Scratch::new("firmware_assign_bind").await;
+      let mut assigner = db.client().await;
+      let (flock, _) = assign_fixture(&assigner).await;
+      let held = hold_assignment(
+        &mut assigner,
+        &flock.to_string(),
+        "p2",
+        Some("nrf9160"),
+        SHA,
+        &firmware(SHA),
+      )
+      .await
+      .expect("hold")
+      .expect("assignable");
+
+      let mut binder = db.client().await;
+      let binder_pid = pid(&binder).await;
+      let bind = tokio::spawn(async move {
+        let tx = binder.transaction().await.expect("begin");
+        lock_catalog_image(&tx, catalog_lock_key(SHA).expect("hex"))
+          .await
+          .expect("lock");
+        let facts = read_catalog_facts(&tx, &flock, SHA, Some("p1"))
+          .await
+          .expect("facts");
+        decide_bind(&facts, None, Some(None), "p1")
+      });
+      wait_until_blocked(binder_pid).await;
+      held.commit().await.expect("commit");
+      let (code, message) = bind.await.expect("bind ran").unwrap_err();
+      assert_eq!(code, 409);
+      assert!(message.contains("p2"), "{message}");
+      assert_eq!(mirrored(&assigner, "p2").await.as_deref(), Some(SHA));
+      drop(assigner);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_refused_assign_leaves_the_mirror_as_it_was() {
+    run(async {
+      let db = Scratch::new("firmware_assign_refused").await;
+      let mut client = db.client().await;
+      let (flock, _) = assign_fixture(&client).await;
+      let flock = flock.to_string();
+      let wrong_board = hold_assignment(
+        &mut client,
+        &flock,
+        "p1",
+        Some("esp32c6"),
+        SHA,
+        &firmware(SHA),
+      )
+      .await
+      .expect("hold");
+      assert_eq!(wrong_board.map(drop).unwrap_err().0, 400);
+      let no_row = hold_assignment(
+        &mut client,
+        &flock,
+        "p9",
+        Some("nrf9160"),
+        SHA,
+        &firmware(SHA),
+      )
+      .await
+      .expect("hold");
+      assert_eq!(
+        no_row.map(drop),
+        Err(NO_SHADOW_ROW),
+        "a pigeon with no mirror row"
+      );
+      // A held assign the object then fails to write is dropped, which rolls it back.
+      drop(
+        hold_assignment(
+          &mut client,
+          &flock,
+          "p1",
+          Some("nrf9160"),
+          SHA,
+          &firmware(SHA),
+        )
+        .await
+        .expect("hold")
+        .expect("assignable"),
+      );
+      assert_eq!(mirrored(&client, "p1").await, None);
+      drop(client);
       db.drop().await;
     });
   }
