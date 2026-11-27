@@ -367,7 +367,9 @@ pub fn FirmwareModal(
           }
 
           div {
-            label { class: "label cursor-pointer justify-start gap-2",
+            // daisyUI's `label` does not wrap, and a fieldset is never narrower than its
+            // widest line, so unwrapped this text widens the form past a phone-width modal.
+            label { class: "label cursor-pointer justify-start gap-2 whitespace-normal",
               input {
                 r#type: "checkbox",
                 class: "checkbox checkbox-sm",
