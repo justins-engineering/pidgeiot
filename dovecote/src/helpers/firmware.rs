@@ -1100,9 +1100,9 @@ async fn delete_catalog_row(
 }
 
 /// Deletes this flock's catalog row `firmware_id` under its image's lock, by [`decide_delete`],
-/// and the R2 object with it when no other row anywhere holds the bytes. The object goes before
-/// the commit, so with the lock held no upload can store the bytes again in between; a failed
-/// delete of it rolls the row back. `Ok(Ok(None))` is an unknown row.
+/// and commits. When no other row anywhere held the bytes, the R2 object goes after the commit
+/// ([`remove_unheld_bytes`]): bytes deleted before a commit that then failed would leave a row
+/// an assign passes and a device cannot download. `Ok(Ok(None))` is an unknown row.
 pub async fn delete_firmware(
   client: &mut Client,
   bucket: &Bucket,
@@ -1125,25 +1125,66 @@ pub async fn delete_firmware(
     let Some(facts) = delete_catalog_row(&tx, flock_id, firmware_id).await? else {
       return Ok(Ok(None));
     };
-    let remove_bytes = match decide_delete(&facts) {
-      Ok(remove_bytes) => remove_bytes,
-      Err(refused) => return Ok(Err(refused)),
-    };
-
-    if remove_bytes {
-      let object_key = firmware_object_key(&sha256);
-      if let Err(e) = bucket.delete(&object_key).await {
-        console_error!("Firmware object delete error for {object_key}: {e}");
-        return Ok(Err(refusal(
-          500,
-          "Internal Server Error: delete aborted before completion -- retry is safe",
-        )));
-      }
+    match decide_delete(&facts) {
+      Ok(remove_bytes) => Ok::<_, Error>(Ok(Some((sha256, lock_key, remove_bytes)))),
+      Err(refused) => Ok(Err(refused)),
     }
-    Ok::<_, Error>(Ok(Some(())))
   }
   .await;
-  end_catalog(tx, outcome).await
+  match end_catalog(tx, outcome).await? {
+    Ok(Some((sha256, lock_key, true))) => {
+      remove_unheld_bytes(client, bucket, &sha256, lock_key).await;
+      Ok(Ok(Some(())))
+    }
+    Ok(Some(_)) => Ok(Ok(Some(()))),
+    Ok(None) => Ok(Ok(None)),
+    Err(refused) => Ok(Err(refused)),
+  }
+}
+
+/// Whether any catalog row, in any flock, holds the bytes `sha256` names.
+async fn bytes_held(tx: &Transaction<'_>, sha256: &str) -> Result<bool> {
+  let row = tx
+    .query_typed_one(
+      "SELECT EXISTS (SELECT 1 FROM flock_firmware WHERE sha256 = $1) AS held, now() AS read_at;",
+      &[(&sha256, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware bytes check error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  Ok(row.get("held"))
+}
+
+/// The second step of a delete that removed the last row of some bytes: under the image's lock
+/// again, the R2 object goes unless an upload stored a row for the bytes in between. A failure
+/// here leaves bytes no row names, which no assign can reach, so it is logged, not answered.
+async fn remove_unheld_bytes(client: &mut Client, bucket: &Bucket, sha256: &str, lock_key: i64) {
+  let object_key = firmware_object_key(sha256);
+  let Ok(tx) = begin_catalog(client).await else {
+    console_error!("Firmware delete: {object_key} kept, no transaction");
+    return;
+  };
+  let removed = async {
+    if !lock_catalog_image(&tx, lock_key).await? {
+      return Ok(Err("its lock timed out"));
+    }
+    if bytes_held(&tx, sha256).await? {
+      return Ok(Err("a row holds it again"));
+    }
+    if let Err(e) = bucket.delete(&object_key).await {
+      console_error!("Firmware object delete error for {object_key}: {e}");
+      return Ok(Err("R2 refused the delete"));
+    }
+    Ok::<_, Error>(Ok(()))
+  }
+  .await;
+  match end_catalog(tx, removed).await {
+    Ok(Ok(())) => {}
+    Ok(Err(why)) => console_error!("Firmware delete: {object_key} kept, {why}"),
+    Err(e) => console_error!("Firmware delete: {object_key} kept: {e}"),
+  }
 }
 
 /// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's flock it may take, unbound
@@ -2493,6 +2534,37 @@ mod pg {
         .expect("the connection answers its next statement");
       drop(tx);
       drop(holder);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn the_second_step_of_a_delete_keeps_bytes_a_row_holds_again() {
+    run(async {
+      let db = Scratch::new("firmware_bytes_held").await;
+      let mut client = db.client().await;
+      let here = new_flock(&client, None).await;
+      let there = new_flock(&client, None).await;
+      let row = image(&client, here, SHA, None).await;
+      let tx = client.transaction().await.expect("begin");
+      assert!(bytes_held(&tx, SHA).await.expect("read"));
+      let facts = delete_catalog_row(&tx, &here, &row)
+        .await
+        .expect("delete")
+        .expect("row found");
+      assert_eq!(decide_delete(&facts), Ok(true), "its last row");
+      tx.commit().await.expect("commit");
+
+      let tx = client.transaction().await.expect("begin");
+      assert!(!bytes_held(&tx, SHA).await.expect("read"));
+      drop(tx);
+      // An upload to another flock between the two steps stores a row for the same bytes.
+      image(&client, there, SHA, None).await;
+      let tx = client.transaction().await.expect("begin");
+      assert!(bytes_held(&tx, SHA).await.expect("read"));
+      drop(tx);
+      drop(client);
       db.drop().await;
     });
   }

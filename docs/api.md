@@ -1779,9 +1779,9 @@ a bind of the same image at the same moment either finishes first and refuses th
 waits and refuses itself. The one gap is a reset of the pigeon's object between its write and
 the commit, which a deploy does to every object: the write answers `500`, and the mirror lacks
 the image until the pigeon's next mirror write. `500` when this pigeon has no shadow row in
-Postgres: nothing is assigned, since a delete could not see the target. `503` "this image is being changed; try again" when
-another write of the image, such as a bind putting its bytes again, held its catalog lock past a
-two-second wait: nothing is assigned.
+Postgres: nothing is assigned, since a delete could not see the target. `503` "this image is
+being changed; try again" when another write of the image, such as a bind putting its bytes
+again, held its catalog lock past a two-second wait: nothing is assigned.
 
 #### `GET /flocks/:flock_id/shadow/versions`
 
@@ -1867,8 +1867,8 @@ and upload again. Binding an unbound row is
 - `413 Payload Too Large` if the body exceeds ~2 MiB (`capsules::MAX_FIRMWARE_BYTES`).
 - `500` if the catalog rows and the R2 metadata disagree on the binding (nothing is written), or
   storage failed; the message says when a retry is safe.
-- `503` "this image is being changed; try again" when another write of the same image held its catalog lock past
-  a two-second wait; nothing is written.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait; nothing is written.
 
 Re-uploading identical bytes to the same flock (even under a different `version` label) updates
 the existing catalog row in place rather than creating a duplicate — both the Postgres row and
@@ -1947,8 +1947,8 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
 - `409` when R2 no longer holds the bytes: upload them again first.
 - `500` when the R2 metadata names a pigeon the row does not (nothing is written), or storage
   failed.
-- `503` "this image is being changed; try again" when another write of the same image held its catalog lock past
-  a two-second wait; nothing is written.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait; nothing is written.
 
 #### `DELETE /flocks/:flock_id/firmware/:firmware_id`
 
@@ -1972,10 +1972,12 @@ Refused with nothing deleted:
   target, naming the pigeons (at most five) and the config: assign another image first.
 - `409` when this is the last row holding the bytes and pigeons outside this flock still target
   them: deleting it would remove bytes they download.
-- `500` "delete aborted before completion -- retry is safe" when R2 refused the delete; the row
-  is kept.
-- `503` "this image is being changed; try again" when another write of the same image held its catalog lock past
-  a two-second wait.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait.
+
+The bytes go after the row's delete commits, in a second step under the image's lock that first
+checks no row holds them again (an upload in between). If that step fails, the bytes stay in R2
+with no row naming them, which no assign can reach, and the delete still answers `200`.
 
 The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target,
 under the image's catalog lock. A shadow `PUT` naming the image writes it into that mirror under
@@ -2124,8 +2126,8 @@ Refused with nothing written:
   pigeon. The device's own compiled cap (320 bytes by default) is not known here; the dashboard
   warns over it.
 
-- `503` "this image is being changed; try again" when another write of the image the layer names held its
-  catalog lock past a two-second wait; nothing is written.
+- `503` "this image is being changed; try again" when another write of the image the layer
+  names held its catalog lock past a two-second wait; nothing is written.
 
 Any other `503` means the layer was saved but not sent to every member; write it again.
 
