@@ -3205,7 +3205,8 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   };
   let view = read_shadow_view(pigeons);
   // The target is written, so a failed commit is logged, not answered: the gateway's mirror
-  // write after this response still records it.
+  // write after this response still records it. A reset of this object before the commit
+  // leaves the gateway nothing to write, and the mirror lacks the image until the next one.
   if let Some(held) = held {
     let shadow = view.as_ref().ok().map(|view| &view.shadow);
     let pigeon_id = pigeons.state.id().to_string();

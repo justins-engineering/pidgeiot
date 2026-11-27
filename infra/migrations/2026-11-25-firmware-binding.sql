@@ -26,6 +26,10 @@
 --
 --   INSERT INTO pigeon_shadow (id, updated_at) VALUES ('<pigeon id>', 0);
 --
+-- After `wrangler deploy` finishes, wait a few minutes before any delete or bind of a catalog
+-- image. Until every gateway and pigeon object runs the new code, an old one assigns with no
+-- catalog lock and serves a bound image to any pigeon.
+--
 -- Run as the cluster's "application" superuser with SET ROLE so anything created comes out
 -- app-owned. For a staging apply, use SET ROLE dovecote_staging instead.
 SET ROLE dovecote;
