@@ -667,7 +667,8 @@ pub fn decide_bind(
   match r2 {
     None => Err(refusal(
       409,
-      "Conflict: the image's bytes are missing from storage; upload it again first",
+      "Conflict: the image's bytes are missing from storage; upload it again with \"Built for \
+       this pigeon only\" unchecked, then bind it",
     )),
     Some(Some(r2)) if r2 != pigeon_id => Err(refusal(500, INCONSISTENT)),
     Some(_) => Ok(BindPlan::Bind),
@@ -1609,7 +1610,16 @@ mod tests {
 
   #[test]
   fn a_bind_needs_the_stored_bytes_and_agreeing_metadata() {
-    assert_eq!(status(decide_bind(&unbound_row(), None, None, "p1")), 409);
+    // A bound upload of an unbound row is refused, so the way back is an unbound one first.
+    assert_eq!(
+      decide_bind(&unbound_row(), None, None, "p1").unwrap_err(),
+      (
+        409,
+        "Conflict: the image's bytes are missing from storage; upload it again with \"Built for \
+         this pigeon only\" unchecked, then bind it"
+          .to_string()
+      )
+    );
     assert_eq!(
       status(decide_bind(&unbound_row(), None, Some(Some("p2")), "p1")),
       500

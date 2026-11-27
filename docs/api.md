@@ -1944,7 +1944,8 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
   (at most five) and counting the rest: assign them another image before binding it. The pigeon
   being bound may target it. An assign of the image to another pigeon at the same moment is
   seen, since both take the image's catalog lock; whichever comes second is refused.
-- `409` when R2 no longer holds the bytes: upload them again first.
+- `409` when R2 no longer holds the bytes: upload them again unbound ("Built for this pigeon
+  only" unchecked, since a bound upload of an unbound row is refused), then bind.
 - `500` when the R2 metadata names a pigeon the row does not (nothing is written), or storage
   failed.
 - `503` "this image is being changed; try again" when another write of the same image held its
