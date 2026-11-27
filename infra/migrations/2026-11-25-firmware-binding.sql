@@ -15,6 +15,17 @@
 -- The foreign key's ALTER locks `pigeons`, which every last-seen stamp writes, so the lock wait
 -- is bounded: on a timeout nothing changed, and running it again is safe.
 --
+-- Also before that deploy, list the pigeons with no Postgres shadow row. That dovecote refuses
+-- every firmware assign to such a pigeon with 500, since a catalog delete could not see its
+-- target. Read only, one column:
+--
+--   SELECT p.id FROM pigeons p LEFT JOIN pigeon_shadow s ON s.id = p.id WHERE s.id IS NULL;
+--
+-- Restoring one is an empty row, which its next report or shadow write fills; whether to write
+-- it is the owner's call for each pigeon listed:
+--
+--   INSERT INTO pigeon_shadow (id, updated_at) VALUES ('<pigeon id>', 0);
+--
 -- Run as the cluster's "application" superuser with SET ROLE so anything created comes out
 -- app-owned. For a staging apply, use SET ROLE dovecote_staging instead.
 SET ROLE dovecote;
