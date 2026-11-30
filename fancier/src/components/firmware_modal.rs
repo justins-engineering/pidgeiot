@@ -229,7 +229,9 @@ pub fn FirmwareModal(
               on_close.call(());
           }
       },
-      div { class: "modal-box relative max-w-2xl",
+      // Wide enough, from a laptop window down to 800 px, for a firmware row's widest
+      // cells side by side: its longest set of buttons beside a board name, size and sha256.
+      div { class: "modal-box relative w-full max-w-4xl",
         button {
           class: "btn btn-sm btn-circle btn-ghost absolute inset-e-2 top-2",
           r#type: "button",
@@ -601,7 +603,8 @@ pub fn FirmwareModal(
               }
             }
             div { class: "overflow-x-auto",
-              table { class: "table table-sm",
+              // The narrower cell padding is part of that fit.
+              table { class: "table table-xs",
                 thead {
                   tr {
                     th { "Version" }
@@ -644,14 +647,18 @@ pub fn FirmwareModal(
                           tr {
                             td {
                               class: "font-mono text-xs wrap-anywhere sm:break-normal",
-                              "{image.version}"
-                              if is_bound_here {
-                                // A badge keeps its height, so text wrapped to a narrow column
-                                // would spill out of it; the column keeps the badge's width.
-                                span {
-                                  class: "badge badge-info badge-xs ms-1 font-sans whitespace-nowrap",
-                                  title: "Built for this pigeon only: no other pigeon can be assigned or download it.",
-                                  "This pigeon only"
+                              // The badge goes under the version, so it sits the same in every
+                              // row whatever the column's width.
+                              div { class: "flex flex-col items-start gap-1",
+                                span { "{image.version}" }
+                                if is_bound_here {
+                                  // A badge keeps its height, so text wrapped to a narrow column
+                                  // would spill out of it; the column keeps the badge's width.
+                                  span {
+                                    class: "badge badge-info badge-xs font-sans whitespace-nowrap",
+                                    title: "Built for this pigeon only: no other pigeon can be assigned or download it.",
+                                    "This pigeon only"
+                                  }
                                 }
                               }
                             }
@@ -670,93 +677,102 @@ pub fn FirmwareModal(
                                 },
                               }
                             }
-                            td {
-                              class: "font-mono text-xs wrap-anywhere sm:break-normal",
+                            // Short and of known length: kept whole, as the list scrolls sideways
+                            // at phone width rather than break them.
+                            td { class: "font-mono text-xs whitespace-nowrap",
                               "{format_bytes(image.size)}"
                             }
-                            td {
-                              class: "font-mono text-xs wrap-anywhere sm:break-normal",
-                              "{short_sha}…"
-                            }
+                            td { class: "font-mono text-xs whitespace-nowrap", "{short_sha}…" }
                             td {
                               div { class: "flex flex-col items-end gap-1",
-                                button {
-                                  class: "btn btn-outline btn-xs",
-                                  disabled: is_current_target || !boards_match
-                                      || assigning_id() == Some(image_id),
-                                  title: if !boards_match && !is_current_target {
-                                      "This pigeon's board and this image's board must both be set and match exactly before it can be assigned."
-                                  },
-                                  onclick: move |_| {
-                                      let pigeon_id = pigeon_id.clone();
-                                      let target = target.clone();
-                                      let base_target_config = base_target_config.clone();
-                                      async move {
-                                          assigning_id.set(Some(image_id));
-                                          assign_error.set(None);
-                                          match merge_firmware_target(&base_target_config, &target) {
-                                              Ok(merged) => {
-                                                  let req = PigeonShadowUpdateRequest {
-                                                      target_config: merged,
-                                                  };
-                                                  match api::pigeons::update_shadow(&pigeon_id, &req).await {
-                                                      Ok(new_shadow) => {
-                                                          assigning_id.set(None);
-                                                          on_assigned.call(new_shadow);
-                                                          on_close.call(());
-                                                      }
-                                                      Err(message) => {
-                                                          assigning_id.set(None);
-                                                          assign_error.set(Some(message));
-                                                      }
-                                                  }
-                                              }
-                                              Err(err) => {
-                                                  assigning_id.set(None);
-                                                  assign_error.set(Some(err));
-                                              }
-                                          }
-                                      }
-                                  },
-                                  if assigning_id() == Some(image_id) {
-                                    span { class: "loading loading-spinner loading-xs" }
-                                  } else if is_current_target {
-                                    "Assigned"
-                                  } else {
-                                    "Assign"
+                                // The buttons share one line and the notes go under them, so a
+                                // note's text never pushes a button aside.
+                                div { class: "flex gap-1",
+                                  button {
+                                    class: "btn btn-outline btn-xs",
+                                    disabled: is_current_target || !boards_match
+                                        || assigning_id() == Some(image_id),
+                                    title: if !boards_match && !is_current_target {
+                                        "This pigeon's board and this image's board must both be set and match exactly before it can be assigned."
+                                    },
+                                    onclick: move |_| {
+                                        let pigeon_id = pigeon_id.clone();
+                                        let target = target.clone();
+                                        let base_target_config = base_target_config.clone();
+                                        async move {
+                                            assigning_id.set(Some(image_id));
+                                            assign_error.set(None);
+                                            let merged =
+                                                merge_firmware_target(&base_target_config, &target);
+                                            match merged {
+                                                Ok(merged) => {
+                                                    let req = PigeonShadowUpdateRequest {
+                                                        target_config: merged,
+                                                    };
+                                                    let updated =
+                                                        api::pigeons::update_shadow(&pigeon_id, &req)
+                                                            .await;
+                                                    match updated {
+                                                        Ok(new_shadow) => {
+                                                            assigning_id.set(None);
+                                                            on_assigned.call(new_shadow);
+                                                            on_close.call(());
+                                                        }
+                                                        Err(message) => {
+                                                            assigning_id.set(None);
+                                                            assign_error.set(Some(message));
+                                                        }
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    assigning_id.set(None);
+                                                    assign_error.set(Some(err));
+                                                }
+                                            }
+                                        }
+                                    },
+                                    if assigning_id() == Some(image_id) {
+                                      span { class: "loading loading-spinner loading-xs" }
+                                    } else if is_current_target {
+                                      "Assigned"
+                                    } else {
+                                      "Assign"
+                                    }
+                                  }
+                                  if can_bind {
+                                    // A btn keeps its height, so a wrapped label would draw over
+                                    // its neighbours; the list scrolls sideways instead.
+                                    button {
+                                      class: "btn btn-ghost btn-xs whitespace-nowrap",
+                                      r#type: "button",
+                                      title: "Only this pigeon can then be assigned or download this image.",
+                                      onclick: move |_| {
+                                          bind_error.set(None);
+                                          delete_error.set(None);
+                                          confirming_delete.set(None);
+                                          confirming_bind.set(Some(image_id));
+                                      },
+                                      "Bind to this pigeon"
+                                    }
+                                  }
+                                  button {
+                                    class: "btn btn-ghost btn-xs text-error",
+                                    r#type: "button",
+                                    disabled: blocked.is_some(),
+                                    title: delete_title,
+                                    onclick: move |_| {
+                                        delete_error.set(None);
+                                        bind_error.set(None);
+                                        confirming_bind.set(None);
+                                        confirming_delete.set(Some(image_id));
+                                    },
+                                    "Delete"
                                   }
                                 }
                                 if !boards_match && !is_current_target {
-                                  span { class: "text-warning text-xs", "board mismatch" }
-                                }
-                                if can_bind {
-                                  // A btn keeps its height, so a wrapped label would draw over
-                                  // its neighbours; the list scrolls sideways instead.
-                                  button {
-                                    class: "btn btn-ghost btn-xs whitespace-nowrap",
-                                    r#type: "button",
-                                    title: "Only this pigeon can then be assigned or download this image.",
-                                    onclick: move |_| {
-                                        bind_error.set(None);
-                                        delete_error.set(None);
-                                        confirming_delete.set(None);
-                                        confirming_bind.set(Some(image_id));
-                                    },
-                                    "Bind to this pigeon"
+                                  span { class: "text-warning text-xs whitespace-nowrap",
+                                    "board mismatch"
                                   }
-                                }
-                                button {
-                                  class: "btn btn-ghost btn-xs text-error",
-                                  r#type: "button",
-                                  disabled: blocked.is_some(),
-                                  title: delete_title,
-                                  onclick: move |_| {
-                                      delete_error.set(None);
-                                      bind_error.set(None);
-                                      confirming_bind.set(None);
-                                      confirming_delete.set(Some(image_id));
-                                  },
-                                  "Delete"
                                 }
                                 if let Some(reason) = blocked {
                                   span { class: "text-xs text-end text-base-content/50",
