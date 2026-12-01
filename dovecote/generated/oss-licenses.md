@@ -789,7 +789,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [form_urlencoded 1.2.2](https://github.com/servo/rust-url)
+**Used by:** [form_urlencoded 1.2.3](https://github.com/servo/rust-url)
 
 
 ````text
@@ -821,7 +821,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [idna 1.1.0](https://github.com/servo/rust-url/), [percent-encoding 2.3.2](https://github.com/servo/rust-url/), [url 2.5.8](https://github.com/servo/rust-url)
+**Used by:** [idna 1.1.0](https://github.com/servo/rust-url/), [percent-encoding 2.3.2](https://github.com/servo/rust-url/), [url 2.5.9](https://github.com/servo/rust-url)
 
 
 ````text
@@ -918,7 +918,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [log 0.4.35](https://github.com/rust-lang/log), [num-traits 0.2.19](https://github.com/rust-num/num-traits), [regex-automata 0.4.18](https://github.com/rust-lang/regex), [regex-syntax 0.8.11](https://github.com/rust-lang/regex), [regex 1.13.1](https://github.com/rust-lang/regex)
+**Used by:** [log 0.4.35](https://github.com/rust-lang/log), [num-traits 0.2.19](https://github.com/rust-num/num-traits), [regex-automata 0.4.19](https://github.com/rust-lang/regex), [regex-syntax 0.8.12](https://github.com/rust-lang/regex), [regex 1.13.2](https://github.com/rust-lang/regex)
 
 
 ````text
@@ -951,7 +951,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [uuid 1.29.2](https://github.com/uuid-rs/uuid)
+**Used by:** [uuid 1.29.3](https://github.com/uuid-rs/uuid)
 
 
 ````text
@@ -1010,7 +1010,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [serde_with 3.24.0](https://github.com/jonasbb/serde_with/)
+**Used by:** [serde_with 3.25.0](https://github.com/jonasbb/serde_with/)
 
 
 ````text
@@ -1259,7 +1259,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [md-5 0.11.0](https://github.com/RustCrypto/hashes), [sha2 0.11.1](https://github.com/RustCrypto/hashes)
+**Used by:** [md-5 0.11.0](https://github.com/RustCrypto/hashes), [sha2 0.11.3](https://github.com/RustCrypto/hashes)
 
 
 ````text
@@ -1445,7 +1445,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [bytes 1.12.1](https://github.com/tokio-rs/bytes)
+**Used by:** [bytes 1.12.2](https://github.com/tokio-rs/bytes)
 
 
 ````text
@@ -1509,7 +1509,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [smallvec 1.16.5](https://github.com/servo/rust-smallvec)
+**Used by:** [smallvec 1.16.6](https://github.com/smallvec/smallvec)
 
 
 ````text
@@ -1702,7 +1702,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [zeroize 1.9.1](https://github.com/RustCrypto/utils)
+**Used by:** [zeroize 1.9.2](https://github.com/RustCrypto/utils)
 
 
 ````text
@@ -1799,7 +1799,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [bumpalo 3.20.3](https://github.com/fitzgen/bumpalo)
+**Used by:** [bumpalo 3.20.4](https://github.com/fitzgen/bumpalo)
 
 
 ````text
@@ -2206,7 +2206,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [rand 0.10.3](https://github.com/rust-random/rand), [rand 0.8.8](https://github.com/rust-random/rand), [rand_core 0.6.4](https://github.com/rust-random/rand)
+**Used by:** [rand 0.10.4](https://github.com/rust-random/rand), [rand 0.8.8](https://github.com/rust-random/rand), [rand_core 0.6.4](https://github.com/rust-random/rand)
 
 
 ````text
@@ -2347,7 +2347,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [chrono 0.4.45](https://github.com/chronotope/chrono), [gloo-utils 0.3.0](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [whoami 2.1.3](https://github.com/ardaku/whoami)
+**Used by:** [chrono 0.4.45](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [whoami 2.1.3](https://github.com/ardaku/whoami)
 
 
 ````text
@@ -2433,7 +2433,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.1.13](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.17](https://github.com/taiki-e/pin-project-lite), [pin-project 1.1.13](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.229](https://github.com/serde-rs/serde), [serde_core 1.0.229](https://github.com/serde-rs/serde), [serde_derive 1.0.229](https://github.com/serde-rs/serde), [serde_json 1.0.154](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
+**Used by:** [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.18](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.229](https://github.com/serde-rs/serde), [serde_core 1.0.229](https://github.com/serde-rs/serde), [serde_derive 1.0.229](https://github.com/serde-rs/serde), [serde_json 1.0.154](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
 
 
 ````text
@@ -2608,7 +2608,7 @@ THE SOFTWARE.
 
 ````
 
-**Used by:** [byteorder 1.5.0](https://github.com/BurntSushi/byteorder), [memchr 2.8.3](https://github.com/BurntSushi/memchr)
+**Used by:** [byteorder 1.5.1](https://github.com/BurntSushi/byteorder), [memchr 2.8.3](https://github.com/BurntSushi/memchr)
 
 
 ````text
