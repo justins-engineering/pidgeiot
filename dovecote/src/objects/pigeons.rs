@@ -3074,11 +3074,18 @@ struct PigeonBoardFlockRow {
 /// matching `flock_firmware` row for this sha256 in this pigeon's flock,
 /// or an explicit mismatch all reject with 400. Only a confirmed match
 /// passes -- both the pigeon and the image must be tagged with a board
-/// before assigning firmware at all.
-async fn check_firmware_board_compat(
+/// before assigning firmware at all. A row bound to another pigeon then
+/// rejects with 409: its bytes carry that pigeon's identity.
+///
+/// The check runs under the image's catalog lock and leaves it held in the
+/// returned transaction, with the image already in the Postgres mirror a
+/// delete or bind reads (`helpers::hold_assignment`): the caller writes the
+/// target and commits, or drops the transaction to undo the mirror write.
+async fn check_firmware_board_compat<'c>(
   pigeons: &Pigeons,
+  client: &'c mut tokio_postgres::Client,
   firmware_value: &serde_json::Value,
-) -> Result<(), Result<Response, worker::Error>> {
+) -> Result<tokio_postgres::Transaction<'c>, Result<Response, worker::Error>> {
   let target = match serde_json::from_value::<FirmwareTarget>(firmware_value.clone()) {
     Ok(t) => t,
     Err(e) => {
@@ -3107,35 +3114,30 @@ async fn check_firmware_board_compat(
     }
   };
 
-  let client = match crate::helpers::get_db_client(&pigeons.env).await {
-    Ok(client) => client,
-    Err(e) => {
-      console_error!("Shadow UPDATE: board check skipped, Hyperdrive connection failed: {e}");
-      return Err(Response::error("Internal Server Error", 500));
-    }
-  };
-
-  let image_board =
-    match crate::helpers::get_firmware_board(&client, &pigeon_row.flock_id, &target.sha256).await {
-      Ok(board) => board,
-      Err(e) => {
-        console_error!("Shadow UPDATE: firmware board lookup failed: {e}");
-        return Err(Response::error("Internal Server Error", 500));
-      }
-    };
-
-  match (&pigeon_row.board, &image_board) {
-    (Some(p), Some(i)) if p == i => Ok(()),
-    (p, i) => {
+  let pigeon_id = pigeons.state.id().to_string();
+  match crate::helpers::hold_assignment(
+    client,
+    &pigeon_row.flock_id,
+    &pigeon_id,
+    pigeon_row.board.as_deref(),
+    &target.sha256,
+    firmware_value,
+  )
+  .await
+  {
+    Ok(Ok(tx)) => Ok(tx),
+    Ok(Err((status, message))) => {
       console_error!(
-        "Shadow UPDATE: REJECTED firmware assignment for pigeon {} -- pigeon board={p:?}, image board={i:?} (sha256={})",
-        pigeons.state.id(),
+        "Shadow UPDATE: REJECTED firmware assignment for pigeon {pigeon_id} -- pigeon \
+         board={:?}, {status} {message} (sha256={})",
+        pigeon_row.board,
         target.sha256
       );
-      Err(Response::error(
-        "Bad Request: Firmware/pigeon board mismatch or unset (fail-closed) -- tag both the pigeon and the firmware image with a matching board before assigning",
-        400,
-      ))
+      Err(Response::error(message, status))
+    }
+    Err(e) => {
+      console_error!("Shadow UPDATE: firmware catalog check failed: {e}");
+      Err(Response::error("Internal Server Error", 500))
     }
   }
 }
@@ -3168,18 +3170,79 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   }
 
   // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and a
-  // flock's image was checked against every member when the flock wrote it.
-  if let Some(firmware_value) = pigeon_layer.get("firmware").filter(|v| !v.is_null()) {
-    unwrap_or_return_response!(check_firmware_board_compat(pigeons, firmware_value).await);
+  // flock's image was checked against every member when the flock wrote it. The image's catalog
+  // lock is held from the check to the commit after this pigeon's own write, so a delete or bind
+  // of the image cannot land between them.
+  let firmware_value = pigeon_layer.get("firmware").filter(|v| !v.is_null());
+  let mut client = None;
+  if firmware_value.is_some() {
+    match crate::helpers::get_db_client(&pigeons.env).await {
+      Ok(opened) => client = Some(opened),
+      Err(e) => {
+        console_error!("Shadow UPDATE: board check skipped, Hyperdrive connection failed: {e}");
+        return Response::error("Internal Server Error", 500);
+      }
+    }
   }
+  let held = match (client.as_mut(), firmware_value) {
+    (Some(client), Some(firmware_value)) => Some(unwrap_or_return_response!(
+      check_firmware_board_compat(pigeons, client, firmware_value).await
+    )),
+    _ => None,
+  };
 
   // No await from here to the write: a flock apply that ran during the board check's await is
-  // in the layer read below, and none can land between that read and the write.
+  // in the layer read below, and none can land between that read and the write. A refusal
+  // rolls the hold's mirror write back.
+  let nidd = match write_own_layer(pigeons, &body.target_config, pigeon_layer) {
+    Ok(nidd) => nidd,
+    Err(refused) => {
+      if let Some(held) = held {
+        crate::helpers::abandon(held).await;
+      }
+      return refused;
+    }
+  };
+  let view = read_shadow_view(pigeons);
+  // The target is written, so a failed commit is logged, not answered: the gateway's mirror
+  // write after this response still records it. A reset of this object before the commit
+  // leaves the gateway nothing to write, and the mirror lacks the image until the next one.
+  if let Some(held) = held {
+    let shadow = view.as_ref().ok().map(|view| &view.shadow);
+    let pigeon_id = pigeons.state.id().to_string();
+    if let Err(e) = crate::helpers::finish_assignment(held, &pigeon_id, shadow).await {
+      console_error!("Shadow UPDATE: firmware assign commit error: {e}");
+    }
+  }
+
+  match view {
+    Ok(view) => {
+      broadcast_shadow_update(pigeons, &view.shadow);
+      if let Some(identity) = nidd {
+        plan_nidd_push(pigeons, identity, &view.shadow);
+      }
+      Response::from_json(&view)
+    }
+    Err(e) => {
+      console_error!("PigeonShadow READ error: {e}");
+      Response::error("Internal Server Error", 500)
+    }
+  }
+}
+
+/// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and
+/// answers the pigeon's NIDD identity for the push. `Err` is the response for a write refused or
+/// failed before the target changed.
+fn write_own_layer(
+  pigeons: &Pigeons,
+  target_config: &serde_json::Value,
+  pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+) -> std::result::Result<Option<NiddIdentity>, Result<Response>> {
   let layers = match read_layers(&pigeons.sql) {
     Ok(layers) => layers,
     Err(e) => {
       console_error!("Shadow UPDATE: layers READ error: {e}");
-      return Response::error("Internal Server Error", 500);
+      return Err(Response::error("Internal Server Error", 500));
     }
   };
   let effective = capsules::effective_text(&layers.flock_layer(), pigeon_layer);
@@ -3202,35 +3265,22 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
         .push_str("Payload Too Large: this NIDD pigeon's target_config must serialize to at most ");
       message.push_str(&cap);
       message.push_str(" bytes");
-      return Response::error(message, 413);
+      return Err(Response::error(message, 413));
     }
   }
 
-  if let Err(e) = write_pigeon_layer(&pigeons.sql, &body.target_config.to_string()) {
+  if let Err(e) = write_pigeon_layer(&pigeons.sql, &target_config.to_string()) {
     console_error!("Shadow UPDATE: pigeon layer WRITE error: {e}");
-    return Response::error("Internal Server Error", 500);
+    return Err(Response::error("Internal Server Error", 500));
   }
   if let Err(e) = pigeons.sql.exec(
     "UPDATE pigeon_shadow SET target_config = ? WHERE id = (SELECT id FROM pigeons LIMIT 1);",
     vec![effective.into()],
   ) {
     console_error!("Shadow UPDATE execution error: {e}");
-    return Response::error("Internal Server Error", 500);
+    return Err(Response::error("Internal Server Error", 500));
   }
-
-  match read_shadow_view(pigeons) {
-    Ok(view) => {
-      broadcast_shadow_update(pigeons, &view.shadow);
-      if let Some(identity) = nidd {
-        plan_nidd_push(pigeons, identity, &view.shadow);
-      }
-      Response::from_json(&view)
-    }
-    Err(e) => {
-      console_error!("PigeonShadow READ error: {e}");
-      Response::error("Internal Server Error", 500)
-    }
-  }
+  Ok(nidd)
 }
 
 /// This pigeon's `pigeon_layers` row; every column `None` before its first layer write.
@@ -4228,9 +4278,10 @@ async fn send_nidd_downlink(
 }
 
 /// Reads the span from R2 and sends it as `FOTA_CHUNK` frames in order, one per 1280 bytes, each
-/// awaited before the next. An image R2 does not hold, or holds at another size than the target's,
-/// draws `FOTA_NONE`, so the device stops: objects are content-addressed and never change size. A
-/// failed or short read sends nothing, since the device asks again for what it did not get.
+/// awaited before the next. An image R2 does not hold, holds at another size than the target's,
+/// or holds bound to another pigeon draws `FOTA_NONE`, so the device stops: objects are
+/// content-addressed and never change size. A failed or short read sends nothing, since the
+/// device asks again for what it did not get.
 async fn send_nidd_chunks(
   env: &Env,
   pigeon_id: &str,
@@ -4241,16 +4292,16 @@ async fn send_nidd_chunks(
   length: u32,
 ) {
   // `None` draws `FOTA_NONE`.
-  let bytes = match read_firmware_span(env, sha256, offset, length).await {
-    Ok(Some((size, _))) if size != u64::from(total) => {
+  let bytes = match read_firmware_span(env, pigeon_id, sha256, offset, length).await {
+    Ok(FirmwareSpan::Bytes(size, _)) if size != u64::from(total) => {
       console_error!(
         "nidd_dl kind=chunk outcome=size_mismatch offset={offset} size={size} total={total} \
          pigeon={pigeon_id}"
       );
       None
     }
-    Ok(Some((_, bytes))) if bytes.len() == length as usize => Some(bytes),
-    Ok(Some((_, bytes))) => {
+    Ok(FirmwareSpan::Bytes(_, bytes)) if bytes.len() == length as usize => Some(bytes),
+    Ok(FirmwareSpan::Bytes(_, bytes)) => {
       console_error!(
         "nidd_dl kind=chunk outcome=short_read offset={offset} got={} want={length} \
          pigeon={pigeon_id}",
@@ -4258,8 +4309,14 @@ async fn send_nidd_chunks(
       );
       return;
     }
-    Ok(None) => {
+    Ok(FirmwareSpan::NoObject) => {
       console_error!("nidd_dl kind=chunk outcome=no_object offset={offset} pigeon={pigeon_id}");
+      None
+    }
+    Ok(FirmwareSpan::Refused) => {
+      console_error!(
+        "nidd_dl kind=chunk outcome=bound_elsewhere offset={offset} pigeon={pigeon_id}"
+      );
       None
     }
     Err(e) => {
@@ -4294,32 +4351,46 @@ async fn send_nidd_chunks(
   }
 }
 
-/// The stored image's whole size and `length` of its bytes from `offset`; `None` when R2 holds no
-/// such object, and fewer bytes than asked when its body is shorter. An error past
+/// What one R2 read of a firmware span found.
+enum FirmwareSpan {
+  /// R2 holds no such object.
+  NoObject,
+  /// The object is bound to another pigeon, or its binding could not be read.
+  Refused,
+  /// The image's whole size, and its bytes from the offset asked for.
+  Bytes(u64, Vec<u8>),
+}
+
+/// `length` bytes of the stored image from `offset`, fewer when its body is shorter, if the object
+/// serves `pigeon_id` (`helpers::serves`, the HTTPS download's rule). An error past
 /// `NIDD_FOTA_READ_LIMIT`, since nothing else bounds the tail and a late chunk is lost anyway.
 async fn read_firmware_span(
   env: &Env,
+  pigeon_id: &str,
   sha256: &str,
   offset: u32,
   length: u32,
-) -> Result<Option<(u64, Vec<u8>)>> {
+) -> Result<FirmwareSpan> {
   let bucket = env.bucket("FIRMWARE_BUCKET")?;
-  let mut key = String::with_capacity(13 + sha256.len());
-  key.push_str("firmware/");
-  key.push_str(sha256);
-  key.push_str(".bin");
+  let key = crate::helpers::firmware_object_key(sha256);
   let range = Range::OffsetWithLength {
     offset: offset.into(),
     length: length.into(),
   };
   let read = async {
     let Some(object) = bucket.get(&key).range(range).execute().await? else {
-      return Ok(None);
+      return Ok(FirmwareSpan::NoObject);
     };
+    if !crate::helpers::serves(object.custom_metadata().ok().as_ref(), pigeon_id) {
+      return Ok(FirmwareSpan::Refused);
+    }
     let size = object.size();
     match object.body() {
-      Some(body) => body.bytes().await.map(|bytes| Some((size, bytes))),
-      None => Ok(Some((size, Vec::new()))),
+      Some(body) => body
+        .bytes()
+        .await
+        .map(|bytes| FirmwareSpan::Bytes(size, bytes)),
+      None => Ok(FirmwareSpan::Bytes(size, Vec::new())),
     }
   };
   within(NIDD_FOTA_READ_LIMIT, read)

@@ -194,10 +194,14 @@ pub use greptime::write_telemetry_default_batch;
 mod firmware;
 pub use firmware::FlockAccess;
 pub use firmware::ensure_flock_firmware_table;
-pub use firmware::get_firmware_board;
+pub use firmware::firmware_object_key;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;
-pub use firmware::upsert_flock_firmware;
+pub use firmware::{
+  IMAGE_BUSY, NOT_SERVED, abandon, begin_catalog, bind_firmware, catalog_lock_key, delete_firmware,
+  end_catalog, finish_assignment, hold_assignment, list_pigeon_firmware, lock_catalog_image,
+  serves, upload_firmware,
+};
 
 mod ops_probe;
 pub use ops_probe::probe_kratos_health;

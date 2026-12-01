@@ -88,11 +88,14 @@ pub struct FlockMember {
 
 /// The checks a flock write runs against its members, as `(status, message)`: no field pigeon,
 /// the NIDD floor when any member is a Nidd pigeon, and for a layer naming firmware
-/// (`image_board` is `Some`) one tagged board across the image and every member.
+/// (`image_board` is `Some`, holding `None` for an untagged image or no catalog row) one tagged
+/// board across the image and every member, and an image bound to no pigeon (`image_bound`),
+/// since a layer reaches every member, now and later.
 pub fn check_flock_write(
   members: &[FlockMember],
   layer_bytes: usize,
   image_board: Option<Option<&str>>,
+  image_bound: bool,
 ) -> std::result::Result<(), (u16, &'static str)> {
   if members.iter().any(|member| is_field_pigeon(&member.id)) {
     return Err((
@@ -114,7 +117,15 @@ pub fn check_flock_write(
     if !flock_firmware_allowed(image_board, &boards) {
       return Err((
         400,
-        "Bad Request: flock firmware needs the image and every pigeon tagged with one board",
+        "Bad Request: flock firmware needs an image in this flock's catalog, and it and every \
+         pigeon tagged with one board",
+      ));
+    }
+    if image_bound {
+      return Err((
+        409,
+        "Conflict: a flock's config cannot name an image built for one pigeon; give it to that \
+         pigeon in its own config",
       ));
     }
   }
@@ -363,10 +374,12 @@ pub const STALE_VERSION: (u16, &str) = (
 /// Writes a flock layer after `check` passes against the members, in one transaction:
 /// the flock row is locked first, which waits out any pigeon create or move into the flock (both
 /// take a key-share lock on it through their foreign key), so every member is listed and none
-/// joins unlisted before the commit. The member list and the image's board come back from the
-/// write statement itself, never from a cached read, and the statement writes only over
-/// `expected_version`, which a cached read cannot fake. `Ok(Err(..))` is a refusal, nothing
-/// written; `Ok(Ok(None))` an unknown flock.
+/// joins unlisted before the commit. A layer naming an image takes that image's catalog lock
+/// before the flock row, the order every catalog write keeps: an upload holds the catalog lock and
+/// then key-shares the flock row, so the other order could deadlock. The member list, the image's
+/// board and whether it is bound come back from the write statement itself, never from a cached
+/// read, and the statement writes only over `expected_version`, which a cached read cannot fake.
+/// `Ok(Err(..))` is a refusal, nothing written; `Ok(Ok(None))` an unknown flock.
 pub async fn write_flock_config<F>(
   client: &mut Client,
   flock_id: &Uuid,
@@ -376,72 +389,85 @@ pub async fn write_flock_config<F>(
   check: F,
 ) -> Result<std::result::Result<Option<FlockWrite>, (u16, &'static str)>>
 where
-  F: FnOnce(&[FlockMember], Option<Option<&str>>) -> std::result::Result<(), (u16, &'static str)>,
+  F: FnOnce(
+    &[FlockMember],
+    Option<Option<&str>>,
+    bool,
+  ) -> std::result::Result<(), (u16, &'static str)>,
 {
   ensure_flock_config_columns(client).await?;
   crate::helpers::ensure_flock_firmware_table(client).await?;
 
-  let tx = client
-    .transaction()
-    .await
-    .map_err(|e| db_error("Flock config transaction error", e))?;
+  let tx = crate::helpers::begin_catalog(client).await?;
+  let outcome = async {
+    if let Some(key) = firmware_sha.and_then(crate::helpers::catalog_lock_key)
+      && !crate::helpers::lock_catalog_image(&tx, key).await?
+    {
+      return Ok(Err(crate::helpers::IMAGE_BUSY));
+    }
 
-  let locked = tx
-    .query_typed(
-      "SELECT id FROM flocks WHERE id = $1 FOR UPDATE;",
-      &[(flock_id, Type::UUID)],
-    )
-    .await
-    .map_err(|e| db_error("Flock config lock error", e))?;
-  if locked.is_empty() {
-    return Ok(Ok(None));
+    let locked = tx
+      .query_typed(
+        "SELECT id FROM flocks WHERE id = $1 FOR UPDATE;",
+        &[(flock_id, Type::UUID)],
+      )
+      .await
+      .map_err(|e| db_error("Flock config lock error", e))?;
+    if locked.is_empty() {
+      return Ok(Ok(None));
+    }
+
+    let rows = tx
+      .query_typed(
+        "UPDATE flocks SET target_config = $2::jsonb, config_version = config_version + 1
+         WHERE id = $1 AND config_version = $4
+         RETURNING target_config::text AS target_config, config_version,
+           (SELECT COALESCE(json_agg(json_build_object(
+               'id', p.id,
+               'board', p.board,
+               'variant', (SELECT k FROM jsonb_object_keys(p.connector) AS k LIMIT 1)
+             )), '[]')::text
+            FROM pigeons p WHERE p.flock_id = $1) AS members,
+           (SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $3) AS image_board,
+           (SELECT bound_pigeon_id IS NOT NULL FROM flock_firmware
+            WHERE flock_id = $1 AND sha256 = $3) AS image_bound;",
+        &[
+          (flock_id, Type::UUID),
+          (&config_json, Type::TEXT),
+          (&firmware_sha, Type::TEXT),
+          (&expected_version, Type::INT4),
+        ],
+      )
+      .await
+      .map_err(|e| db_error("Flock config write error", e))?;
+
+    let Some(row) = rows.into_iter().next() else {
+      return Ok(Err(STALE_VERSION));
+    };
+    let members_text: String = row.get("members");
+    let members: Vec<FlockMember> =
+      serde_json::from_str(&members_text).map_err(|e| Error::RustError(e.to_string()))?;
+    let image_board: Option<String> = row.get("image_board");
+    // No row reads NULL, which the board rule already refuses.
+    let image_bound: Option<bool> = row.get("image_bound");
+
+    if let Err(refused) = check(
+      &members,
+      firmware_sha.map(|_| image_board.as_deref()),
+      image_bound.unwrap_or(false),
+    ) {
+      return Ok(Err(refused));
+    }
+
+    Ok::<_, Error>(Ok(Some(FlockWrite {
+      config_json: row.get("target_config"),
+      config_version: row.get("config_version"),
+      members,
+      image_board,
+    })))
   }
-
-  let rows = tx
-    .query_typed(
-      "UPDATE flocks SET target_config = $2::jsonb, config_version = config_version + 1
-       WHERE id = $1 AND config_version = $4
-       RETURNING target_config::text AS target_config, config_version,
-         (SELECT COALESCE(json_agg(json_build_object(
-             'id', p.id,
-             'board', p.board,
-             'variant', (SELECT k FROM jsonb_object_keys(p.connector) AS k LIMIT 1)
-           )), '[]')::text
-          FROM pigeons p WHERE p.flock_id = $1) AS members,
-         (SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $3) AS image_board;",
-      &[
-        (flock_id, Type::UUID),
-        (&config_json, Type::TEXT),
-        (&firmware_sha, Type::TEXT),
-        (&expected_version, Type::INT4),
-      ],
-    )
-    .await
-    .map_err(|e| db_error("Flock config write error", e))?;
-
-  let Some(row) = rows.into_iter().next() else {
-    return Ok(Err(STALE_VERSION));
-  };
-  let members_text: String = row.get("members");
-  let members: Vec<FlockMember> =
-    serde_json::from_str(&members_text).map_err(|e| Error::RustError(e.to_string()))?;
-  let image_board: Option<String> = row.get("image_board");
-
-  if let Err(refused) = check(&members, firmware_sha.map(|_| image_board.as_deref())) {
-    // Dropping the transaction rolls it back; nothing was committed.
-    return Ok(Err(refused));
-  }
-
-  tx.commit()
-    .await
-    .map_err(|e| db_error("Flock config commit error", e))?;
-
-  Ok(Ok(Some(FlockWrite {
-    config_json: row.get("target_config"),
-    config_version: row.get("config_version"),
-    members,
-    image_board,
-  })))
+  .await;
+  crate::helpers::end_catalog(tx, outcome).await
 }
 
 /// A flock's layer as a create, a move or a mirror reads it, with the board of the image its
@@ -487,9 +513,77 @@ pub async fn read_flock_layer(client: &Client, flock_id: &Uuid) -> Result<Option
   Ok(rows.first().and_then(FlockLayer::from_row))
 }
 
+/// The sha256 of the image a stored flock layer's `firmware` names, `None` for none.
+pub fn layer_image(config_json: &str) -> Option<String> {
+  let layer: Value = serde_json::from_str(config_json).ok()?;
+  Some(layer.get("firmware")?.get("sha256")?.as_str()?.to_string())
+}
+
+/// Whether a member may take a flock layer naming an image whose row in the flock's catalog is
+/// `row` (`None` for no row, else its binding): the row is there, unbound or bound to it.
+pub fn layer_image_held(row: Option<Option<&str>>, pigeon_id: &str) -> bool {
+  row.is_some_and(|bound| bound.is_none_or(|bound| bound == pigeon_id))
+}
+
+/// Starts a member's apply of a flock layer naming image `sha256` under the image's catalog
+/// lock, as a shadow PUT naming one does. `None` when the flock's catalog no longer holds the
+/// image for this member ([`layer_image_held`]): a delete or bind refuses while the flock's
+/// current layer names the image, so this is a layer the flock has moved past, and the caller
+/// drops it for the newer apply that follows. Otherwise the caller applies, mirrors the answer
+/// inside the returned transaction and commits, so a delete or bind waiting on the lock sees
+/// the member's target. `Err` includes a lock wait past [`crate::helpers::begin_catalog`]'s
+/// timeout, which the caller retries.
+pub async fn hold_flock_apply<'c>(
+  client: &'c mut Client,
+  flock_id: &Uuid,
+  pigeon_id: &str,
+  sha256: &str,
+) -> Result<Option<tokio_postgres::Transaction<'c>>> {
+  let Some(key) = crate::helpers::catalog_lock_key(sha256) else {
+    return Ok(None);
+  };
+  let tx = crate::helpers::begin_catalog(client).await?;
+  let held = async {
+    if !crate::helpers::lock_catalog_image(&tx, key).await? {
+      return Err(Error::RustError(
+        "the image's catalog lock timed out".into(),
+      ));
+    }
+    let rows = tx
+      .query_typed(
+        "SELECT bound_pigeon_id, now() AS read_at
+         FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+        &[(flock_id, Type::UUID), (&sha256, Type::TEXT)],
+      )
+      .await
+      .map_err(|e| db_error("Flock apply image read error", e))?;
+    let row = rows
+      .first()
+      .map(|row| row.get::<_, Option<String>>("bound_pigeon_id"));
+    Ok::<_, Error>(layer_image_held(
+      row.as_ref().map(Option::as_deref),
+      pigeon_id,
+    ))
+  }
+  .await;
+  match held {
+    Ok(true) => Ok(Some(tx)),
+    Ok(false) => {
+      crate::helpers::abandon(tx).await;
+      Ok(None)
+    }
+    Err(e) => {
+      crate::helpers::abandon(tx).await;
+      Err(e)
+    }
+  }
+}
+
 /// Mirrors a pigeon's shadow and the flock version it took, and answers the layer its flock
 /// holds now. A write, so the answer is never a cached one: a move compares it with the version
-/// it installed, which closes the window a flock write could otherwise slip through.
+/// it installed, which closes the window a flock write could otherwise slip through. The target
+/// and the flock version are taken only from a view not older than the mirror's, as
+/// [`crate::helpers::update_shadow_pg_db`] takes them.
 pub async fn mirror_flock_apply_pg_db(
   client: &Client,
   pigeon_id: &str,
@@ -502,12 +596,12 @@ pub async fn mirror_flock_apply_pg_db(
   let rows = client
     .query_typed(
       "UPDATE pigeon_shadow SET
-         target_version = $2,
+         target_config = CASE WHEN target_version > $2 THEN target_config ELSE $4::jsonb END,
+         flock_version = CASE WHEN target_version > $2 THEN flock_version ELSE $7 END,
+         target_version = GREATEST(target_version, $2),
          current_version = $3,
-         target_config = $4::jsonb,
          current_config = $5::jsonb,
-         updated_at = $6,
-         flock_version = $7
+         updated_at = $6
        WHERE id = $1
        RETURNING
          (SELECT target_config::text FROM flocks WHERE id = $8) AS flock_config,
@@ -585,23 +679,41 @@ mod tests {
   }
 
   #[test]
+  fn a_member_takes_a_layer_image_only_while_the_catalog_holds_it_for_it() {
+    let layer = r#"{"log":1,"firmware":{"version":"1.0.0","size":10,"sha256":"ab"}}"#;
+    assert_eq!(layer_image(layer).as_deref(), Some("ab"));
+    assert_eq!(layer_image(r#"{"log":1}"#), None);
+    assert_eq!(layer_image(r#"{"firmware":null}"#), None);
+    assert!(layer_image_held(Some(None), "p1"));
+    assert!(layer_image_held(Some(Some("p1")), "p1"));
+    assert!(
+      !layer_image_held(Some(Some("p2")), "p1"),
+      "bound to another"
+    );
+    assert!(!layer_image_held(None, "p1"), "deleted");
+  }
+
+  #[test]
   fn a_flock_write_refuses_a_field_pigeon_member() {
     let members = [member("p1", None, "Https"), member(FIELD, None, "Https")];
-    assert_eq!(check_flock_write(&members, 10, None).unwrap_err().0, 409);
+    assert_eq!(
+      check_flock_write(&members, 10, None, false).unwrap_err().0,
+      409
+    );
   }
 
   #[test]
   fn a_nidd_member_holds_the_layer_to_the_frame_floor() {
     let members = [member("p1", None, "Https"), member("p2", None, "Nidd")];
-    assert!(check_flock_write(&members, NIDD_MAX_TARGET_CONFIG_BYTES, None).is_ok());
+    assert!(check_flock_write(&members, NIDD_MAX_TARGET_CONFIG_BYTES, None, false).is_ok());
     assert_eq!(
-      check_flock_write(&members, NIDD_MAX_TARGET_CONFIG_BYTES + 1, None)
+      check_flock_write(&members, NIDD_MAX_TARGET_CONFIG_BYTES + 1, None, false)
         .unwrap_err()
         .0,
       413
     );
     let https = [member("p1", None, "Https")];
-    assert!(check_flock_write(&https, 4096, None).is_ok());
+    assert!(check_flock_write(&https, 4096, None, false).is_ok());
   }
 
   #[test]
@@ -610,22 +722,60 @@ mod tests {
       member("p1", Some(BOARD), "Https"),
       member("p2", Some(BOARD), "Coap"),
     ];
-    assert!(check_flock_write(&same, 10, Some(Some(BOARD))).is_ok());
-    assert_eq!(check_flock_write(&same, 10, Some(None)).unwrap_err().0, 400);
+    assert!(check_flock_write(&same, 10, Some(Some(BOARD)), false).is_ok());
+    // No catalog row reads as an untagged image: one deleted while this write waited on its
+    // lock is refused with a message that names the catalog.
+    let (code, message) = check_flock_write(&same, 10, Some(None), false).unwrap_err();
+    assert_eq!(code, 400);
+    assert!(
+      message.contains("an image in this flock's catalog"),
+      "{message}"
+    );
     let mixed = [
       member("p1", Some(BOARD), "Https"),
       member("p2", None, "Https"),
     ];
     assert_eq!(
-      check_flock_write(&mixed, 10, Some(Some(BOARD)))
+      check_flock_write(&mixed, 10, Some(Some(BOARD)), false)
         .unwrap_err()
         .0,
       400
     );
     assert!(
-      check_flock_write(&mixed, 10, None).is_ok(),
+      check_flock_write(&mixed, 10, None, false).is_ok(),
       "no firmware, no board rule"
     );
+  }
+
+  #[test]
+  fn a_flock_layer_cannot_name_an_image_bound_to_one_pigeon() {
+    let same = [
+      member("p1", Some(BOARD), "Https"),
+      member("p2", Some(BOARD), "Https"),
+    ];
+    assert_eq!(
+      check_flock_write(&same, 10, Some(Some(BOARD)), true)
+        .unwrap_err()
+        .0,
+      409
+    );
+    let one = [member("p1", Some(BOARD), "Https")];
+    assert_eq!(
+      check_flock_write(&one, 10, Some(Some(BOARD)), true)
+        .unwrap_err()
+        .0,
+      409,
+      "a later member would take it too"
+    );
+    assert!(check_flock_write(&same, 10, Some(Some(BOARD)), false).is_ok());
+  }
+
+  #[test]
+  fn the_field_pigeon_guard_answers_before_the_bound_image_rule() {
+    let members = [member(FIELD, Some(BOARD), "Https")];
+    let refused = check_flock_write(&members, 10, Some(Some(BOARD)), true).unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert!(refused.1.contains("production sign"), "{}", refused.1);
   }
 
   #[test]
@@ -836,6 +986,7 @@ mod pg {
   fn pass(
     _: &[FlockMember],
     _: Option<Option<&str>>,
+    _: bool,
   ) -> std::result::Result<(), (u16, &'static str)> {
     Ok(())
   }
@@ -932,6 +1083,51 @@ mod pg {
         .expect("mirror")
         .expect("flock found");
       assert_eq!(mirrored, read);
+      drop(client);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_flock_write_naming_a_bound_image_is_refused_and_writes_nothing() {
+    run(async {
+      let db = Scratch::new("flock_config_bound").await;
+      let mut client = db.client().await;
+      let flock = new_flock(&client, None).await;
+      new_pigeon(&client, flock, "p1").await;
+      client
+        .execute("UPDATE pigeons SET board = 'nrf9160' WHERE id = 'p1'", &[])
+        .await
+        .expect("board");
+      client
+        .execute(
+          "INSERT INTO flock_firmware (flock_id, version, size, sha256, board, bound_pigeon_id)
+           VALUES ($1, '1.0.0', 10, 'ab', 'nrf9160', 'p1')",
+          &[&flock],
+        )
+        .await
+        .expect("image");
+
+      let layer = r#"{"firmware":{"version":"1.0.0","size":10,"sha256":"ab"}}"#;
+      let refused = write_flock_config(
+        &mut client,
+        &flock,
+        layer,
+        0,
+        Some("ab"),
+        |members, image_board, image_bound| {
+          check_flock_write(members, layer.len(), image_board, image_bound)
+        },
+      )
+      .await
+      .expect("write");
+      assert_eq!(refused.err().map(|(status, _)| status), Some(409));
+      let stored = read_flock_layer(&client, &flock)
+        .await
+        .expect("read")
+        .expect("flock found");
+      assert_eq!(stored.version, 0, "nothing written");
       drop(client);
       db.drop().await;
     });

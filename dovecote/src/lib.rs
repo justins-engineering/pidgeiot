@@ -56,9 +56,9 @@ use crate::helpers::{
   shadow_key_list, stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
   stripe_configured, sync_customer_tax_identity, update_alert_definition, update_dashboard,
   update_organization, update_pigeon_pg_db, update_pigeon_suspension_pg_db, update_shadow_pg_db,
-  update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db,
-  upsert_flock_firmware, values_limit_key, values_request, verify_cf_access, verify_device_via_do,
-  verify_turnstile, verify_webhook_signature, webhook_action, write_business_details,
+  update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key,
+  values_request, verify_cf_access, verify_device_via_do, verify_turnstile,
+  verify_webhook_signature, webhook_action, write_business_details,
 };
 use crate::queue::TelemetryMessage;
 use capsules::consent::{ConsentSource, TermsAssentStatus};
@@ -1884,7 +1884,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return refuse("Internal Server Error", 500);
         };
 
-        let object_key = format!("firmware/{}.bin", target.sha256);
+        let object_key = crate::helpers::firmware_object_key(&target.sha256);
         let mut get_builder = bucket.get(&object_key);
         if let Some(r) = range.clone() {
           get_builder = get_builder.range(r);
@@ -1894,6 +1894,16 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           console_error!("Firmware object missing from R2: {object_key}");
           return refuse("Not Found: Firmware object missing from storage", 404);
         };
+
+        // Read on the same get: an image built for another pigeon carries its identity, so it
+        // is refused whatever this pigeon's target says. The object's canonical id, never the
+        // path's spelling of it, is what a binding names.
+        let pigeon_key = obj_id.to_string();
+        if !crate::helpers::serves(object.custom_metadata().ok().as_ref(), &pigeon_key) {
+          console_error!("Firmware REFUSED: {object_key} is not bound to pigeon {pigeon_key}");
+          let (status, message) = crate::helpers::NOT_SERVED;
+          return refuse(message, status);
+        }
 
         let Some(body) = object.body() else {
           console_error!("R2 object body unexpectedly absent for {object_key}");
@@ -2744,7 +2754,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &config_json,
           body.config_version,
           firmware_sha.as_deref(),
-          |members, image_board| check_flock_write(members, layer_bytes, image_board),
+          |members, image_board, image_bound| {
+            check_flock_write(members, layer_bytes, image_board, image_bound)
+          },
         )
         .await
         {
@@ -3780,10 +3792,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
 
         get_db!(ctx.env, client, &cors);
+        let mut client = client;
 
         // authorize_flock (helpers/orgs.rs) is the single flock-authz
         // helper -- Manage = personal-flock owner, or org owner/admin on
-        // an org-owned flock. `upsert_flock_firmware` doesn't need the
+        // an org-owned flock. `upload_firmware` doesn't need the
         // returned proof itself, so it's discarded here.
         let Ok(owner) = crate::helpers::authorize_flock(
           &client,
@@ -3813,35 +3826,31 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         };
 
-        // Content-addressed: identical bytes always land at the same R2
-        // key regardless of flock or version label, so re-uploading the
-        // same binary is a cheap no-op write, not a duplicate.
-        if bucket
-          .put(format!("firmware/{sha256}.bin"), bytes.clone())
-          .execute()
-          .await
-          .is_err()
-        {
-          console_error!("R2 firmware upload failed for sha256 {sha256}");
-          return Response::error("Internal Server Error", 500)
-            .unwrap()
-            .with_cors(&cors);
-        }
-
-        let Ok(image) = upsert_flock_firmware(
-          &client,
+        let image = match crate::helpers::upload_firmware(
+          &mut client,
+          &bucket,
           &flock_id,
           &query.version,
-          bytes.len() as i64,
-          &sha256,
           &query.board,
+          query.bound_pigeon_id.as_deref(),
+          &sha256,
+          bytes,
         )
         .await
-        else {
-          console_error!("Firmware catalog insert failed for flock {flock_id}");
-          return Response::error("Internal Server Error", 500)
-            .unwrap()
-            .with_cors(&cors);
+        {
+          Ok(Ok(image)) => image,
+          Ok(Err((status, message))) => {
+            if status >= 500 {
+              console_error!("Firmware upload refused for flock {flock_id}: {message}");
+            }
+            return Response::error(message, status).unwrap().with_cors(&cors);
+          }
+          Err(_) => {
+            console_error!("Firmware catalog insert failed for flock {flock_id}");
+            return Response::error("Internal Server Error", 500)
+              .unwrap()
+              .with_cors(&cors);
+          }
         };
 
         Response::from_json(&image)?.with_cors(&cors)
@@ -3891,6 +3900,195 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let Ok(images) = list_flock_firmware(&client, &flock_access).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        Response::from_json(&images)?.with_cors(&cors)
+      },
+    )
+    .put_async(
+      "/flocks/:flock_id/firmware/:firmware_id/binding",
+      |mut req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(flock_id) = ctx
+          .param("flock_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Flock ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(firmware_id) = ctx
+          .param("firmware_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Firmware ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Ok(body) = req.json::<capsules::FirmwareBindingRequest>().await else {
+          return Response::error("Bad Request: Invalid JSON", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if body.pigeon_id.trim().is_empty() {
+          return Response::error("Bad Request: 'pigeon_id' cannot be empty", 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+        let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
+          console_error!("Failed to bind FIRMWARE_BUCKET");
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+        let mut client = client;
+        let Ok(access) = crate::helpers::authorize_flock(
+          &client,
+          &flock_id.to_string(),
+          &principal,
+          crate::helpers::FlockAction::Manage,
+        )
+        .await
+        else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if access.is_none() {
+          return Response::error("Forbidden: Only flock managers can bind firmware", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        match crate::helpers::bind_firmware(
+          &mut client,
+          &bucket,
+          &flock_id,
+          &firmware_id,
+          &body.pigeon_id,
+        )
+        .await
+        {
+          Ok(Ok(Some(image))) => Response::from_json(&image)?.with_cors(&cors),
+          Ok(Ok(None)) => Response::error("Not Found: no such image in this flock's catalog", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Ok(Err((status, message))) => {
+            if status >= 500 {
+              console_error!("Firmware bind refused for flock {flock_id}: {message}");
+            }
+            Response::error(message, status).unwrap().with_cors(&cors)
+          }
+          Err(_) => Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors),
+        }
+      },
+    )
+    .delete_async(
+      "/flocks/:flock_id/firmware/:firmware_id",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(flock_id) = ctx
+          .param("flock_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Flock ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(firmware_id) = ctx
+          .param("firmware_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Firmware ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
+          console_error!("Failed to bind FIRMWARE_BUCKET");
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+        let mut client = client;
+        let Ok(access) = crate::helpers::authorize_flock(
+          &client,
+          &flock_id.to_string(),
+          &principal,
+          crate::helpers::FlockAction::Manage,
+        )
+        .await
+        else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if access.is_none() {
+          return Response::error("Forbidden: Only flock managers can delete firmware", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        match crate::helpers::delete_firmware(&mut client, &bucket, &flock_id, &firmware_id).await
+        {
+          Ok(Ok(Some(()))) => Response::empty()?.with_cors(&cors),
+          Ok(Ok(None)) => Response::error("Not Found: no such image in this flock's catalog", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Ok(Err((status, message))) => Response::error(message, status).unwrap().with_cors(&cors),
+          Err(_) => Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors),
+        }
+      },
+    )
+    .get_async(
+      "/pigeons/:pigeon_id/firmware",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_pigeon_do!(ctx, pigeon_id, namespace, obj_id, &cors);
+
+        // The pigeon's ACL lives in its object; the catalog in Postgres.
+        let authz_result = check_pigeon_authz(
+          req,
+          &principal.user_id,
+          principal.org_roles_header(),
+          &obj_id,
+          &pigeon_id,
+        )
+        .await?;
+        let access = match authz_result {
+          Ok(access) => access,
+          Err(resp) => return resp.with_cors(&cors),
+        };
+
+        get_db!(ctx.env, client, &cors);
+
+        let Ok(images) = crate::helpers::list_pigeon_firmware(&client, &access).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);

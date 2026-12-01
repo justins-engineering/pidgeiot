@@ -719,6 +719,9 @@ pub async fn update_pigeon_pg_db(
   Ok(())
 }
 
+/// Mirrors a pigeon's shadow. The target is taken only from a view not older than the mirror's:
+/// a view read before a firmware assign must not take the assign's image back out of the mirror,
+/// which a catalog delete or bind checks. The object's `target_version` never goes back.
 pub async fn update_shadow_pg_db(
   client: Client,
   pigeon_id: &str,
@@ -727,9 +730,9 @@ pub async fn update_shadow_pg_db(
   client
     .execute_typed(
       "UPDATE pigeon_shadow SET
-         target_version = $2,
+         target_config = CASE WHEN target_version > $2 THEN target_config ELSE $4::jsonb END,
+         target_version = GREATEST(target_version, $2),
          current_version = $3,
-         target_config = $4::jsonb,
          current_config = $5::jsonb,
          updated_at = $6
        WHERE id = $1;",

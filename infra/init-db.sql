@@ -151,7 +151,8 @@ CREATE TABLE IF NOT EXISTS pigeon_telemetry_history (
 -- rather than in each pigeon's own DO (which also can't hold MB-sized
 -- blobs -- see dovecote's CLAUDE.md). The actual binary lives in R2,
 -- content-addressed by sha256 (key `firmware/<sha256>.bin`); this table is
--- metadata + per-flock visibility only. A pigeon's *assigned* firmware is a
+-- metadata + per-flock visibility only, and a row may be bound to one pigeon
+-- (bound_pigeon_id below). A pigeon's *assigned* firmware is a
 -- separate, per-pigeon concern living in that pigeon's own shadow
 -- (pigeon_shadow.target_config.firmware), not here.
 CREATE TABLE IF NOT EXISTS flock_firmware (
@@ -166,13 +167,20 @@ CREATE TABLE IF NOT EXISTS flock_firmware (
   -- column existed. Compared against pigeons.board before a shadow
   -- firmware assignment is accepted; see capsules::FirmwareImage::board.
   board TEXT,
+  -- The one pigeon this image is built for (its endpoint and token are in
+  -- the bytes); NULL for an image any pigeon of the flock may take. Every
+  -- row holding one sha256, and the R2 object's `bound_pigeon_id` metadata,
+  -- agree on it. See infra/migrations/2026-11-25-firmware-binding.sql.
+  bound_pigeon_id TEXT REFERENCES pigeons(id) ON DELETE CASCADE,
   uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (flock_id, sha256)
 );
 
 -- Idempotent for pre-existing databases that created `flock_firmware`
--- before this column existed.
+-- before these columns existed.
 ALTER TABLE flock_firmware ADD COLUMN IF NOT EXISTS board TEXT;
+ALTER TABLE flock_firmware
+  ADD COLUMN IF NOT EXISTS bound_pigeon_id TEXT REFERENCES pigeons(id) ON DELETE CASCADE;
 
 -- ALERT DEFINITIONS Table
 -- Postgres-only, not DO-mirrored -- same reasoning already applied to

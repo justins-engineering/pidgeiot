@@ -6,7 +6,8 @@ use worker::{
 
 use crate::helpers::ResolvedReading;
 use crate::helpers::flock_config::{
-  FLOCK_CONFIG_QUEUE_PREFIX, FlockApplyAnswer, FlockConfigApply, mirror_flock_apply_pg_db,
+  FLOCK_CONFIG_QUEUE_PREFIX, FlockApplyAnswer, FlockConfigApply, hold_flock_apply, layer_image,
+  mirror_flock_apply_pg_db,
 };
 use crate::helpers::rule_dispatch::{LivePass, PassCounts, run_pass};
 use crate::helpers::rules::{RuleWork, pass_vars};
@@ -419,10 +420,120 @@ async fn run_rules(env: &Env, work: Vec<RuleWork>) {
   }
 }
 
+/// Sends one apply to its pigeon's object and settles the message: acked on every answer the
+/// object gives, since none changes on a retry, and retried when the object or its storage
+/// failed. `Some` is an answer to mirror.
+async fn deliver_flock_apply(
+  namespace: &worker::ObjectNamespace,
+  apply: &FlockConfigApply,
+  raw: &worker::RawMessage,
+) -> Option<FlockApplyAnswer> {
+  let Ok(obj_id) = namespace.id_from_string(&apply.pigeon_id) else {
+    console_error!(
+      "Flock config consumer: malformed pigeon_id '{}'",
+      apply.pigeon_id
+    );
+    raw.ack();
+    return None;
+  };
+  let Ok(stub) = obj_id.get_stub() else {
+    raw.retry();
+    return None;
+  };
+  let Ok(body) = serde_json::to_string(apply) else {
+    raw.ack();
+    return None;
+  };
+  let mut init = RequestInit::default();
+  init.with_method(Method::Post);
+  init.body = Some(body.into());
+  let Ok(do_req) = Request::new_with_init("https://internal/pigeon/shadow/flock", &init) else {
+    raw.retry();
+    return None;
+  };
+
+  let answer = match stub.fetch_with_request(do_req).await {
+    Ok(mut resp) if resp.status_code() < 300 => resp.json::<FlockApplyAnswer>().await,
+    Ok(resp) if resp.status_code() < 500 => {
+      console_error!(
+        "Flock config consumer: '{}' answered {}, dropping",
+        apply.pigeon_id,
+        resp.status_code()
+      );
+      raw.ack();
+      return None;
+    }
+    Ok(resp) => {
+      console_error!(
+        "Flock config consumer: '{}' answered {}",
+        apply.pigeon_id,
+        resp.status_code()
+      );
+      raw.retry();
+      return None;
+    }
+    Err(e) => {
+      console_error!(
+        "Flock config consumer: fetch failed for '{}': {e}",
+        apply.pigeon_id
+      );
+      raw.retry();
+      return None;
+    }
+  };
+  raw.ack();
+
+  match answer {
+    Ok(answer) => {
+      console_log!(
+        "Flock config consumer: {} for '{}' at flock version {}",
+        answer.outcome,
+        apply.pigeon_id,
+        answer.flock_version
+      );
+      Some(answer)
+    }
+    Err(e) => {
+      console_error!(
+        "Flock config consumer: unparsable answer for '{}': {e}",
+        apply.pigeon_id
+      );
+      None
+    }
+  }
+}
+
+/// Mirrors the shadow an apply answered, with the flock version it took. Best-effort.
+async fn mirror_flock_answer(
+  client: &tokio_postgres::Client,
+  apply: &FlockConfigApply,
+  flock_id: &uuid::Uuid,
+  answer: &FlockApplyAnswer,
+) {
+  let Some(shadow) = answer.shadow.as_ref() else {
+    return;
+  };
+  if let Err(e) = mirror_flock_apply_pg_db(
+    client,
+    &apply.pigeon_id,
+    flock_id,
+    shadow,
+    answer.flock_version,
+  )
+  .await
+  {
+    console_error!(
+      "Flock config consumer: mirror failed for '{}': {e}",
+      apply.pigeon_id
+    );
+  }
+}
+
 /// The flock-config queue: each message is one member's apply, delivered to that pigeon's object
-/// and mirrored to Postgres with the flock version it took. Acked on every answer the object
-/// gives, since none changes on a retry; retried when the object or its storage failed. The
-/// mirror is best-effort like every other.
+/// and mirrored to Postgres with the flock version it took. A layer naming an image is applied
+/// and mirrored under that image's catalog lock (`hold_flock_apply`), so a delete or bind of the
+/// image cannot pass between the two, and is dropped when the flock's catalog no longer holds
+/// the image for the member. Otherwise the mirror is best-effort like every other.
 async fn consume_flock_config<T>(batch: &MessageBatch<T>, env: &Env) {
   let Ok(namespace) = env.durable_object("PIGEONS") else {
     console_error!("Flock config consumer: failed to bind PIGEONS namespace");
@@ -440,81 +551,52 @@ async fn consume_flock_config<T>(batch: &MessageBatch<T>, env: &Env) {
         continue;
       }
     };
-    let Ok(obj_id) = namespace.id_from_string(&apply.pigeon_id) else {
-      console_error!(
-        "Flock config consumer: malformed pigeon_id '{}'",
-        apply.pigeon_id
-      );
-      raw.ack();
-      continue;
-    };
-    let Ok(stub) = obj_id.get_stub() else {
-      raw.retry();
-      continue;
-    };
+    let flock_id = uuid::Uuid::parse_str(&apply.flock_id).ok();
+    let image = layer_image(&apply.config_json);
+    if image.is_some() && client.is_none() {
+      client = get_db_client(env).await.ok();
+    }
 
-    let Ok(body) = serde_json::to_string(&apply) else {
-      raw.ack();
-      continue;
-    };
-    let mut init = RequestInit::default();
-    init.with_method(Method::Post);
-    init.body = Some(body.into());
-    let Ok(do_req) = Request::new_with_init("https://internal/pigeon/shadow/flock", &init) else {
-      raw.retry();
-      continue;
-    };
-
-    let answer = match stub.fetch_with_request(do_req).await {
-      Ok(mut resp) if resp.status_code() < 300 => resp.json::<FlockApplyAnswer>().await,
-      Ok(resp) if resp.status_code() < 500 => {
-        console_error!(
-          "Flock config consumer: '{}' answered {}, dropping",
-          apply.pigeon_id,
-          resp.status_code()
-        );
-        raw.ack();
-        continue;
+    // Without a connection the apply still lands, unheld and unmirrored, as before the lock.
+    if let (Some(sha256), Some(flock_id), Some(client)) = (&image, flock_id, client.as_mut()) {
+      let held = match hold_flock_apply(client, &flock_id, &apply.pigeon_id, sha256).await {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+          console_log!(
+            "Flock config consumer: dropping flock version {} for '{}', its image left the \
+             catalog",
+            apply.flock_version,
+            apply.pigeon_id
+          );
+          raw.ack();
+          continue;
+        }
+        Err(e) => {
+          console_error!(
+            "Flock config consumer: image hold failed for '{}': {e}",
+            apply.pigeon_id
+          );
+          raw.retry();
+          continue;
+        }
+      };
+      if let Some(answer) = deliver_flock_apply(&namespace, &apply, &raw).await {
+        // The transaction's own connection, so the mirror write commits with the hold.
+        mirror_flock_answer(held.client(), &apply, &flock_id, &answer).await;
       }
-      Ok(resp) => {
+      if let Err(e) = held.commit().await {
         console_error!(
-          "Flock config consumer: '{}' answered {}",
-          apply.pigeon_id,
-          resp.status_code()
-        );
-        raw.retry();
-        continue;
-      }
-      Err(e) => {
-        console_error!(
-          "Flock config consumer: fetch failed for '{}': {e}",
+          "Flock config consumer: image hold commit failed for '{}': {e}",
           apply.pigeon_id
         );
-        raw.retry();
-        continue;
       }
-    };
-    raw.ack();
+      continue;
+    }
 
-    let answer = match answer {
-      Ok(answer) => answer,
-      Err(e) => {
-        console_error!(
-          "Flock config consumer: unparsable answer for '{}': {e}",
-          apply.pigeon_id
-        );
-        continue;
-      }
+    let Some(answer) = deliver_flock_apply(&namespace, &apply, &raw).await else {
+      continue;
     };
-    console_log!(
-      "Flock config consumer: {} for '{}' at flock version {}",
-      answer.outcome,
-      apply.pigeon_id,
-      answer.flock_version
-    );
-
-    let (Some(shadow), Ok(flock_id)) = (answer.shadow, uuid::Uuid::parse_str(&apply.flock_id))
-    else {
+    let (Some(_), Some(flock_id)) = (&answer.shadow, flock_id) else {
       continue;
     };
     if client.is_none() {
@@ -524,20 +606,7 @@ async fn consume_flock_config<T>(batch: &MessageBatch<T>, env: &Env) {
       console_error!("Flock config consumer: mirror skipped, Hyperdrive connection failed");
       continue;
     };
-    if let Err(e) = mirror_flock_apply_pg_db(
-      client,
-      &apply.pigeon_id,
-      &flock_id,
-      &shadow,
-      answer.flock_version,
-    )
-    .await
-    {
-      console_error!(
-        "Flock config consumer: mirror failed for '{}': {e}",
-        apply.pigeon_id
-      );
-    }
+    mirror_flock_answer(client, &apply, &flock_id, &answer).await;
   }
 }
 

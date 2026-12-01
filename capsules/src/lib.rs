@@ -1626,6 +1626,10 @@ pub struct FirmwareImage {
   // `Pigeon::board` before a shadow assignment is accepted -- see
   // `objects/pigeons.rs::check_firmware_board_compat` in `dovecote`.
   pub board: Option<String>,
+  /// The one pigeon this image is built for, when its endpoint and token are in the bytes;
+  /// `None` for an image any pigeon of the flock may take. dovecote assigns and serves a bound
+  /// image to that pigeon only.
+  pub bound_pigeon_id: Option<String>,
   #[serde(with = "time::serde::rfc3339")]
   pub uploaded_at: OffsetDateTime,
 }
@@ -1641,6 +1645,40 @@ pub struct FirmwareImage {
 pub struct FirmwareUploadQuery {
   pub version: String,
   pub board: String,
+  /// Binds the image to this pigeon of the flock. A re-upload of the same bytes must state the
+  /// binding they already carry, so a binding is never dropped, moved or added by one.
+  pub bound_pigeon_id: Option<String>,
+}
+
+/// Body of `PUT /flocks/:flock_id/firmware/:firmware_id/binding`: binds an unbound catalog row
+/// to one pigeon of its flock, for good.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct FirmwareBindingRequest {
+  pub pigeon_id: String,
+}
+
+#[cfg(test)]
+mod firmware_tests {
+  use super::*;
+
+  #[test]
+  fn an_image_from_a_dovecote_without_bindings_reads_unbound() {
+    let image: FirmwareImage = serde_json::from_str(
+      r#"{"id":"00000000-0000-0000-0000-000000000001",
+          "flock_id":"00000000-0000-0000-0000-000000000002",
+          "version":"1.0.0","size":10,"sha256":"ab","board":null,
+          "uploaded_at":"2026-07-17T15:21:08Z"}"#,
+    )
+    .expect("parses");
+    assert_eq!(image.bound_pigeon_id, None);
+  }
+
+  #[test]
+  fn an_upload_names_no_binding_unless_asked() {
+    let query: FirmwareUploadQuery =
+      serde_json::from_str(r#"{"version":"1.0.0","board":"b"}"#).expect("parses");
+    assert_eq!(query.bound_pigeon_id, None);
+  }
 }
 
 // --- Alerts ---

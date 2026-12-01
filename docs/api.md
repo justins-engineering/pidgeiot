@@ -67,6 +67,9 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /flocks/:flock_id/shadow/versions`](#get-flocksflock_idshadowversions) | flock: view | Shadow versions, and chosen config keys, for every pigeon in a flock |
 | [`POST /flocks/:flock_id/firmware`](#post-flocksflock_idfirmware) | flock: manage | Upload an image into the flock's firmware catalog |
 | [`GET /flocks/:flock_id/firmware`](#get-flocksflock_idfirmware) | flock: view | List the flock's firmware catalog |
+| [`PUT /flocks/:flock_id/firmware/:firmware_id/binding`](#put-flocksflock_idfirmwarefirmware_idbinding) | flock: manage | Bind an unbound catalog image to one pigeon |
+| [`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id) | flock: manage | Delete a catalog image no pigeon of the flock targets |
+| [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware) | member | List the catalog images this pigeon may take |
 | [`GET /flocks/:flock_id/config`](#get-flocksflock_idconfig) | flock: view | Read the config layer every member inherits |
 | [`PUT /flocks/:flock_id/config`](#put-flocksflock_idconfig) | flock: manage | Replace the flock's config layer and send it to every member |
 | [`GET /pigeons/:pigeon_id/telemetry`](#get-pigeonspigeon_idtelemetry) | member | Read the latest value per telemetry key |
@@ -263,8 +266,9 @@ models above; dev and production don't set these vars, so it's a no-op there.
 
 ## Error conventions
 
-- Success responses are JSON (except `DELETE /pigeons/:pigeon_id`, which returns an empty body,
-  and the device log-chunk POST, which returns an empty body).
+- Success responses are JSON (except `DELETE /pigeons/:pigeon_id` and
+  `DELETE /flocks/:flock_id/firmware/:firmware_id`, which return an empty body, and the device
+  log-chunk POST, which returns an empty body).
 - Error responses are **plain text**, not JSON — read `response.text()`, not
   `response.json()`, when handling a non-2xx status.
 - Status codes used throughout: `400` (malformed JSON, missing/invalid path param, empty or
@@ -516,7 +520,7 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 | Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | no | no |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
-| Org-owned flocks: manage (create pigeons, upload firmware, create alerts, be a transfer target) | yes | yes | no |
+| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, create alerts, be a transfer target) | yes | yes | no |
 | Org-shared pigeons: member-level routes (read, shadow get/put, telemetry, logs) | yes | yes | yes |
 | Org-shared pigeons: owner-level routes (delete, token refresh, ACL changes, shell) | yes | yes | no |
 | View billing overview (`GET /orgs/:id/billing`) | yes | yes | yes |
@@ -1466,6 +1470,10 @@ deletes its Postgres mirror row. Returns `200` with an empty body. As noted abov
 empty. For a `Nidd` pigeon the wipe includes its claim and downlink state, and its IMEI can be
 registered again; see [NIDD SIM changes and deletion](#nidd-sim-changes-and-deletion).
 
+Firmware catalog rows bound to the pigeon go with its Postgres row. Their R2 objects keep the
+binding, so those bytes can be uploaded again only bound to the same pigeon id, and no route
+deletes them.
+
 #### `POST /pigeons/batch`
 
 **Auth:** member (per pigeon)
@@ -1757,6 +1765,24 @@ this information for this fleet's swap-mode builds. **Every pigeon and every fir
 be explicitly tagged with a matching `board` before an assignment will succeed** — there's no
 grandfather exemption for pre-existing untagged rows.
 
+An image this pigeon's flock's catalog does not hold, never uploaded there or deleted a moment
+ago, is refused with `400` "this image is not in this pigeon's flock's catalog; upload it there
+or pick another image". After the board check, an image whose catalog row is bound to another
+pigeon (`bound_pigeon_id`, see [Firmware](#firmware)) is refused with `409`: its bytes carry that
+pigeon's endpoint and token. A pigeon whose own layer already names such an image is refused on
+every write that keeps that `firmware` key; drop or replace it to edit its other keys.
+
+The row is read under the image's catalog lock, the one every catalog write takes, and the new
+target and its `target_version` are written into the Postgres mirror of this pigeon's target
+before the lock is released. A later mirror write from an older view keeps them. So a delete or
+a bind of the same image at the same moment either finishes first and refuses this write, or
+waits and refuses itself. The one gap is a reset of the pigeon's object between its write and
+the commit, which a deploy does to every object: the write answers `500`, and the mirror lacks
+the image until the pigeon's next mirror write. `500` when this pigeon has no shadow row in
+Postgres: nothing is assigned, since a delete could not see the target. `503` "this image is
+being changed; try again" when another write of the image, such as a bind putting its bytes
+again, held its catalog lock past a two-second wait: nothing is assigned.
+
 #### `GET /flocks/:flock_id/shadow/versions`
 
 **Auth:** flock: view
@@ -1787,11 +1813,24 @@ duplicated per-pigeon. The binary itself lives in R2, content-addressed by `sha2
 (`firmware/<sha256>.bin`); only metadata lives in Postgres. A pigeon's *assigned* firmware is a
 separate, per-pigeon concern set via its own shadow (see above), not here.
 
+**An image can be bound to one pigeon.** An HTTPS image carries its pigeon's endpoint and token
+built in, so on any other pigeon it takes that pigeon's identity. A bound row has
+`bound_pigeon_id` set, and the R2 object carries the same id as custom metadata
+`bound_pigeon_id`. The server refuses, failing closed:
+
+- a shadow `PUT` that assigns a bound image to any pigeon but its own (`409`);
+- a flock config that names a bound image (`409`), since a flock layer reaches every member;
+- a device download of a bound object by any other pigeon: `404` on
+  [`GET /device/pigeons/:pigeon_id/firmware`](#get-devicepigeonspigeon_idfirmware), and
+  `STATUS FOTA_NONE` on a NIDD `FOTA_REQ`. An object whose metadata cannot be read is refused the
+  same way; one with no metadata serves any pigeon.
+
 #### `POST /flocks/:flock_id/firmware`
 
 **Auth:** flock: manage
 
-**Query:** `version=<string>&board=<string>`, both required
+**Query:** `version=<string>&board=<string>`, both required, and `bound_pigeon_id=<pigeon_id>`,
+optional
 
 Uploads a firmware image. The request body **is** the image, sent as raw bytes (like
 `POST /device/pigeons/:pigeon_id/logs`, not wrapped in JSON). `size` and `sha256` are always
@@ -1804,14 +1843,39 @@ there's no way to upload an untagged image going forward (only pre-existing rows
 field existed stay untagged). This is what the shadow PUT's board-compatibility check (above)
 matches against a pigeon's own `board`.
 
+`bound_pigeon_id` binds the image to that pigeon of this flock: use it for an image built with
+one pigeon's endpoint and token. The R2 object is stored with the same id as its
+`bound_pigeon_id` metadata. **A binding is never dropped, moved or added by a re-upload**: the
+same bytes uploaded again must state exactly the binding they carry. To change one, delete every
+catalog row holding the bytes
+([`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id))
+and upload again. Binding an unbound row is
+[`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding).
+
 - `400` if `version` or `board` is missing/empty, or the body is empty.
+- `400` if `bound_pigeon_id` is empty, or names no pigeon in this flock.
 - `403` if the caller isn't the flock's owner.
+- `409` if the bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata)
+  and the upload states no binding (upload them bound to that pigeon), or another one.
+- `409` if the upload states a binding the bytes do not carry yet while this flock's catalog
+  already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's
+  Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete
+  it and upload again), another flock's
+  catalog holds them
+  unbound, or another pigeon or a flock's config targets them. These messages never name the
+  other pigeon or flock: identical bytes can sit in another account's flock.
 - `413 Payload Too Large` if the body exceeds ~2 MiB (`capsules::MAX_FIRMWARE_BYTES`).
+- `500` if the catalog rows and the R2 metadata disagree on the binding (nothing is written), or
+  storage failed; the message says when a retry is safe.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait; nothing is written.
 
 Re-uploading identical bytes to the same flock (even under a different `version` label) updates
 the existing catalog row in place rather than creating a duplicate — both the Postgres row and
 the R2 object are content-addressed by `(flock_id, sha256)`/`sha256` respectively; a re-upload's
-`board` overwrites whatever was previously stored for that row.
+`board` overwrites whatever was previously stored for that row. The rules are decided under a
+per-image lock that every catalog write for those bytes takes first, and the bytes are stored
+inside the same transaction as the row, so a failed store writes no row.
 
 ```sh
 curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1.0+0&board=circuitdojo_feather/nrf9160/ns' \
@@ -1827,21 +1891,117 @@ curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1
   "size": 393802,
   "sha256": "9f2a...",
   "board": "circuitdojo_feather/nrf9160/ns",
+  "bound_pigeon_id": null,
   "uploaded_at": "2026-07-17T15:21:08Z"
 }
 ```
 
-(`capsules::FirmwareImage`.)
+(`capsules::FirmwareImage`.) `bound_pigeon_id` names the one pigeon an image is built for, when
+that pigeon's endpoint and token are in the bytes, and is `null` for an image any pigeon of the
+flock may take.
 
 #### `GET /flocks/:flock_id/firmware`
 
 **Auth:** flock: view
 
-Lists every firmware image uploaded for this flock, newest first. Same per-item shape as the
-`POST` response above.
+Lists every firmware image uploaded for this flock, newest first, bound ones included, each with
+its `bound_pigeon_id`. Same per-item shape as the `POST` response above. This is the catalog
+view; a pigeon's page reads [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware),
+which leaves out the images bound to other pigeons. Any member of an org flock reads this list;
+it is metadata only, and the server refuses assigning or serving a bound image to any other
+pigeon.
 
 ```sh
 curl -s https://api.pidgeiot.com/flocks/<flock_id>/firmware \
+  -H 'Cookie: ory_kratos_session=<session_token>'
+```
+
+#### `PUT /flocks/:flock_id/firmware/:firmware_id/binding`
+
+**Auth:** flock: manage
+
+Binds an unbound catalog row to one pigeon of this flock, for good. Body:
+`capsules::FirmwareBindingRequest`, `{ "pigeon_id": "<pigeon_id>" }`. Answers the row as
+`capsules::FirmwareImage`. The R2 object is read and put again with the binding as its metadata,
+since R2 has no metadata-only update: for a 2 MiB image, about a second.
+
+```sh
+curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>/binding \
+  -H 'Cookie: ory_kratos_session=<session_token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"pigeon_id":"<pigeon_id>"}'
+```
+
+- `200` with the row when it is already bound to this pigeon. Nothing is written, unless the R2
+  object lacks the metadata (an older dovecote's re-upload strips it); then it is put back.
+- `400` for an empty `pigeon_id`, or one that names no pigeon in this flock.
+- `403` if the caller does not manage the flock.
+- `404` for a row that is not in this flock's catalog.
+- `409` when the row is bound to another pigeon: a binding never changes. The pigeon's list
+  never shows such a row, so it was bound a moment ago; reopen the list.
+- `409` when another flock's catalog holds the same bytes: upload a different build.
+- `409` when other pigeons or a flock's config target the image, naming this flock's pigeons
+  (at most five) and counting the rest: assign them another image before binding it. The pigeon
+  being bound may target it. An assign of the image to another pigeon at the same moment is
+  seen, since both take the image's catalog lock; whichever comes second is refused.
+- `409` when R2 no longer holds the bytes: upload them again unbound ("Built for this pigeon
+  only" unchecked, since a bound upload of an unbound row is refused), then bind.
+- `500` when the R2 metadata names a pigeon the row does not (nothing is written), or storage
+  failed.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait; nothing is written.
+
+#### `DELETE /flocks/:flock_id/firmware/:firmware_id`
+
+**Auth:** flock: manage
+
+Deletes one row of the flock's catalog. The R2 object goes with it only when no other catalog
+row, in any flock, holds the same bytes. Returns `200` with an empty body; build the dashboard's
+list by dropping the row, not by reading the list again, which can answer the old list for about
+a minute.
+
+```sh
+curl -s -X DELETE https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id> \
+  -H 'Cookie: ory_kratos_session=<session_token>'
+```
+
+Refused with nothing deleted:
+
+- `400` for a malformed id; `403` if the caller does not manage the flock; `404` for a row that
+  is not in this flock's catalog.
+- `409` while a pigeon of this flock, or this flock's config, names the image as its firmware
+  target, naming the pigeons (at most five) and the config: assign another image first.
+- `409` when this is the last row holding the bytes and pigeons outside this flock still target
+  them: deleting it would remove bytes they download.
+- `503` "this image is being changed; try again" when another write of the same image held its
+  catalog lock past a two-second wait.
+
+The bytes go after the row's delete commits, in a second step under the image's lock that first
+checks no row holds them again (an upload in between). If that step fails, the bytes stay in R2
+with no row naming them, which no assign can reach, and the delete still answers `200`.
+
+The check reads `pigeon_shadow.target_config`, the Postgres mirror of each pigeon's target,
+under the image's catalog lock. A shadow `PUT` naming the image writes it into that mirror under
+the same lock, and a later mirror write from an older view keeps it, so a delete and an assign at
+the same moment do not both succeed (the one gap is under the shadow `PUT`). A member taking a
+flock layer that names the image holds the same lock while it writes its mirror. The rest of the mirror is written best effort, so a target whose mirror write failed
+some other way is not seen; such a pigeon then gets `404` for the image and keeps its running
+image. The delete does not look at
+what a device runs: a device never needs the server's bytes for its running image, and rolling
+back to a deleted image takes a re-upload.
+
+#### `GET /pigeons/:pigeon_id/firmware`
+
+**Auth:** member
+
+The catalog images this pigeon may take: the rows of its flock that are unbound or bound to it,
+newest first, as `capsules::FirmwareImage`. A row bound to another pigeon is never sent. One
+statement, fresh on every read (it carries `now()`, so Hyperdrive does not cache it), joining
+the pigeon's flock from the Postgres mirror; after a move whose mirror write failed it can read
+the old flock, and still lists only unbound rows and this pigeon's own.
+
+```sh
+curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/firmware \
   -H 'Cookie: ory_kratos_session=<session_token>'
 ```
 
@@ -1882,6 +2042,13 @@ its own config is not a JSON object, the flock's `firmware` is not built for its
 `Nidd` pigeon) the merged config is over what one downlink frame carries. Writing the same layer
 again is a **resync**: it moves `config_version` and re-sends to every member, and members already
 on it compute the same text and see no new `target_version`.
+
+A message whose layer names an image is taken, and the member's Postgres mirror written, under
+that image's catalog lock, the one a delete or a bind of the image takes, so neither passes a
+member taking it. A message is dropped when the flock's catalog no longer holds its image unbound
+or bound to that member: a delete or bind refuses while the flock's current layer names the
+image, so the flock has moved past that layer, and its newer message follows. Such a dropped
+message's `adopt` keys are dropped with it.
 
 A pigeon created into a configured flock takes its layer the same way, through the queue. A move
 ([`PUT /pigeons/:pigeon_id/flock`](#put-pigeonspigeon_idflock)) installs the destination's layer
@@ -1944,11 +2111,14 @@ Refused with nothing written:
   carry. That key is top-level, so advancing it gives **every** member a new `target_version`,
   including one that pins its own `firmware` or opts out with `"firmware": null`: each such
   member's FOTA attempt budget reopens on its own image, and each `Nidd` member gets a downlink.
-- `400` for a `firmware` key unless the image and **every** member are tagged with one board, the
-  same fail-closed rule as a pigeon's own assignment. A flock that mixes boards assigns firmware
+- `400` for a `firmware` key unless the image is in this flock's catalog (an image deleted a
+  moment ago is not) and it and **every** member are tagged with one board, the same fail-closed
+  rule as a pigeon's own assignment. A flock that mixes boards assigns firmware
   per pigeon. A pigeon opts out of the flock's image with `"firmware": null` in its layer, or pins
   another with its own `firmware` key, which is how to canary a rollout.
 - `409` when the flock holds a production sign's pigeon.
+- `409` for a `firmware` key naming an image bound to one pigeon. Give it to that pigeon in its
+  own layer.
 - `409` when `config_version` is not the stored version: the layer changed since the caller read
   it. A stale editor never replaces a newer layer; read it again (after about a minute, since the
   `GET` may be answered from cache) and edit that.
@@ -1957,7 +2127,10 @@ Refused with nothing written:
   pigeon. The device's own compiled cap (320 bytes by default) is not known here; the dashboard
   warns over it.
 
-A `503` means the layer was saved but not sent to every member; write it again.
+- `503` "this image is being changed; try again" when another write of the image the layer
+  names held its catalog lock past a two-second wait; nothing is written.
+
+Any other `503` means the layer was saved but not sent to every member; write it again.
 
 ### Telemetry
 
@@ -3831,8 +4004,11 @@ writes chunks straight to the MCUboot secondary flash slot rather than buffering
 in its ~256 KB of RAM.
 
 - `401` for a missing/invalid/expired bearer token.
-- `404` if this pigeon's shadow currently has no `firmware` key set, or the assigned image is
-  somehow missing from R2.
+- `404` if this pigeon's shadow currently has no `firmware` key set, the assigned image is
+  somehow missing from R2, or the R2 object is bound to another pigeon (its `bound_pigeon_id`
+  metadata) or its metadata cannot be read. The last two are refused before any byte is sent,
+  and not with `403`, which loft turns into CoAP `4.03`, read by the device as refused
+  credentials. The device keeps its running image.
 - `200` (whole image) or `206 Partial Content` (a `Range` was honored).
 
 Response headers: `Content-Length`, `Accept-Ranges: bytes`, `Content-Range` (on a `206`), `ETag`,
@@ -4304,11 +4480,12 @@ to 7 digits, and `<len>` is at least 1. dovecote answers in the tail of that upl
 connection is up, with `min(len, 5120, total - offset)` bytes from `offset` as `FOTA_CHUNK`
 frames of 1280 bytes each, the last one shorter only where that span ends, each with `<total>`
 the target's `size`. A request whose `<sha16>` is not the assigned image's, or that arrives with
-no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds
-or holds at another size than the target's; one whose offset is not inside the image, or whose
-body does not parse, is dropped (`rejected`) with no reply, and a read of the target or the store
-that fails, or comes back short, sends nothing, so the device asks again. The platform keeps no
-transfer state, so a device that misses a chunk asks for it again, any offset, as often as it needs:
+no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds,
+holds at another size than the target's, or holds bound to another pigeon; one whose offset is
+not inside the image, or whose body does not parse, is dropped (`rejected`) with no reply, and a
+read of the target or the store that fails, or comes back short, sends nothing, so the device asks
+again. The platform keeps no transfer state, so a device that misses a chunk asks for it again, any
+offset, as often as it needs:
 a repeated `FOTA_REQ`, under any `requestId`, is answered again, and the device keeps the first
 chunk it gets for each offset. The image is verified on the device, by its full SHA-256 and its
 MCUboot signature, not chunk by chunk. A device that never sends a `FOTA_REQ` never draws a
