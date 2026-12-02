@@ -56,6 +56,7 @@ pub use billing_guard::attached_customer;
 pub(crate) use billing_guard::checkout_under_lock;
 pub use billing_guard::delete_org_guarded;
 pub use billing_guard::lock_org_billing;
+pub use billing_guard::lock_still_held;
 
 pub mod vies;
 

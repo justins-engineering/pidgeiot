@@ -102,11 +102,21 @@ pub enum OrgCustomer {
   Customer(String),
 }
 
+/// How long the lock's transaction may sit idle while it waits on Stripe. The Stripe calls have
+/// no timeout of their own, so a Worker stopped mid-guard could otherwise hold the org's lock,
+/// and its pooled connection, until something else closes it. A normal press is idle for a few
+/// seconds.
+const IDLE_LIMIT_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = '30s'";
+
 /// Takes the org's billing lock inside `tx`, held to its end, then reads its customer id. The
 /// read is a statement of its own so its snapshot starts after the lock is granted, and it
 /// carries `now()` to stay out of Hyperdrive's query cache. `tx` comes from
-/// `rule_store::begin`, whose lock timeout bounds the wait.
+/// `rule_store::begin`, whose lock timeout bounds the wait; [`IDLE_LIMIT_SQL`] bounds the hold.
 pub async fn lock_org_billing(tx: &Transaction<'_>, org_id: &Uuid) -> Result<OrgCustomer> {
+  if let Err(e) = tx.batch_execute(IDLE_LIMIT_SQL).await {
+    console_error!("Org billing idle limit error: {e}");
+    return Err(Error::RustError("Internal Server Error".into()));
+  }
   match tx
     .query_typed(
       "SELECT pg_advisory_xact_lock($1, $2);",
@@ -141,6 +151,15 @@ pub async fn lock_org_billing(tx: &Transaction<'_>, org_id: &Uuid) -> Result<Org
       None => OrgCustomer::NoCustomer,
     },
   })
+}
+
+/// Whether `tx` still holds the org's billing lock. The idle limit ends the whole session, lock
+/// and all, so a statement that fails here means another press may have run meanwhile. `now()`
+/// keeps it out of Hyperdrive's query cache.
+pub async fn lock_still_held(tx: &Transaction<'_>) -> bool {
+  tx.query_typed("SELECT now() AS held_at;", &[])
+    .await
+    .is_ok()
 }
 
 /// The Stripe calls the guard makes for one customer, apart from how they travel, so their
@@ -276,15 +295,23 @@ pub fn org_delete_decision(held: &StripeHolding) -> std::result::Result<(), Refu
 }
 
 /// The checkout's steps under the org's billing lock: expire and read, decide, and only then
-/// `create` the session, which answers its URL or `None` when Stripe refused it.
+/// `create` the session, which answers its URL or `None` when Stripe refused it. The URL is
+/// handed out only if `lock_held` says the lock lasted through the create: a session made after
+/// the lock was lost may sit beside another press's, and one nobody has the URL of cannot be
+/// paid; the next press expires it.
 pub(crate) async fn checkout_under_lock(
   row: SubscriptionStatus,
   stripe: &impl CustomerStripe,
   create: impl AsyncFnOnce() -> Option<String>,
+  lock_held: impl AsyncFnOnce() -> bool,
 ) -> std::result::Result<String, Refusal> {
   let held = expire_and_read(stripe).await;
   checkout_decision(row, &held)?;
-  create().await.ok_or(BILLING_UNAVAILABLE)
+  let url = create().await.ok_or(BILLING_UNAVAILABLE)?;
+  if !lock_held().await {
+    return Err(CHECKOUT_NOT_STARTED);
+  }
+  Ok(url)
 }
 
 /// The customer id a checkout goes on with after creating one, from the keep-the-first attach
@@ -411,7 +438,26 @@ mod tests {
     stripe: &FakeStripe,
     row: SubscriptionStatus,
   ) -> std::result::Result<String, Refusal> {
-    checkout_under_lock(row, stripe, async || stripe.create()).await
+    checkout_under_lock(row, stripe, async || stripe.create(), async || true).await
+  }
+
+  /// The idle limit ended the lock's database session while the Checkout session was being
+  /// made: no URL is handed out, and the next press expires the one made.
+  #[test]
+  fn a_lock_lost_during_the_create_hands_out_no_url() {
+    run(async {
+      let stripe = FakeStripe::default();
+      let lost = checkout_under_lock(
+        NoSubscription,
+        &stripe,
+        async || stripe.create(),
+        async || false,
+      )
+      .await;
+      assert_eq!(lost, Err(CHECKOUT_NOT_STARTED));
+      let url = press(&stripe, NoSubscription).await.expect("next press");
+      assert_eq!(stripe.open(), vec![url], "the orphan was expired");
+    });
   }
 
   // Row 2: the org row shows the plan and Stripe holds it.
@@ -728,6 +774,44 @@ mod pg {
       let _ = third_tx.rollback().await;
       let _ = catalog_tx.rollback().await;
       drop((first, second, third, catalog));
+      db.drop().await;
+    });
+  }
+
+  // A lock left idle past its limit is ended by Postgres: the holder can tell, and the next
+  // press gets the lock instead of waiting on a stopped Worker.
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_idle_lock_is_ended_and_its_holder_knows() {
+    run(async {
+      let db = Scratch::new("billing_guard_idle").await;
+      let mut stuck = db.client().await;
+      let org = new_org(&stuck, Some("cus_1")).await;
+      let tx = begin(&mut stuck).await.expect("begin");
+      lock_org_billing(&tx, &org).await.expect("lock");
+      let limit: String = tx
+        .query_one("SHOW idle_in_transaction_session_timeout", &[])
+        .await
+        .expect("show")
+        .get(0);
+      assert_eq!(limit, "30s");
+      assert!(lock_still_held(&tx).await);
+      // Thirty seconds is too long for a test; the same setting, shorter.
+      tx.batch_execute("SET LOCAL idle_in_transaction_session_timeout = '1s'")
+        .await
+        .expect("shorter limit");
+      tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+      assert!(!lock_still_held(&tx).await, "the session was ended");
+
+      let mut next = db.client().await;
+      let next_tx = begin(&mut next).await.expect("begin");
+      assert_eq!(
+        lock_org_billing(&next_tx, &org).await.expect("lock"),
+        OrgCustomer::Customer("cus_1".into())
+      );
+      let _ = next_tx.rollback().await;
+      let _ = tx.rollback().await;
+      drop((stuck, next));
       db.drop().await;
     });
   }

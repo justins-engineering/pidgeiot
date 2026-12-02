@@ -1059,8 +1059,9 @@ request time by `lookup_key` (never pinned ids): the licensed tier, the pooled
 `message-overage` meter price, and that tier's own `device-overage-<tier>` meter price.
 Creates (and remembers) the org's Stripe customer on first use — a returning org always
 checks out against the same Customer; a customer created but not saved on the org is a `500`
-"Nothing was charged" and no session, as is a billing lock that cannot be taken. `502` when
-Stripe itself is unreachable or the catalog is missing a price.
+"Nothing was charged" and no session, as is a billing lock that cannot be taken, or one lost
+while the session was made (its URL is not handed out). `502` when Stripe itself is unreachable
+or the catalog is missing a price.
 
 **One subscription per organization, whatever the order of presses.** The route takes the
 org's billing lock (a Postgres advisory lock held for the request), **expires every open
@@ -1076,7 +1077,9 @@ waits on the webhook. Answers beyond the ones above:
 - `409` "your payment went through but your plan has not updated. Do not pay again" when
   Stripe holds a live one the row does not show yet (a late or lost webhook).
 - `409` "not settled" when Stripe holds one that is incomplete, unpaid or paused.
-- `503` when another checkout of the same org holds the lock for more than two seconds.
+- `503` when another checkout of the same org holds the lock for more than two seconds. A
+  lock whose transaction sits idle for 30 seconds is ended by Postgres, so a stopped request
+  cannot hold it longer.
 - `502` "Nothing was charged" when any of those Stripe reads fails, returns more than one page,
   or a session is still open after its expire. Failing closed is deliberate: going on could
   make a second subscription, and an unreachable Stripe would fail the create anyway.

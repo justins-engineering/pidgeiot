@@ -18,7 +18,7 @@ use crate::helpers::rule_namespace::{
 use crate::helpers::rule_store::ensure_rule_tables;
 use crate::helpers::{
   BILLING_BUSY, CHECKOUT_NOT_STARTED, LiveCustomer, ORG_GONE, OrgCustomer, attached_customer,
-  checkout_under_lock, lock_org_billing, rule_store,
+  checkout_under_lock, lock_org_billing, lock_still_held, rule_store,
 };
 use crate::helpers::{
   CONNECTED_HEADER, FlockAccess, FlockAction, authorize_flock, check_rule_cap,
@@ -7530,6 +7530,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
               env: &ctx.env,
               customer_id: &locked_customer,
             };
+            let lock_held = async || {
+              let held = lock_still_held(&tx).await;
+              if !held {
+                console_error!("Org billing lock lost during checkout for org {org_id}");
+              }
+              held
+            };
             checkout_under_lock(state.status, &stripe, async || {
               create_checkout_session(
                 &ctx.env,
@@ -7543,7 +7550,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
               .await
               .map_err(|e| console_error!("Checkout session create failed for org {org_id}: {e}"))
               .ok()
-            })
+            }, lock_held)
             .await
           }
           Ok(OrgCustomer::Busy) => Err(BILLING_BUSY),
