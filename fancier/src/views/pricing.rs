@@ -1,7 +1,9 @@
 use super::org::redirect_to;
 use crate::components::{ComparisonTables, PurchaseTermsNotice};
 use crate::helpers::payment_note;
-use crate::helpers::pricing_cards::{CardButton, CardState, Viewer, pricing_cards};
+use crate::helpers::pricing_cards::{
+  CardButton, CardState, NamingSubmit, Viewer, naming_submit, pricing_cards,
+};
 use crate::helpers::pricing_data::View;
 use crate::{Route, Session, UpgradeIntent, api};
 use capsules::{BillingPlan, OrganizationCreateRequest, TaxIdType};
@@ -260,8 +262,12 @@ fn name_org_prompt(plan: BillingPlan) -> String {
 ///
 /// Rendered from a signal rather than a native `<dialog>` so every open
 /// remounts it empty, same reason as `TokenReveal` in `views/pigeons.rs`.
+/// The organizations are read again at the submit ([`naming_submit`]): the
+/// form can stay open while another tab makes an org and pays for it.
 #[component]
 fn UpgradeOrgCreate(plan: BillingPlan, on_close: EventHandler<()>) -> Element {
+  let local_session = use_context::<crate::LocalSession>();
+  let nav = use_navigator();
   let mut busy = use_signal(|| false);
   let mut error = use_signal(|| Option::<String>::None);
   // Set once the org exists. Submitting again would create a second one,
@@ -324,6 +330,29 @@ fn UpgradeOrgCreate(plan: BillingPlan, on_close: EventHandler<()>) -> Element {
                 }
                 busy.set(true);
                 error.set(None);
+                if api::orgs::list().await.is_none() {
+                    error.set(Some("Could not read your organizations. Try again.".to_string()));
+                    busy.set(false);
+                    return;
+                }
+                let managed: Vec<Uuid> = local_session
+                    .orgs
+                    .peek()
+                    .values()
+                    .filter(|m| m.role.is_manager())
+                    .map(|m| m.organization.id)
+                    .collect();
+                match naming_submit(&managed) {
+                    NamingSubmit::Create => {}
+                    NamingSubmit::OpenOrg(org_id) => {
+                        nav.push(Route::OrgView { org_id });
+                        return;
+                    }
+                    NamingSubmit::PickOrg => {
+                        nav.push(Route::Orgs {});
+                        return;
+                    }
+                }
                 let request = OrganizationCreateRequest {
                     name,
                     business_name: None,

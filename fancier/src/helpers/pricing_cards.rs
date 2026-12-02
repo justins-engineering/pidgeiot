@@ -161,6 +161,29 @@ fn change_to(plan: BillingPlan) -> String {
   label
 }
 
+/// What the org-naming form on the pricing page does when it is submitted.
+#[derive(Debug, PartialEq)]
+pub enum NamingSubmit {
+  /// Make the org, then check out for it.
+  Create,
+  /// Open this org's page instead.
+  OpenOrg(Uuid),
+  /// Open the Organizations page instead.
+  PickOrg,
+}
+
+/// The naming form's step, from the orgs the person manages, read again at the submit. It makes
+/// an org only while they still manage none: one made since the form opened, in another tab,
+/// may already pay, and the free-org cap no longer stands in the way of a second org with a
+/// second plan.
+pub fn naming_submit(managed: &[Uuid]) -> NamingSubmit {
+  match managed {
+    [] => NamingSubmit::Create,
+    [org_id] => NamingSubmit::OpenOrg(*org_id),
+    _ => NamingSubmit::PickOrg,
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -400,5 +423,18 @@ mod tests {
     );
     assert!(outlined(&cards).is_empty());
     assert_eq!(cards[3].button, org("Change to scale"));
+  }
+
+  /// Two tabs, no org yet. Tab B opens the naming form and leaves it. Tab A names an org,
+  /// checks out and pays. B's form, submitted now, opens A's org rather than making a second
+  /// org and a second checkout.
+  #[test]
+  fn a_naming_form_left_open_across_a_purchase_opens_that_org() {
+    assert_eq!(naming_submit(&[]), NamingSubmit::Create);
+    assert_eq!(naming_submit(&[ORG]), NamingSubmit::OpenOrg(ORG));
+    assert_eq!(
+      naming_submit(&[ORG, Uuid::from_u128(8)]),
+      NamingSubmit::PickOrg
+    );
   }
 }
