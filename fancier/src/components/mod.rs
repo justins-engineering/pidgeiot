@@ -100,3 +100,8 @@ pub use terms_gate::{PurchaseTermsNotice, TermsGate, TermsNotice, blocks_dashboa
 
 mod rule_builder;
 pub use rule_builder::RuleBuilder;
+
+/// The look of a label set among buttons: a tinted fill and a round shape, so it reads as a
+/// statement about the row and not as something to press. Each use adds its badge colour and
+/// the height and text size of the buttons beside it.
+pub const LABEL_PILL: &str = "badge badge-soft rounded-full";

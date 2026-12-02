@@ -10,7 +10,7 @@
 //! refetching: a refetch right after a save comes back from Hyperdrive's
 //! query cache with the rows from before it.
 
-use crate::components::{ConfirmModal, DangerAction, DangerZone, PurchaseTermsNotice};
+use crate::components::{ConfirmModal, DangerAction, DangerZone, LABEL_PILL, PurchaseTermsNotice};
 use crate::helpers::org_detail;
 use crate::helpers::timezone::{suggested_zone, zone_options};
 use crate::{Create, Route, api};
@@ -82,7 +82,9 @@ pub fn OrgView(org_id: Uuid) -> Element {
         match &detail {
           Some(Some(d)) => rsx! {
             h1 { class: "text-xl font-bold grow", "{d.organization.name}" }
-            span { class: "badge badge-outline badge-accent", "{d.caller_role}" }
+            // As tall as Rename (btn-sm). Secondary, not accent: accent text is 1.25:1 on the
+            // light theme's base.
+            span { class: "{LABEL_PILL} badge-secondary h-8 text-xs", "{d.caller_role}" }
             if d.caller_role.is_manager() {
               button {
                 class: "btn btn-outline btn-sm",
@@ -709,11 +711,8 @@ fn BillingPanel(
           if o.entitled {
             for plan in [BillingPlan::Builder, BillingPlan::Growth, BillingPlan::Scale, BillingPlan::Fleet] {
               if plan == current_plan {
-                // A tinted, fully rounded fill reads as a label beside the filled and outlined
-                // buttons. h-8 and text-xs match btn-sm, so the row stays one line.
-                span { class: "badge badge-primary badge-soft rounded-full h-8 text-xs",
-                  "{plan}, current"
-                }
+                // h-8 and text-xs match btn-sm, so the row stays one line.
+                span { class: "{LABEL_PILL} badge-primary h-8 text-xs", "{plan}, current" }
               } else {
                 button {
                   class: "btn btn-sm btn-outline",
