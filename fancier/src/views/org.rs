@@ -688,7 +688,8 @@ fn org_page_upgrade_offer(
 }
 
 /// "cancels on <date>" for a subscription that ends with this period. While it is entitled the
-/// usage period is the Stripe period, so its end is the day the plan drops.
+/// usage period is the Stripe period, so its end is the day a portal cancel drops the plan; a
+/// `cancel_at` set earlier in the Stripe Dashboard drops it sooner.
 fn cancel_badge(o: &OrganizationBillingOverview) -> Option<String> {
   if !o.cancel_at_period_end {
     return None;

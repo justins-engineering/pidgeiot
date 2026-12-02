@@ -486,7 +486,7 @@ mod tests {
     });
   }
 
-  // Row 2: the org row shows the plan and Stripe holds it.
+  // The org row shows the plan and Stripe holds it.
   #[test]
   fn refuses_entitled_row() {
     for row in [Active, Trialing, PastDue] {
@@ -507,7 +507,7 @@ mod tests {
     );
   }
 
-  // Row 6: Stripe holds it, the row is behind.
+  // Stripe holds it, the row is behind.
   #[test]
   fn refuses_live_stripe_subscription() {
     for live in [Active, Trialing, PastDue] {
@@ -521,7 +521,7 @@ mod tests {
     }
   }
 
-  // Row 7.
+  // A subscription that is neither live nor ended.
   #[test]
   fn refuses_unpaid_incomplete_paused() {
     for unsettled in [Unpaid, Incomplete, Paused] {
@@ -533,7 +533,7 @@ mod tests {
     }
   }
 
-  // Row 5: a session still open after its expire.
+  // A session still open after its expire.
   #[test]
   fn fails_closed_when_session_stays_open() {
     assert_eq!(
@@ -554,7 +554,7 @@ mod tests {
     });
   }
 
-  // Row 5: any read failing.
+  // Any read failing.
   #[test]
   fn fails_closed_on_list_error() {
     assert_eq!(
@@ -578,7 +578,7 @@ mod tests {
     });
   }
 
-  // Row 8: an abandoned session, another tab's or another manager's, is expired first.
+  // An abandoned session, another tab's or another manager's, is expired first.
   #[test]
   fn creates_after_expiring() {
     run(async {
@@ -602,7 +602,7 @@ mod tests {
     });
   }
 
-  // Row 9: a session completed before its expire landed; its subscription answers.
+  // A session completed before its expire landed; its subscription answers.
   #[test]
   fn completed_session_reads_as_paid() {
     run(async {
@@ -616,7 +616,7 @@ mod tests {
     });
   }
 
-  // Row 10.
+  // Only ended subscriptions: the org may subscribe again.
   #[test]
   fn allows_after_cancel() {
     for ended in [
@@ -631,7 +631,7 @@ mod tests {
     }
   }
 
-  // Row 11.
+  // Nothing in Stripe yet.
   #[test]
   fn allows_first_purchase() {
     assert_eq!(
@@ -661,7 +661,7 @@ mod tests {
     });
   }
 
-  // Row 3.
+  // A customer made but not saved on the org.
   #[test]
   fn attach_failure_refuses() {
     assert_eq!(
@@ -774,7 +774,7 @@ mod pg {
       .get(0)
   }
 
-  // Row 4: a second press waits two seconds on the first, then answers busy. A catalog lock
+  // A second press waits two seconds on the first, then answers busy. A catalog lock
   // with the same number held meanwhile does not stand in its way.
   #[test]
   #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
