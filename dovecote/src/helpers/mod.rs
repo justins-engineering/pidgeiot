@@ -46,6 +46,17 @@ pub use billing::load_org_billing_overview;
 pub use billing::load_org_billing_state;
 pub use billing::mark_webhook_event_processed;
 
+mod billing_guard;
+pub use billing_guard::BILLING_BUSY;
+pub use billing_guard::CUSTOMER_NOT_SAVED;
+pub(crate) use billing_guard::LiveCustomer;
+pub use billing_guard::ORG_GONE;
+pub use billing_guard::OrgCustomer;
+pub use billing_guard::attached_customer;
+pub(crate) use billing_guard::checkout_under_lock;
+pub use billing_guard::delete_org_guarded;
+pub use billing_guard::lock_org_billing;
+
 pub mod vies;
 
 pub mod nidd;
@@ -255,7 +266,6 @@ pub use orgs::build_invite_url;
 pub use orgs::change_member_role;
 pub use orgs::create_invite;
 pub use orgs::create_organization;
-pub use orgs::delete_organization_if_empty;
 pub use orgs::ensure_org_tables;
 pub use orgs::get_flock_with_pigeons;
 pub use orgs::get_organization;

@@ -649,6 +649,14 @@ has.
 Deletes the org **only when it owns no flocks** (`409` otherwise — transfer or delete them
 first). Membership and invite rows cascade. Returns `200` with an empty body.
 
+An org with a Stripe customer is deleted only when Stripe holds no subscription for it that has
+not ended: the route takes the same billing lock as
+[checkout](#post-orgsorg_idbillingcheckout), expires the customer's open Checkout sessions and
+reads its subscriptions, and answers `409` (cancel with Manage billing, delete once it has
+ended) while one is trialing, active, past due, incomplete, unpaid or paused. A subscription
+left behind would go on billing an org that no longer exists. `502` when Stripe cannot be
+asked (nothing is deleted); `503` while a checkout of the org holds the lock.
+
 #### `PUT /orgs/:org_id/members/:user_id`
 
 **Auth:** owner
@@ -1050,8 +1058,30 @@ Mints a Stripe Checkout session for a paid tier and returns
 request time by `lookup_key` (never pinned ids): the licensed tier, the pooled
 `message-overage` meter price, and that tier's own `device-overage-<tier>` meter price.
 Creates (and remembers) the org's Stripe customer on first use — a returning org always
-checks out against the same Customer. `502` when Stripe itself is unreachable or the catalog
-is missing a price.
+checks out against the same Customer; a customer created but not saved on the org is a `500`
+and no session. `502` when Stripe itself is unreachable or the catalog is missing a price.
+
+**One subscription per organization, whatever the order of presses.** The route takes the
+org's billing lock (a Postgres advisory lock held for the request), **expires every open
+Checkout session of the org's customer**, reads the open sessions again and every subscription
+the customer has, and only then makes a new session. So a second press, a second tab or a
+second manager gets a fresh session and the earlier page can no longer be paid, and nobody can
+start one while Stripe holds a subscription. Stripe decides, not the org row, because the row
+waits on the webhook. Answers beyond the ones above:
+
+- `409` "already has a subscription" when Stripe holds a trialing, active or past-due one and
+  the org row shows it: change the plan with [`PUT /orgs/:org_id/billing/plan`](#put-orgsorg_idbillingplan)
+  or cancel in the portal.
+- `409` "your payment went through but your plan has not updated. Do not pay again" when
+  Stripe holds a live one the row does not show yet (a late or lost webhook).
+- `409` "not settled" when Stripe holds one that is incomplete, unpaid or paused.
+- `503` when another checkout of the same org holds the lock for more than two seconds.
+- `502` "Nothing was charged" when any of those Stripe reads fails, returns more than one page,
+  or a session is still open after its expire. Failing closed is deliberate: going on could
+  make a second subscription, and an unreachable Stripe would fail the create anyway.
+
+A subscription that has ended (`canceled`, `incomplete_expired`) does not count, so an org whose
+subscription ended can subscribe again even when the row still names the old one.
 
 **A current [Terms assent](#terms-assent) is required, and one is recorded.** Before any
 Stripe call, the route reads the caller's assent: no row for `capsules::TERMS_VERSION` is a

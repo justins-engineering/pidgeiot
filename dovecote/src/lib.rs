@@ -17,6 +17,10 @@ use crate::helpers::rule_namespace::{
 };
 use crate::helpers::rule_store::ensure_rule_tables;
 use crate::helpers::{
+  BILLING_BUSY, CUSTOMER_NOT_SAVED, LiveCustomer, ORG_GONE, OrgCustomer, attached_customer,
+  checkout_under_lock, lock_org_billing, rule_store,
+};
+use crate::helpers::{
   CONNECTED_HEADER, FlockAccess, FlockAction, authorize_flock, check_rule_cap,
   stamp_connected_activity,
 };
@@ -34,7 +38,7 @@ use crate::helpers::{
   create_flock_alert, create_invite, create_organization, create_pigeon_alert,
   create_portal_session, create_user_flock, dashboard_access, delete_alert_definition,
   delete_dashboard, delete_dashboard_state, delete_flock_if_empty, delete_log_dictionary,
-  delete_organization_if_empty, delete_pigeon_pg_db, device_surface_limit, ensure_billing_tables,
+  delete_org_guarded, delete_pigeon_pg_db, device_surface_limit, ensure_billing_tables,
   ensure_billing_usage_tables, ensure_business_details_columns, erase_user_error_reports,
   fan_out_to_pigeons, fetch_subscription, flock_shadow_versions, get_db_client,
   get_flock_with_pigeons, get_hyperdrive_conn, get_organization, get_user_flocks,
@@ -6702,16 +6706,33 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       }
 
-      let Ok(outcome) = delete_organization_if_empty(client, &org_id).await else {
+      // Under the org's billing lock, so no checkout can start between the billing check and
+      // the delete (see billing_guard).
+      let mut client = client;
+      let Ok(tx) = rule_store::begin(&mut client).await else {
         return Response::error("Internal Server Error", 500)
           .unwrap()
           .with_cors(&cors);
       };
-      if let Err(msg) = outcome {
-        return Response::error(msg, 409).unwrap().with_cors(&cors);
+      let body = match delete_org_guarded(&tx, &ctx.env, &org_id).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(refused)) => Err(Some(refused)),
+        Err(_) => Err(None),
+      };
+      let ended = rule_store::end(tx, body, |e| {
+        console_error!("Org delete commit error: {e}");
+        None
+      })
+      .await;
+      match ended {
+        Ok(()) => Response::empty()?.with_cors(&cors),
+        Err(Some((status, message))) => Response::error(message, status)
+          .unwrap()
+          .with_cors(&cors),
+        Err(None) => Response::error("Internal Server Error", 500)
+          .unwrap()
+          .with_cors(&cors),
       }
-
-      Response::empty()?.with_cors(&cors)
     })
     .put_async(
       "/orgs/:org_id/members/:user_id",
@@ -7425,12 +7446,15 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             };
             // Keep-the-first COALESCE decides the winner if two managers
             // race; the loser's customer is an orphan on Stripe's side,
-            // harmless and visible there. An attach failure still lets
-            // this request proceed -- the webhook re-attaches via the
-            // session's client_reference_id.
-            match attach_stripe_customer(&client, &org_id, &created).await {
-              Ok(Some(winner)) => winner,
-              _ => created,
+            // harmless and visible there. An attach failure refuses: the
+            // guard below finds earlier sessions and subscriptions by the
+            // stored customer, so one it cannot see must not be billed.
+            match attached_customer(attach_stripe_customer(&client, &org_id, &created).await) {
+              Ok(winner) => winner,
+              Err((status, message)) => {
+                console_error!("Stripe customer attach failed for org {org_id}");
+                return Response::error(message, status).unwrap().with_cors(&cors);
+              }
             }
           }
         };
@@ -7490,27 +7514,49 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         let success_url = format!("{root_url}/orgs/{org_id}?billing=success");
         let cancel_url = format!("{root_url}/orgs/{org_id}?billing=cancelled");
 
-        let url = match create_checkout_session(
-          &ctx.env,
-          &customer_id,
-          &org_id.to_string(),
-          payload.plan,
-          &prices,
-          &success_url,
-          &cancel_url,
-        )
-        .await
-        {
-          Ok(url) => url,
-          Err(e) => {
-            console_error!("Checkout session create failed for org {org_id}: {e}");
-            return Response::error("Bad Gateway: billing provider unavailable", 502)
-              .unwrap()
-              .with_cors(&cors);
-          }
+        // One checkout at a time per org, and none while Stripe holds a subscription for it:
+        // under the org's billing lock, every open session is expired and Stripe is asked what
+        // the customer holds before a session is made (billing_guard). The transaction writes
+        // nothing; it carries the lock and is rolled back to release it.
+        let mut client = client;
+        let Ok(tx) = rule_store::begin(&mut client).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
         };
+        let outcome = match lock_org_billing(&tx, &org_id).await {
+          Ok(OrgCustomer::Customer(locked_customer)) => {
+            let org_ref = org_id.to_string();
+            let stripe = LiveCustomer {
+              env: &ctx.env,
+              customer_id: &locked_customer,
+            };
+            checkout_under_lock(state.status, &stripe, async || {
+              create_checkout_session(
+                &ctx.env,
+                &locked_customer,
+                &org_ref,
+                payload.plan,
+                &prices,
+                &success_url,
+                &cancel_url,
+              )
+              .await
+              .map_err(|e| console_error!("Checkout session create failed for org {org_id}: {e}"))
+              .ok()
+            })
+            .await
+          }
+          Ok(OrgCustomer::Busy) => Err(BILLING_BUSY),
+          Ok(OrgCustomer::Gone) => Err(ORG_GONE),
+          Ok(OrgCustomer::NoCustomer) | Err(_) => Err(CUSTOMER_NOT_SAVED),
+        };
+        let _ = tx.rollback().await;
 
-        Response::from_json(&BillingSessionUrl { url })?.with_cors(&cors)
+        match outcome {
+          Ok(url) => Response::from_json(&BillingSessionUrl { url })?.with_cors(&cors),
+          Err((status, message)) => Response::error(message, status).unwrap().with_cors(&cors),
+        }
       },
     )
     .post_async(

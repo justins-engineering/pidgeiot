@@ -378,8 +378,8 @@ pub fn serves(metadata: Option<&HashMap<String, String>>, pigeon_id: &str) -> bo
 }
 
 /// The `pg_advisory_xact_lock` key every catalog write for one image takes first: the sha256's
-/// first 16 hex digits as a `bigint`. No other advisory lock exists in dovecote, so keys cannot
-/// collide with another use. `None` for text that is not hex there, which names no catalog row,
+/// first 16 hex digits as a `bigint`. The only other advisory lock in dovecote, the org billing
+/// lock (`billing_guard`), takes the two-int form, which Postgres keeps apart from this one. `None` for text that is not hex there, which names no catalog row,
 /// since every row's sha256 is computed by the server.
 pub fn catalog_lock_key(sha256: &str) -> Option<i64> {
   let head = sha256.get(..16)?;

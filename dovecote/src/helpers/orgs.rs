@@ -20,7 +20,7 @@ use capsules::{
   OrganizationMembership, format_invite_email,
 };
 use time::OffsetDateTime;
-use tokio_postgres::{Client, Row, types::Type};
+use tokio_postgres::{Client, Row, Transaction, types::Type};
 use uuid::Uuid;
 use worker::{Env, Error, Result, console_error, console_log};
 
@@ -473,18 +473,14 @@ pub async fn update_organization(
   Ok(row_to_organization(&row))
 }
 
-/// Deletes an org only when it owns no flocks ("delete only when empty").
-/// Membership + invite rows cascade. `Err(&str)` in the inner result is the
-/// user-facing 409 message.
-pub async fn delete_organization_if_empty(
-  mut client: Client,
-  org_id: &Uuid,
-) -> Result<std::result::Result<(), &'static str>> {
-  let tx = client.transaction().await.map_err(|e| {
-    console_error!("Org delete transaction error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
+/// The refusal of a delete while the org owns flocks ("delete only when empty").
+pub const ORG_OWNS_FLOCKS: (u16, &str) = (
+  409,
+  "Conflict: organization still owns flocks -- transfer or delete them first",
+);
 
+/// Whether the org owns any flock, read inside the delete's transaction.
+pub async fn organization_owns_flocks(tx: &Transaction<'_>, org_id: &Uuid) -> Result<bool> {
   let row = tx
     .query_typed_one(
       "SELECT COUNT(*)::BIGINT AS flock_count FROM flocks WHERE org_id = $1;",
@@ -495,29 +491,22 @@ pub async fn delete_organization_if_empty(
       console_error!("Org emptiness check error: {e}");
       Error::RustError("Internal Server Error".into())
     })?;
+  Ok(row.get::<_, i64>("flock_count") > 0)
+}
 
-  if row.get::<_, i64>("flock_count") > 0 {
-    return Ok(Err(
-      "Conflict: organization still owns flocks -- transfer or delete them first",
-    ));
-  }
-
+/// Deletes the org row inside `tx`; membership and invite rows cascade. The caller has checked
+/// [`organization_owns_flocks`] and the org's billing (`billing_guard::delete_org_guarded`).
+pub async fn delete_organization(tx: &Transaction<'_>, org_id: &Uuid) -> Result<()> {
   tx.execute_typed(
     "DELETE FROM organizations WHERE id = $1;",
     &[(org_id, Type::UUID)],
   )
   .await
+  .map(|_| ())
   .map_err(|e| {
     console_error!("Org delete error: {e}");
     Error::RustError("Internal Server Error".into())
-  })?;
-
-  tx.commit().await.map_err(|e| {
-    console_error!("Org delete commit error: {e}");
-    Error::RustError("Internal Server Error".into())
-  })?;
-
-  Ok(Ok(()))
+  })
 }
 
 /// Changes a member's role, enforcing last-owner protection: an org must

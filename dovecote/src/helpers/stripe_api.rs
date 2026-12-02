@@ -223,12 +223,123 @@ pub fn stripe_configured(env: &Env) -> bool {
     .is_some_and(|k| !k.to_string().trim().is_empty())
 }
 
-/// The generic `{ "data": [...] }` envelope Stripe list endpoints return.
-/// Only `data` is modeled; pagination is a caller concern (every caller
-/// here queries by explicit lookup_keys, well under one page).
+/// The generic `{ "data": [...], "has_more": ... }` envelope Stripe list endpoints return.
+/// Nothing here pages: the price lists ask by explicit lookup_keys, well under one page, and the
+/// checkout guard's lists refuse an answer with `has_more` set rather than act on part of one.
 #[derive(Deserialize)]
 pub struct StripeList<T> {
   pub data: Vec<T>,
+  #[serde(default)]
+  pub has_more: bool,
+}
+
+/// The largest page Stripe's list endpoints return.
+const LIST_LIMIT: &str = "100";
+
+/// The customer's open Checkout sessions, one full page.
+pub fn open_sessions_path(customer_id: &str) -> String {
+  const HEAD: &str = "/v1/checkout/sessions?customer=";
+  const TAIL: &str = "&status=open&limit=";
+  let customer = url_encode_component(customer_id);
+  let mut path = String::with_capacity(HEAD.len() + customer.len() + TAIL.len() + LIST_LIMIT.len());
+  path.push_str(HEAD);
+  path.push_str(&customer);
+  path.push_str(TAIL);
+  path.push_str(LIST_LIMIT);
+  path
+}
+
+/// Every subscription the customer has, ended ones included (`status=all`), so which of them
+/// count as live is decided here from each one's status, not by Stripe's default filter.
+pub fn subscriptions_path(customer_id: &str) -> String {
+  const HEAD: &str = "/v1/subscriptions?customer=";
+  const TAIL: &str = "&status=all&limit=";
+  let customer = url_encode_component(customer_id);
+  let mut path = String::with_capacity(HEAD.len() + customer.len() + TAIL.len() + LIST_LIMIT.len());
+  path.push_str(HEAD);
+  path.push_str(&customer);
+  path.push_str(TAIL);
+  path.push_str(LIST_LIMIT);
+  path
+}
+
+/// Expiring an open Checkout session, after which its page can no longer be paid.
+pub fn expire_path(session_id: &str) -> String {
+  const HEAD: &str = "/v1/checkout/sessions/";
+  const TAIL: &str = "/expire";
+  let session = url_encode_component(session_id);
+  let mut path = String::with_capacity(HEAD.len() + session.len() + TAIL.len());
+  path.push_str(HEAD);
+  path.push_str(&session);
+  path.push_str(TAIL);
+  path
+}
+
+/// A list answer that ran past one page: acting on part of it could miss the one entry that
+/// matters, so the caller treats it as a failed read.
+fn more_than_one_page() -> StripeError {
+  StripeError {
+    status: None,
+    kind: "incomplete_list".into(),
+    code: None,
+    message: "more entries than one page".into(),
+  }
+}
+
+#[derive(Deserialize)]
+struct StripeObjectId {
+  id: String,
+}
+
+#[derive(Deserialize)]
+struct StripeObjectStatus {
+  #[serde(default)]
+  status: String,
+}
+
+/// Ids of the customer's open Checkout sessions.
+pub async fn list_open_checkout_sessions(
+  env: &Env,
+  customer_id: &str,
+) -> Result<Vec<String>, StripeError> {
+  let list: StripeList<StripeObjectId> = stripe_get(env, &open_sessions_path(customer_id)).await?;
+  if list.has_more {
+    return Err(more_than_one_page());
+  }
+  Ok(list.data.into_iter().map(|session| session.id).collect())
+}
+
+/// Expires one open Checkout session. Stripe refuses one that is no longer open, for instance
+/// one that completed a moment ago.
+pub async fn expire_checkout_session(env: &Env, session_id: &str) -> Result<(), StripeError> {
+  stripe_post::<serde_json::Value>(env, &expire_path(session_id), &[], None)
+    .await
+    .map(|_| ())
+}
+
+/// The status of every subscription the customer has. A status this code does not know reads
+/// as `Incomplete`, as the webhook reads it: something live that needs a human, never "none".
+pub async fn list_subscription_statuses(
+  env: &Env,
+  customer_id: &str,
+) -> Result<Vec<capsules::SubscriptionStatus>, StripeError> {
+  let list: StripeList<StripeObjectStatus> =
+    stripe_get(env, &subscriptions_path(customer_id)).await?;
+  if list.has_more {
+    return Err(more_than_one_page());
+  }
+  Ok(
+    list
+      .data
+      .into_iter()
+      .map(|sub| {
+        sub
+          .status
+          .parse()
+          .unwrap_or(capsules::SubscriptionStatus::Incomplete)
+      })
+      .collect(),
+  )
 }
 
 #[derive(Deserialize)]
@@ -595,7 +706,10 @@ pub async fn post_meter_event(
 
 #[cfg(test)]
 mod tests {
-  use super::{CheckoutPrices, checkout_session_params, form_encode, subscription_tier_params};
+  use super::{
+    CheckoutPrices, StripeList, checkout_session_params, expire_path, form_encode,
+    open_sessions_path, subscription_tier_params, subscriptions_path,
+  };
   use capsules::BillingPlan;
 
   #[test]
@@ -684,6 +798,48 @@ mod tests {
       assert!(body.contains("automatic_tax%5Benabled%5D=true"));
       assert!(body.contains("tax_id_collection%5Brequired%5D=if_supported"));
     }
+  }
+
+  #[test]
+  fn open_sessions_path_asks_for_open_ones_of_this_customer_one_full_page() {
+    let path = open_sessions_path("cus_1");
+    assert_eq!(
+      path,
+      "/v1/checkout/sessions?customer=cus_1&status=open&limit=100"
+    );
+    assert_eq!(path.len(), path.capacity());
+    assert_eq!(
+      open_sessions_path("cus&x"),
+      "/v1/checkout/sessions?customer=cus%26x&status=open&limit=100"
+    );
+  }
+
+  #[test]
+  fn subscriptions_path_asks_for_every_status() {
+    let path = subscriptions_path("cus_1");
+    assert_eq!(
+      path,
+      "/v1/subscriptions?customer=cus_1&status=all&limit=100"
+    );
+    assert_eq!(path.len(), path.capacity());
+  }
+
+  #[test]
+  fn expire_path_names_the_session() {
+    let path = expire_path("cs_test_1");
+    assert_eq!(path, "/v1/checkout/sessions/cs_test_1/expire");
+    assert_eq!(path.len(), path.capacity());
+    assert_eq!(expire_path("a/b"), "/v1/checkout/sessions/a%2Fb/expire");
+  }
+
+  #[test]
+  fn a_list_reads_has_more_and_defaults_it_false() {
+    let full: StripeList<serde_json::Value> =
+      serde_json::from_str(r#"{"object":"list","data":[],"has_more":true,"url":"/v1/x"}"#)
+        .expect("list");
+    assert!(full.has_more);
+    let bare: StripeList<serde_json::Value> = serde_json::from_str(r#"{"data":[]}"#).expect("list");
+    assert!(!bare.has_more);
   }
 
   #[test]
