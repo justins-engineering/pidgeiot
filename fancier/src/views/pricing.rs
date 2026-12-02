@@ -1,5 +1,7 @@
 use super::org::redirect_to;
 use crate::components::{ComparisonTables, PurchaseTermsNotice};
+use crate::helpers::payment_note;
+use crate::helpers::pricing_cards::{CardButton, CardState, Viewer, pricing_cards};
 use crate::helpers::pricing_data::View;
 use crate::{Route, Session, UpgradeIntent, api};
 use capsules::{BillingPlan, OrganizationCreateRequest, TaxIdType};
@@ -82,17 +84,71 @@ fn NeverCard(label: String, value: String, note: String, body: String) -> Elemen
   }
 }
 
+/// A card's button when [`pricing_cards`] says it is not the page's usual one: locked on the
+/// plan someone is on, or a link to the org page where plan changes and Manage billing live.
+#[component]
+fn CardCta(button: CardButton, usual: Element) -> Element {
+  match button {
+    CardButton::AsToday => usual,
+    CardButton::Locked(label) => rsx! {
+      button { class: "btn btn-outline w-full font-bold", disabled: true, "{label}" }
+    },
+    CardButton::OrgPage(org_id, label) => rsx! {
+      Link { class: "btn btn-outline w-full font-bold", to: Route::OrgView { org_id }, "{label}" }
+    },
+  }
+}
+
+/// Who is reading the page and whether this browser paid for their one org in the last day.
+/// Read after hydration, never in the prerender: until it resolves the page is today's.
+async fn read_viewer(
+  signed_in: bool,
+  orgs: Signal<std::collections::HashMap<Uuid, capsules::OrganizationMembership>>,
+) -> (Viewer, bool) {
+  if !signed_in {
+    return (Viewer::SignedOut, false);
+  }
+  // A fresh read: `GET /orgs` is never cached, and a tab opened before an org was made
+  // elsewhere would otherwise offer to make a second one.
+  if api::orgs::list().await.is_none() {
+    return (Viewer::Unread, false);
+  }
+  let (managed, member) = {
+    let orgs = orgs.peek();
+    let managed: Vec<Uuid> = orgs
+      .values()
+      .filter(|m| m.role.is_manager())
+      .map(|m| m.organization.id)
+      .collect();
+    (managed, !orgs.is_empty())
+  };
+  match managed.as_slice() {
+    [] if member => (Viewer::MemberOnly, false),
+    [] => (Viewer::NoOrg, false),
+    [org_id] => {
+      let org_id = *org_id;
+      let overview = api::billing::overview(org_id).await;
+      (
+        Viewer::OneOrg { org_id, overview },
+        payment_note::pending_for(org_id),
+      )
+    }
+    _ => (Viewer::SeveralOrgs, false),
+  }
+}
+
 /// A paid tier card's call to action. Until billing goes live it is a
 /// disabled "Free in beta" chip, and for signed-out visitors after that a
 /// link to sign up, since every account starts on the free tier. Checkout
 /// is only offered to a signed-in visitor, and even then
 /// only resolves for someone who manages exactly one org with no live
-/// subscription (an entitled org changes plan in the Billing Portal from
-/// its own page instead, since a second Checkout would create a second
-/// subscription). Someone with nothing to bill yet names an organization
-/// right here; someone managing several is sent to the Organizations page
-/// carrying the picked tier, since which one goes on the plan is a choice
-/// only they can make.
+/// subscription (an entitled org changes plan from its own page instead,
+/// since a second Checkout would create a second subscription). The
+/// organizations are read again at the press, so a tab left open across a
+/// purchase elsewhere decides from what is true now. Someone with nothing
+/// to bill yet names an organization right here; someone managing several
+/// is sent to the Organizations page carrying the picked tier, since which
+/// one goes on the plan is a choice only they can make.
 #[component]
 fn TierUpgradeCta(plan: BillingPlan) -> Element {
   let session = use_context::<Session>();
@@ -128,9 +184,14 @@ fn TierUpgradeCta(plan: BillingPlan) -> Element {
       onclick: move |_| async move {
           busy.set(true);
           cta_error.set(None);
+          if api::orgs::list().await.is_none() {
+              cta_error.set(Some("Could not read your organizations. Try again.".to_string()));
+              busy.set(false);
+              return;
+          }
           let managed: Vec<_> = local_session
               .orgs
-              .read()
+              .peek()
               .values()
               .filter(|m| m.role.is_manager())
               .cloned()
@@ -142,7 +203,7 @@ fn TierUpgradeCta(plan: BillingPlan) -> Element {
               [only] => {
                   let org_id = only.organization.id;
                   match api::billing::overview(org_id).await {
-                      Some(o) if o.entitled => {
+                      Some(o) if o.entitled || payment_note::pending_for(org_id) => {
                           nav.push(Route::OrgView { org_id });
                       }
                       _ => {
@@ -341,7 +402,12 @@ fn Answer(question: String, body: String, children: Element) -> Element {
 pub fn PricingPage() -> Element {
   // A signed-in visitor already has the free tier, and the sign-up form
   // would only refuse them.
-  let signed_in = (use_context::<Session>().state)().is_authenticated();
+  let session = use_context::<Session>();
+  let signed_in = (session.state)().is_authenticated();
+  let orgs = use_context::<crate::LocalSession>().orgs;
+  let viewer = use_resource(move || read_viewer((session.state)().is_authenticated(), orgs));
+  let (who, noted) = viewer.read().clone().unwrap_or((Viewer::SignedOut, false));
+  let [perch, builder, growth, scale]: [CardState; 4] = pricing_cards(&who, noted);
 
   rsx! {
     section { id: "pricing-hero", class: "px-4 md:px-10 pt-16 pb-12 bg-base-200 border-b border-base-300",
@@ -373,20 +439,25 @@ pub fn PricingPage() -> Element {
                 "7 days in our history store".into(),
                 "1 seat · 1 alert".into(),
             ],
-            featured: true,
+            featured: perch.outlined,
             cta: rsx! {
-              if signed_in {
-                Link {
-                  class: "btn btn-primary w-full font-bold",
-                  to: Route::Dashboard {},
-                  "Open your dashboard"
-                }
-              } else {
-                Link {
-                  class: "btn btn-primary w-full font-bold",
-                  to: Route::RegisterFlow { flow: None },
-                  "Start free"
-                }
+              CardCta {
+                button: perch.button,
+                usual: rsx! {
+                  if signed_in {
+                    Link {
+                      class: "btn btn-primary w-full font-bold",
+                      to: Route::Dashboard {},
+                      "Open your dashboard"
+                    }
+                  } else {
+                    Link {
+                      class: "btn btn-primary w-full font-bold",
+                      to: Route::RegisterFlow { flow: None },
+                      "Start free"
+                    }
+                  }
+                },
               }
             },
           }
@@ -404,9 +475,14 @@ pub fn PricingPage() -> Element {
                 "30 days in our history store".into(),
                 "3 seats · 10 alerts".into(),
             ],
-            featured: false,
+            featured: builder.outlined,
             cta: rsx! {
-              TierUpgradeCta { plan: BillingPlan::Builder }
+              CardCta {
+                button: builder.button,
+                usual: rsx! {
+                  TierUpgradeCta { plan: BillingPlan::Builder }
+                },
+              }
             },
           }
 
@@ -424,9 +500,14 @@ pub fn PricingPage() -> Element {
                 "Unlimited seats and alerts".into(),
                 "Priority email support".into(),
             ],
-            featured: false,
+            featured: growth.outlined,
             cta: rsx! {
-              TierUpgradeCta { plan: BillingPlan::Growth }
+              CardCta {
+                button: growth.button,
+                usual: rsx! {
+                  TierUpgradeCta { plan: BillingPlan::Growth }
+                },
+              }
             },
           }
 
@@ -444,9 +525,14 @@ pub fn PricingPage() -> Element {
                 "Unlimited seats and alerts".into(),
                 "SSO and priority support, both planned".into(),
             ],
-            featured: false,
+            featured: scale.outlined,
             cta: rsx! {
-              TierUpgradeCta { plan: BillingPlan::Scale }
+              CardCta {
+                button: scale.button,
+                usual: rsx! {
+                  TierUpgradeCta { plan: BillingPlan::Scale }
+                },
+              }
             },
           }
         }

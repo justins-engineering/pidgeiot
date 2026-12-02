@@ -12,7 +12,9 @@
 
 use crate::components::{ConfirmModal, DangerAction, DangerZone, PurchaseTermsNotice};
 use crate::helpers::org_detail;
+use crate::helpers::payment_note;
 use crate::helpers::timezone::{suggested_zone, zone_options};
+use crate::helpers::{sleep_ms, url_query_param};
 use crate::{Create, Route, api};
 use capsules::{
   BillingPlan, Flock, MAX_BUSINESS_NAME_CHARS, MAX_TAX_ID_CHARS, OrgRole,
@@ -551,7 +553,9 @@ pub(crate) fn redirect_to(url: &str) {
 /// Plan, entitlement and usage-vs-allowance for this org, plus the
 /// manager-only billing actions. Checkout buttons only render while the
 /// org has no live subscription (a second Checkout would create a second
-/// subscription alongside the first, not replace it); an entitled org
+/// subscription alongside the first, not replace it), and not while a
+/// payment from this browser waits on the webhook ([`payment_note`]) or a
+/// subscription is owed money; an entitled org
 /// changes tier in place through `PUT /orgs/:id/billing/plan` -- the
 /// Stripe portal can't switch a multi-product subscription, so the portal
 /// button covers cards, invoices and cancellation only.
@@ -561,12 +565,47 @@ fn BillingSection(
   caller_role: OrgRole,
   action_error: Signal<Option<String>>,
 ) -> Element {
-  let billing_refresh = use_signal(|| 0u32);
+  let mut billing_refresh = use_signal(|| 0u32);
   let overview_resource = use_resource(move || async move {
     let _ = billing_refresh();
     api::billing::overview(org_id).await
   });
   let overview = overview_resource.read().clone();
+
+  // Stripe's success return, read from the address bar after hydration (see url_query.rs),
+  // leaves a note so this browser does not offer Upgrade again before the webhook lands.
+  let mut payment_noted = use_signal(|| false);
+  let mut waited_out = use_signal(|| false);
+  use_effect(move || {
+    if url_query_param("billing").as_deref() == Some("success") {
+      payment_note::record(org_id);
+    }
+    payment_noted.set(payment_note::pending_for(org_id));
+  });
+  use_effect(move || {
+    if let Some(Some(o)) = &*overview_resource.read()
+      && o.entitled
+      && *payment_noted.peek()
+    {
+      payment_note::clear();
+      payment_noted.set(false);
+    }
+  });
+  // The plan normally shows within seconds of the payment: look again every five seconds for
+  // two minutes, then say what to do.
+  use_resource(move || async move {
+    if !payment_noted() {
+      return;
+    }
+    for _ in 0..PAYMENT_POLLS {
+      sleep_ms(PAYMENT_POLL_MS).await;
+      if !*payment_noted.peek() {
+        return;
+      }
+      billing_refresh += 1;
+    }
+    waited_out.set(true);
+  });
 
   rsx! {
     section { id: "org-billing", class: "mb-10",
@@ -589,6 +628,8 @@ fn BillingSection(
             action_error,
             billing_refresh,
             overview: o,
+            payment_noted: payment_noted(),
+            waited_out: waited_out(),
           }
         },
       }
@@ -608,6 +649,41 @@ fn plan_change_confirm_text(current: BillingPlan, target: BillingPlan) -> String
     format!(
       "Switch from {current} to {target} now? The unused portion of {current} for the rest of this period is credited on your next invoice."
     )
+  }
+}
+
+const PAYMENT_POLL_MS: i32 = 5_000;
+const PAYMENT_POLLS: u32 = 24;
+
+/// What the Billing section offers a manager while the org has no live subscription.
+#[derive(Debug, PartialEq)]
+enum UnpaidOffer {
+  /// Checkout for each paid plan, as before.
+  Upgrade,
+  /// This browser paid in the last day and the plan has not shown yet.
+  PaymentProcessing,
+  /// The same, after two minutes of looking.
+  PaymentNotShown,
+  /// A subscription that exists and is owed money: Manage billing, never a second checkout.
+  NeedsPayment,
+}
+
+fn org_page_upgrade_offer(
+  o: &OrganizationBillingOverview,
+  payment_noted: bool,
+  waited_out: bool,
+) -> UnpaidOffer {
+  use capsules::SubscriptionStatus::{Incomplete, Paused, Unpaid};
+  if payment_noted {
+    if waited_out {
+      UnpaidOffer::PaymentNotShown
+    } else {
+      UnpaidOffer::PaymentProcessing
+    }
+  } else if matches!(o.status, Unpaid | Incomplete | Paused) && o.has_billing_account {
+    UnpaidOffer::NeedsPayment
+  } else {
+    UnpaidOffer::Upgrade
   }
 }
 
@@ -634,6 +710,8 @@ fn BillingPanel(
   action_error: Signal<Option<String>>,
   mut billing_refresh: Signal<u32>,
   overview: OrganizationBillingOverview,
+  payment_noted: bool,
+  waited_out: bool,
 ) -> Element {
   let mut busy = use_signal(|| false);
   // The refetched overview can lag a plan change by up to a minute
@@ -642,6 +720,7 @@ fn BillingPanel(
   let mut change_notice = use_signal(|| Option::<String>::None);
   let o = overview;
   let current_plan = o.plan;
+  let offer = org_page_upgrade_offer(&o, payment_noted, waited_out);
   let usage_pct = if o.included_messages > 0 {
     (o.billable_messages as f64 / o.included_messages as f64 * 100.0).min(100.0)
   } else {
@@ -718,7 +797,7 @@ fn BillingPanel(
       }
 
       if caller_role.is_manager() {
-        if !o.entitled {
+        if !o.entitled && offer == UnpaidOffer::Upgrade {
           PurchaseTermsNotice {}
         }
         div { class: "flex flex-wrap gap-2 items-center",
@@ -780,6 +859,30 @@ fn BillingPanel(
               span { class: "text-xs text-base-content/50",
                 "Card updates, invoices and cancellation happen in the Stripe portal."
               }
+            }
+          } else if offer == UnpaidOffer::PaymentProcessing {
+            div { class: "alert alert-info text-sm",
+              "Payment received. Your plan shows here within a minute."
+            }
+          } else if offer == UnpaidOffer::PaymentNotShown {
+            div { class: "alert alert-warning text-sm",
+              "Your payment went through but your plan has not updated. Do not pay again. Write to support@pidgeiot.com and we will fix it today."
+            }
+          } else if offer == UnpaidOffer::NeedsPayment {
+            span { class: "text-sm", "This subscription needs payment." }
+            button {
+              class: "btn btn-sm btn-primary",
+              disabled: busy(),
+              onclick: move |_| async move {
+                  busy.set(true);
+                  action_error.set(None);
+                  match api::billing::portal(org_id).await {
+                      Ok(url) => redirect_to(&url),
+                      Err(msg) => action_error.set(Some(msg)),
+                  }
+                  busy.set(false);
+              },
+              "Manage billing"
             }
           } else {
             for plan in [BillingPlan::Builder, BillingPlan::Growth, BillingPlan::Scale, BillingPlan::Fleet] {
@@ -1457,6 +1560,38 @@ mod tests {
       device_count: 0,
       connected_device_count: 0,
       included_devices: 50,
+    }
+  }
+
+  #[test]
+  fn org_page_upgrade_offer() {
+    use super::{UnpaidOffer, org_page_upgrade_offer as offer};
+    let mut o = builder_active();
+    o.entitled = false;
+    o.status = SubscriptionStatus::None;
+    o.has_billing_account = false;
+    assert_eq!(offer(&o, false, false), UnpaidOffer::Upgrade);
+    assert_eq!(offer(&o, true, false), UnpaidOffer::PaymentProcessing);
+    assert_eq!(offer(&o, true, true), UnpaidOffer::PaymentNotShown);
+    o.has_billing_account = true;
+    for status in [
+      SubscriptionStatus::Unpaid,
+      SubscriptionStatus::Incomplete,
+      SubscriptionStatus::Paused,
+    ] {
+      o.status = status;
+      assert_eq!(
+        offer(&o, false, false),
+        UnpaidOffer::NeedsPayment,
+        "{status:?}"
+      );
+    }
+    for status in [
+      SubscriptionStatus::Canceled,
+      SubscriptionStatus::IncompleteExpired,
+    ] {
+      o.status = status;
+      assert_eq!(offer(&o, false, false), UnpaidOffer::Upgrade, "{status:?}");
     }
   }
 
