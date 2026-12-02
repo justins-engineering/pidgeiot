@@ -938,8 +938,9 @@ fn TimeZoneSection(
           if let Some(zone) = suggestion {
             div { class: "text-xs text-base-content/60 flex items-center gap-2 flex-wrap",
               span { "This browser is in {zone}." }
+              // Outlined, not ghost: a ghost button here reads as bold text in the sentence.
               button {
-                class: "btn btn-ghost btn-xs",
+                class: "btn btn-outline btn-sm",
                 onclick: move |_| {
                     notice.set(None);
                     chosen.set(Some(zone.clone()));

@@ -1049,7 +1049,7 @@ fn AlertFormModal(
               }
               if recipient_rows.len() < capsules::MAX_ALERT_RECIPIENTS {
                 button {
-                  class: "btn btn-ghost btn-xs mt-2",
+                  class: "btn btn-outline btn-xs mt-2",
                   r#type: "button",
                   disabled: is_saving(),
                   onclick: move |_| recipients.write().push(String::new()),

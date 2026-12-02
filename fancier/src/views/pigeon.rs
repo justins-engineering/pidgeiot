@@ -1366,7 +1366,7 @@ fn ShadowInfo(
                   td { class: "text-right",
                     if matches!(row.source, KeySource::Override | KeySource::Removed) {
                       button {
-                        class: "btn btn-ghost btn-xs",
+                        class: "btn btn-outline btn-xs",
                         disabled: handing_back().is_some(),
                         onclick: {
                             let key = row.key.clone();

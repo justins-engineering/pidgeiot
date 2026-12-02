@@ -600,7 +600,7 @@ fn ActionRow(
         }
         if !readonly && rows < MAX_MODEL_BANDS {
           button {
-            class: "btn btn-ghost btn-xs self-start",
+            class: "btn btn-outline btn-xs self-start",
             r#type: "button",
             onclick: move |_| {
                 let trigger = trigger_key(&model.peek()).to_string();
@@ -801,7 +801,7 @@ pub fn RuleBuilder(
           if current.otherwise.is_empty() {
             if !readonly {
               button {
-                class: "btn btn-ghost btn-xs self-start",
+                class: "btn btn-outline btn-xs self-start",
                 r#type: "button",
                 onclick: move |_| model.write().otherwise.push(new_value()),
                 "Add otherwise: what to do while the conditions are not met"
