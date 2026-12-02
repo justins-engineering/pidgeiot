@@ -7529,6 +7529,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             let stripe = LiveCustomer {
               env: &ctx.env,
               customer_id: &locked_customer,
+              deleting: false,
             };
             let lock_held = async || {
               let held = lock_still_held(&tx).await;

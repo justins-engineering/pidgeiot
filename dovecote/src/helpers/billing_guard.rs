@@ -14,7 +14,7 @@ use worker::{Env, Error, Result, console_error};
 
 use crate::helpers::orgs::{ORG_OWNS_FLOCKS, delete_organization, organization_owns_flocks};
 use crate::helpers::stripe_api::{
-  expire_checkout_session, list_open_checkout_sessions, list_subscription_statuses,
+  StripeError, expire_checkout_session, list_open_checkout_sessions, list_subscription_statuses,
 };
 
 /// A refusal as `(status, message)`. Nothing was charged and no session was made.
@@ -178,12 +178,33 @@ pub(crate) trait CustomerStripe {
 pub(crate) struct LiveCustomer<'a> {
   pub env: &'a Env,
   pub customer_id: &'a str,
+  /// For an org delete, which reads the open sessions through [`open_for_delete`].
+  pub deleting: bool,
+}
+
+/// Stripe refuses to list the Checkout sessions of a customer deleted in Stripe
+/// (`resource_missing`), but still lists its subscriptions. A deleted customer has no open
+/// session, so for an org delete that answer is an empty list and the subscriptions decide;
+/// otherwise the org could never be deleted. A checkout keeps refusing: it cannot bill that
+/// customer anyway.
+pub(crate) fn open_for_delete(
+  read: std::result::Result<Vec<String>, StripeError>,
+) -> std::result::Result<Vec<String>, StripeError> {
+  match read {
+    Err(e) if e.code.as_deref() == Some("resource_missing") => Ok(Vec::new()),
+    read => read,
+  }
 }
 
 impl CustomerStripe for LiveCustomer<'_> {
   async fn open_sessions(&self) -> Option<Vec<String>> {
-    list_open_checkout_sessions(self.env, self.customer_id)
-      .await
+    let read = list_open_checkout_sessions(self.env, self.customer_id).await;
+    let read = if self.deleting {
+      open_for_delete(read)
+    } else {
+      read
+    };
+    read
       .map_err(|e| console_error!("Billing guard: open session list failed: {e}"))
       .ok()
   }
@@ -345,7 +366,12 @@ pub async fn delete_org_guarded(
     return Ok(Err(ORG_OWNS_FLOCKS));
   }
   if let Some(customer_id) = customer.as_deref() {
-    let held = expire_and_read(&LiveCustomer { env, customer_id }).await;
+    let stripe = LiveCustomer {
+      env,
+      customer_id,
+      deleting: true,
+    };
+    let held = expire_and_read(&stripe).await;
     if let Err(refused) = org_delete_decision(&held) {
       return Ok(Err(refused));
     }
@@ -671,6 +697,26 @@ mod tests {
       org_delete_decision(&held(Some(2), None)),
       Err(DELETE_UNAVAILABLE)
     );
+  }
+
+  // Stripe's answer for a customer deleted there, read in test mode: the session list is a 400
+  // `resource_missing`, the subscription list an empty 200.
+  #[test]
+  fn a_customer_deleted_in_stripe_does_not_block_the_delete() {
+    let error = |code: Option<&str>| StripeError {
+      status: Some(400),
+      kind: "invalid_request_error".into(),
+      code: code.map(Into::into),
+      message: String::new(),
+    };
+    let gone = open_for_delete(Err(error(Some("resource_missing"))));
+    assert_eq!(gone.ok(), Some(Vec::new()));
+    assert!(
+      open_for_delete(Err(error(None))).is_err(),
+      "other errors still refuse"
+    );
+    let open = open_for_delete(Ok(vec!["cs_1".into()]));
+    assert_eq!(open.ok(), Some(vec!["cs_1".to_string()]));
   }
 
   #[test]

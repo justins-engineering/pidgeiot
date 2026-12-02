@@ -655,7 +655,8 @@ not ended: the route takes the same billing lock as
 reads its subscriptions, and answers `409` (cancel with Manage billing, delete once it has
 ended) while one is trialing, active, past due, incomplete, unpaid or paused. A subscription
 left behind would go on billing an org that no longer exists. `502` when Stripe cannot be
-asked (nothing is deleted); `503` while a checkout of the org holds the lock.
+asked (nothing is deleted); `503` while a checkout of the org holds the lock. A customer deleted
+in Stripe has no open sessions to expire, and its subscriptions decide as above.
 
 #### `PUT /orgs/:org_id/members/:user_id`
 
