@@ -579,6 +579,8 @@ fn BillingSection(
   use_effect(move || {
     if url_query_param("billing").as_deref() == Some("success") {
       payment_note::record(org_id);
+      // A reload or a history entry would record it again, perhaps after the plan has ended.
+      document::eval(DROP_BILLING_PARAM_JS);
     }
     payment_noted.set(payment_note::pending_for(org_id));
   });
@@ -651,6 +653,13 @@ fn plan_change_confirm_text(current: BillingPlan, target: BillingPlan) -> String
     )
   }
 }
+
+/// Removes `billing` from the address bar in place; the router's history state is kept.
+const DROP_BILLING_PARAM_JS: &str = r#"
+const url = new URL(location.href);
+url.searchParams.delete("billing");
+history.replaceState(history.state, "", url);
+"#;
 
 const PAYMENT_POLL_MS: i32 = 5_000;
 const PAYMENT_POLLS: u32 = 24;
@@ -894,7 +903,12 @@ fn BillingPanel(
                     busy.set(true);
                     action_error.set(None);
                     match api::billing::checkout(org_id, plan).await {
-                        Ok(url) => redirect_to(&url),
+                        // Busy until the page unloads: a second press would expire the
+                        // session this tab is on its way to.
+                        Ok(url) => {
+                            redirect_to(&url);
+                            return;
+                        }
                         Err(msg) => action_error.set(Some(msg)),
                     }
                     busy.set(false);
@@ -1574,6 +1588,9 @@ mod tests {
     assert_eq!(offer(&o, false, false), UnpaidOffer::Upgrade);
     assert_eq!(offer(&o, true, false), UnpaidOffer::PaymentProcessing);
     assert_eq!(offer(&o, true, true), UnpaidOffer::PaymentNotShown);
+    // With no Stripe customer there is no portal to send them to.
+    o.status = SubscriptionStatus::Unpaid;
+    assert_eq!(offer(&o, false, false), UnpaidOffer::Upgrade);
     o.has_billing_account = true;
     for status in [
       SubscriptionStatus::Unpaid,

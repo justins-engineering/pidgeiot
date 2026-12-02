@@ -210,7 +210,12 @@ fn TierUpgradeCta(plan: BillingPlan) -> Element {
                       }
                       _ => {
                           match api::billing::checkout(org_id, plan).await {
-                              Ok(url) => redirect_to(&url),
+                              // Busy until the page unloads: a second press would expire
+                              // the session this tab is on its way to.
+                              Ok(url) => {
+                                  redirect_to(&url);
+                                  return;
+                              }
                               Err(msg) => cta_error.set(Some(msg)),
                           }
                       }
@@ -362,7 +367,10 @@ fn UpgradeOrgCreate(plan: BillingPlan, on_close: EventHandler<()>) -> Element {
                 match api::orgs::create(&request).await {
                     Ok(org) => {
                         match api::billing::checkout(org.id, plan).await {
-                            Ok(url) => redirect_to(&url),
+                            Ok(url) => {
+                                redirect_to(&url);
+                                return;
+                            }
                             Err(msg) => {
                                 created.set(Some(org.id));
                                 error.set(Some(msg));
