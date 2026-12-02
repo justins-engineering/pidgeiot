@@ -611,6 +611,22 @@ fn plan_change_confirm_text(current: BillingPlan, target: BillingPlan) -> String
   }
 }
 
+/// "cancels on <date>" for a subscription that ends with this period. While it is entitled the
+/// usage period is the Stripe period, so its end is the day the plan drops.
+fn cancel_badge(o: &OrganizationBillingOverview) -> Option<String> {
+  if !o.cancel_at_period_end {
+    return None;
+  }
+  if !o.entitled {
+    return Some("cancels at period end".to_string());
+  }
+  let date = o.usage_period_end.date().to_string();
+  let mut text = String::with_capacity(11 + date.len());
+  text.push_str("cancels on ");
+  text.push_str(&date);
+  Some(text)
+}
+
 #[component]
 fn BillingPanel(
   org_id: Uuid,
@@ -655,8 +671,8 @@ fn BillingPanel(
         if o.plan != o.effective_plan && o.comp_plan.is_none() {
           span { class: "text-xs text-base-content/50", "({o.plan} subscription is {o.status})" }
         }
-        if o.cancel_at_period_end {
-          span { class: "badge badge-warning badge-sm", "cancels at period end" }
+        if let Some(text) = cancel_badge(&o) {
+          span { class: "badge badge-warning badge-sm", "{text}" }
         }
       }
 
@@ -1416,5 +1432,46 @@ fn RenameOrgModal(org_id: Uuid, detail_state: DetailState) -> Element {
         button { "close" }
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::cancel_badge;
+  use capsules::{BillingPlan, OrganizationBillingOverview, SubscriptionStatus};
+  use time::macros::datetime;
+
+  fn builder_active() -> OrganizationBillingOverview {
+    OrganizationBillingOverview {
+      plan: BillingPlan::Builder,
+      status: SubscriptionStatus::Active,
+      entitled: true,
+      effective_plan: BillingPlan::Builder,
+      comp_plan: None,
+      cancel_at_period_end: false,
+      has_billing_account: true,
+      usage_period_start: datetime!(2026-12-02 21:24:13 UTC),
+      usage_period_end: datetime!(2027-01-02 21:24:13 UTC),
+      billable_messages: 0,
+      included_messages: 1_500_000,
+      device_count: 0,
+      connected_device_count: 0,
+      included_devices: 50,
+    }
+  }
+
+  #[test]
+  fn a_cancelling_subscription_names_the_day_it_ends() {
+    let mut o = builder_active();
+    assert_eq!(cancel_badge(&o), None);
+    o.cancel_at_period_end = true;
+    assert_eq!(cancel_badge(&o).as_deref(), Some("cancels on 2027-01-02"));
+    // One allocation: a resize would mean the parts were mis-counted.
+    let text = cancel_badge(&o).expect("badge");
+    assert_eq!(text.len(), text.capacity());
+    // Not entitled, the usage period is the calendar month, not the Stripe period.
+    o.entitled = false;
+    o.status = SubscriptionStatus::Unpaid;
+    assert_eq!(cancel_badge(&o).as_deref(), Some("cancels at period end"));
   }
 }

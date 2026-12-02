@@ -2993,6 +2993,10 @@ pub struct StripeSubscriptionRow {
   pub current_period_end: Option<i64>,
   #[serde(default)]
   pub cancel_at_period_end: bool,
+  /// When a scheduled cancel takes effect, unix seconds. The customer portal records a cancel
+  /// here and leaves `cancel_at_period_end` false; see [`Self::cancelling`].
+  #[serde(default)]
+  pub cancel_at: Option<i64>,
   #[serde(default)]
   pub items: StripeSubscriptionItemsRow,
   #[serde(default)]
@@ -3071,6 +3075,17 @@ impl StripeSubscriptionRow {
       .or(self.current_period_end)
   }
 
+  /// Whether the subscription ends when this period ends: `cancel_at_period_end`, or a
+  /// `cancel_at` no later than the period end, which is how the portal records a cancel. A
+  /// `cancel_at` further out does not count yet, because the period end is the only end date
+  /// stored and shown; the renewal that brings it within a period sends its own event.
+  pub fn cancelling(&self) -> bool {
+    self.cancel_at_period_end
+      || self
+        .cancel_at
+        .is_some_and(|at| self.period_end().is_none_or(|end| at <= end))
+  }
+
   /// The `si_…` id of the licensed tier item -- the item a plan change
   /// re-prices. Selection is by lookup_key, never by position, for the
   /// reason on `licensed_item`.
@@ -3113,6 +3128,8 @@ pub struct OrganizationBilling {
   pub current_period_start: Option<OffsetDateTime>,
   #[serde(default, with = "time::serde::rfc3339::option")]
   pub current_period_end: Option<OffsetDateTime>,
+  /// The subscription ends at `current_period_end`, however Stripe recorded the cancel
+  /// ([`StripeSubscriptionRow::cancelling`]).
   pub cancel_at_period_end: bool,
 }
 
@@ -3137,6 +3154,7 @@ impl From<StripeSubscriptionRow> for OrganizationBilling {
     // of `row` by reference, so they have to run while it's still whole.
     let period_start = row.period_start();
     let period_end = row.period_end();
+    let cancelling = row.cancelling();
     OrganizationBilling {
       plan,
       // An unrecognized status string means Stripe added a state we don't
@@ -3149,7 +3167,7 @@ impl From<StripeSubscriptionRow> for OrganizationBilling {
       stripe_subscription_id: Some(row.id),
       current_period_start: period_start.and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok()),
       current_period_end: period_end.and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok()),
-      cancel_at_period_end: row.cancel_at_period_end,
+      cancel_at_period_end: cancelling,
     }
   }
 }
@@ -3204,6 +3222,8 @@ pub struct OrganizationBillingOverview {
   /// of why the favour was extended, not something the recipient asked to
   /// be shown.
   pub comp_plan: Option<BillingPlan>,
+  /// The subscription ends at the close of this period, however it was cancelled; while it is
+  /// entitled, `usage_period_end` is that date.
   pub cancel_at_period_end: bool,
   /// Whether a Stripe customer exists for this org -- the precondition for
   /// the Billing Portal button.
@@ -3396,6 +3416,71 @@ mod billing_tests {
     assert_eq!(row.period_end(), Some(1757635200));
     assert_eq!(subscription_json("").period_start(), None);
     assert_eq!(subscription_json("").period_end(), None);
+  }
+
+  /// A portal cancel as the live account recorded it: still active, the flag false, `cancel_at`
+  /// on the period end, `canceled_at` and a reason set.
+  const PORTAL_CANCEL: &str = r#","cancel_at":1798925053,"canceled_at":1796249053,
+     "cancellation_details":{"reason":"cancellation_requested"},
+     "metadata":{"plan":"builder"},
+     "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+       "current_period_start":1796246653,"current_period_end":1798925053}]}"#;
+
+  #[test]
+  fn cancel_at_marks_cancelling() {
+    let row = subscription_json(PORTAL_CANCEL);
+    assert!(!row.cancel_at_period_end);
+    assert!(row.cancelling());
+    let billing: OrganizationBilling = row.into();
+    assert!(billing.cancel_at_period_end);
+    assert_eq!(billing.status, SubscriptionStatus::Active);
+    assert_eq!(
+      billing.current_period_end.map(|t| t.unix_timestamp()),
+      Some(1798925053)
+    );
+  }
+
+  #[test]
+  fn no_cancel_at_not_cancelling() {
+    let row = subscription_json(
+      r#","items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+    );
+    assert!(!row.cancelling());
+    let billing: OrganizationBilling = row.into();
+    assert!(!billing.cancel_at_period_end);
+    // An explicit null is what Stripe sends while nothing is scheduled.
+    assert!(!subscription_json(r#","cancel_at":null"#).cancelling());
+  }
+
+  #[test]
+  fn period_end_flag_still_cancelling() {
+    let mut row = subscription_json("");
+    row.cancel_at_period_end = true;
+    assert!(row.cancelling());
+    let billing: OrganizationBilling = row.into();
+    assert!(billing.cancel_at_period_end);
+  }
+
+  #[test]
+  fn cancel_at_past_the_period_end_waits_for_its_period() {
+    // A Dashboard cancel set months out: this period renews, so saying it ends at this
+    // period's end would be false.
+    let row = subscription_json(
+      r#","cancel_at":1830000000,
+         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+    );
+    assert!(!row.cancelling());
+    // Before the period end, as a Dashboard "cancel on a date" can set it: still ending.
+    let early = subscription_json(
+      r#","cancel_at":1797000000,
+         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+    );
+    assert!(early.cancelling());
+    // No period known: a scheduled cancel is not hidden.
+    assert!(subscription_json(r#","cancel_at":1830000000"#).cancelling());
   }
 
   #[test]

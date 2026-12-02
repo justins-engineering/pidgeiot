@@ -1018,6 +1018,12 @@ bounds are the org's Stripe billing period while a live subscription covers now,
 month otherwise — the same anchoring the usage tally itself uses. `403` for non-members,
 `404` for an unknown org.
 
+`cancel_at_period_end` is true while the subscription ends at the close of its current period,
+however Stripe recorded the cancel: the flag of that name, or a `cancel_at` no later than the
+period end, which is what the customer portal sets (it leaves the flag false and the status
+`active`). While the org is entitled, `usage_period_end` is the day the plan drops. A
+`cancel_at` beyond this period's end counts from the renewal that brings it within a period.
+
 `included_messages` is the allowance the meter actually charges against, which is why it can
 exceed the tier's own pooled figure: **each billed extra device adds 30 K messages to the
 pool** (`connected_device_count` beyond `included_devices`, times 30 K — the same per-device
