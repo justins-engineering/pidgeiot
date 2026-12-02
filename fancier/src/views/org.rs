@@ -709,7 +709,9 @@ fn BillingPanel(
           if o.entitled {
             for plan in [BillingPlan::Builder, BillingPlan::Growth, BillingPlan::Scale, BillingPlan::Fleet] {
               if plan == current_plan {
-                span { class: "badge badge-primary font-mono self-center", "{plan}, current" }
+                // A badge is 1.5rem tall and btn-sm is 2rem; h-8 and text-xs give it the
+                // buttons' height and type size so the row reads as one line.
+                span { class: "badge badge-primary h-8 text-xs", "{plan}, current" }
               } else {
                 button {
                   class: "btn btn-sm btn-outline",
