@@ -203,7 +203,7 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
                   }
                 } else {
                   button {
-                    class: "btn btn-outline btn-secondary btn-sm self-center",
+                    class: "btn btn-outline btn-secondary self-center",
                     onclick: move |_| show_transfer.set(true),
                     "Transfer to org"
                   }

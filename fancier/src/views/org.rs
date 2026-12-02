@@ -899,8 +899,9 @@ fn TimeZoneSection(
                 }
               }
             }
+            // Default size, so it is as tall as the select it sits beside.
             button {
-              class: "btn btn-primary btn-sm",
+              class: "btn btn-primary",
               disabled: busy() || !unsaved,
               onclick: move |_| {
                   let zone = selected.clone();

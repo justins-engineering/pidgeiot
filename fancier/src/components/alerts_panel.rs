@@ -1035,7 +1035,7 @@ fn AlertFormModal(
                       },
                     }
                     button {
-                      class: "btn btn-ghost btn-sm",
+                      class: "btn btn-ghost btn-square",
                       r#type: "button",
                       title: "Remove recipient",
                       disabled: is_saving(),

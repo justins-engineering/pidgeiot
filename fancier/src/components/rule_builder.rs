@@ -104,7 +104,8 @@ fn KeyField(
   }
 }
 
-/// A row's remove button; `focus` takes keyboard focus when it mounts.
+/// A row's remove button, sized like the row's small fields; `focus` takes keyboard focus when
+/// it mounts.
 #[component]
 fn RemoveButton(
   label: String,
@@ -114,7 +115,7 @@ fn RemoveButton(
 ) -> Element {
   rsx! {
     button {
-      class: "btn btn-ghost btn-xs btn-square ms-auto",
+      class: "btn btn-ghost btn-sm btn-square ms-auto",
       r#type: "button",
       "aria-label": "{label}",
       title: "{label}",
