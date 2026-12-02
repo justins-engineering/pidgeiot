@@ -48,7 +48,7 @@ pub use billing::mark_webhook_event_processed;
 
 mod billing_guard;
 pub use billing_guard::BILLING_BUSY;
-pub use billing_guard::CUSTOMER_NOT_SAVED;
+pub use billing_guard::CHECKOUT_NOT_STARTED;
 pub(crate) use billing_guard::LiveCustomer;
 pub use billing_guard::ORG_GONE;
 pub use billing_guard::OrgCustomer;

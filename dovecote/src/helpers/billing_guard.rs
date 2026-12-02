@@ -37,8 +37,8 @@ pub const BILLING_UNAVAILABLE: Refusal = (
 /// Stripe holds a live subscription and the org row shows it.
 pub const ALREADY_SUBSCRIBED: Refusal = (
   409,
-  "Conflict: this organization already has a subscription. Change or cancel it on the \
-   organization's page.",
+  "Conflict: this organization already has a subscription. Change its plan on the \
+   organization's page; cancel it or update its card with Manage billing there.",
 );
 
 /// Stripe holds a live subscription the org row does not show yet: the webhook is late or lost.
@@ -55,9 +55,13 @@ pub const NOT_SETTLED: Refusal = (
    settling. Check Manage billing, or write to support@pidgeiot.com.",
 );
 
-/// Checkout made the customer a moment ago but could not save it on the org. A session now
-/// would bill a customer the next press cannot see, so none is made.
-pub const CUSTOMER_NOT_SAVED: Refusal = (500, "Internal Server Error");
+/// Checkout could not save the customer it made a moment ago on the org, or could not take the
+/// org's billing lock. A session now would bill a customer the next press cannot see, or skip
+/// the guard, so none is made.
+pub const CHECKOUT_NOT_STARTED: Refusal = (
+  500,
+  "Internal Server Error: billing could not start. Nothing was charged. Try again in a moment.",
+);
 
 /// The org row is gone, deleted while the request waited for its lock.
 pub const ORG_GONE: Refusal = (404, "Not Found: no such organization");
@@ -284,13 +288,13 @@ pub(crate) async fn checkout_under_lock(
 }
 
 /// The customer id a checkout goes on with after creating one, from the keep-the-first attach
-/// (`attach_stripe_customer`): the id that won, or [`CUSTOMER_NOT_SAVED`] when the write failed
+/// (`attach_stripe_customer`): the id that won, or [`CHECKOUT_NOT_STARTED`] when the write failed
 /// or found no row.
 pub fn attached_customer(attach: Result<Option<String>>) -> std::result::Result<String, Refusal> {
   match attach {
     Ok(Some(winner)) => Ok(winner),
     Ok(None) => Err(ORG_GONE),
-    Err(_) => Err(CUSTOMER_NOT_SAVED),
+    Err(_) => Err(CHECKOUT_NOT_STARTED),
   }
 }
 
@@ -594,7 +598,7 @@ mod tests {
     );
     assert_eq!(
       attached_customer(Err(Error::RustError("down".into()))),
-      Err(CUSTOMER_NOT_SAVED)
+      Err(CHECKOUT_NOT_STARTED)
     );
     assert_eq!(attached_customer(Ok(None)), Err(ORG_GONE));
   }
@@ -633,10 +637,20 @@ mod tests {
 
   #[test]
   fn every_refusal_says_nothing_was_charged_or_what_to_do() {
-    for (status, message) in [BILLING_UNAVAILABLE, BILLING_BUSY, DELETE_UNAVAILABLE] {
+    for (status, message) in [
+      BILLING_UNAVAILABLE,
+      BILLING_BUSY,
+      DELETE_UNAVAILABLE,
+      CHECKOUT_NOT_STARTED,
+    ] {
       assert!(status >= 500, "{message}");
       assert!(message.contains("Try again"), "{message}");
     }
+    assert!(CHECKOUT_NOT_STARTED.1.contains("Nothing was charged"));
+    assert!(
+      ALREADY_SUBSCRIBED.1.contains("card"),
+      "past due points at the card"
+    );
     for (status, message) in [
       ALREADY_SUBSCRIBED,
       PAID_NOT_SHOWN,

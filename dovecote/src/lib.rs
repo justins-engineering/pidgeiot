@@ -17,7 +17,7 @@ use crate::helpers::rule_namespace::{
 };
 use crate::helpers::rule_store::ensure_rule_tables;
 use crate::helpers::{
-  BILLING_BUSY, CUSTOMER_NOT_SAVED, LiveCustomer, ORG_GONE, OrgCustomer, attached_customer,
+  BILLING_BUSY, CHECKOUT_NOT_STARTED, LiveCustomer, ORG_GONE, OrgCustomer, attached_customer,
   checkout_under_lock, lock_org_billing, rule_store,
 };
 use crate::helpers::{
@@ -7520,9 +7520,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // nothing; it carries the lock and is rolled back to release it.
         let mut client = client;
         let Ok(tx) = rule_store::begin(&mut client).await else {
-          return Response::error("Internal Server Error", 500)
-            .unwrap()
-            .with_cors(&cors);
+          let (status, message) = CHECKOUT_NOT_STARTED;
+          return Response::error(message, status).unwrap().with_cors(&cors);
         };
         let outcome = match lock_org_billing(&tx, &org_id).await {
           Ok(OrgCustomer::Customer(locked_customer)) => {
@@ -7549,7 +7548,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           }
           Ok(OrgCustomer::Busy) => Err(BILLING_BUSY),
           Ok(OrgCustomer::Gone) => Err(ORG_GONE),
-          Ok(OrgCustomer::NoCustomer) | Err(_) => Err(CUSTOMER_NOT_SAVED),
+          Ok(OrgCustomer::NoCustomer) | Err(_) => Err(CHECKOUT_NOT_STARTED),
         };
         let _ = tx.rollback().await;
 
