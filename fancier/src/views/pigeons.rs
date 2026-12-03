@@ -1,6 +1,6 @@
 use crate::components::{
   BOARD_DATALIST_ID, BoardDatalist, ConfirmModal, ConnectionBadge, ConnectorBadge, DangerAction,
-  DangerZone, FlockAlerts, FlockConfigCard, FlockGraphs,
+  DangerZone, FlockAlerts, FlockConfigCard, FlockGraphs, LABEL_PILL,
 };
 use crate::helpers::{connection_state, device_credentials};
 use crate::views::FlockRulesCard;
@@ -195,15 +195,16 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
                   div {
                     class: "tooltip tooltip-bottom self-center",
                     "data-tip": "{org_name}",
+                    // As tall as the search field and Register Pigeon beside it.
                     Link {
                       to: Route::OrgView { org_id },
-                      class: "badge badge-outline badge-secondary hover:bg-secondary/20",
+                      class: "{LABEL_PILL} badge-secondary h-10 text-sm hover:bg-secondary/20",
                       "Org"
                     }
                   }
                 } else {
                   button {
-                    class: "btn btn-outline btn-secondary btn-sm self-center",
+                    class: "btn btn-outline btn-secondary self-center",
                     onclick: move |_| show_transfer.set(true),
                     "Transfer to org"
                   }

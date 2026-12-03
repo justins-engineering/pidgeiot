@@ -10,7 +10,7 @@
 //! refetching: a refetch right after a save comes back from Hyperdrive's
 //! query cache with the rows from before it.
 
-use crate::components::{ConfirmModal, DangerAction, DangerZone, PurchaseTermsNotice};
+use crate::components::{ConfirmModal, DangerAction, DangerZone, LABEL_PILL, PurchaseTermsNotice};
 use crate::helpers::org_detail;
 use crate::helpers::payment_note;
 use crate::helpers::timezone::{suggested_zone, zone_options};
@@ -84,7 +84,9 @@ pub fn OrgView(org_id: Uuid) -> Element {
         match &detail {
           Some(Some(d)) => rsx! {
             h1 { class: "text-xl font-bold grow", "{d.organization.name}" }
-            span { class: "badge badge-outline badge-accent", "{d.caller_role}" }
+            // As tall as Rename (btn-sm). Secondary, not accent: accent text is 1.25:1 on the
+            // light theme's base.
+            span { class: "{LABEL_PILL} badge-secondary h-8 text-xs", "{d.caller_role}" }
             if d.caller_role.is_manager() {
               button {
                 class: "btn btn-outline btn-sm",
@@ -814,7 +816,8 @@ fn BillingPanel(
           if o.entitled {
             for plan in [BillingPlan::Builder, BillingPlan::Growth, BillingPlan::Scale, BillingPlan::Fleet] {
               if plan == current_plan {
-                span { class: "badge badge-primary font-mono self-center", "{plan}, current" }
+                // h-8 and text-xs match btn-sm, so the row stays one line.
+                span { class: "{LABEL_PILL} badge-primary h-8 text-xs", "{plan}, current" }
               } else {
                 button {
                   class: "btn btn-sm btn-outline",
@@ -1029,8 +1032,9 @@ fn TimeZoneSection(
                 }
               }
             }
+            // Default size, so it is as tall as the select it sits beside.
             button {
-              class: "btn btn-primary btn-sm",
+              class: "btn btn-primary",
               disabled: busy() || !unsaved,
               onclick: move |_| {
                   let zone = selected.clone();
@@ -1067,8 +1071,9 @@ fn TimeZoneSection(
           if let Some(zone) = suggestion {
             div { class: "text-xs text-base-content/60 flex items-center gap-2 flex-wrap",
               span { "This browser is in {zone}." }
+              // Outlined, not ghost: a ghost button here reads as bold text in the sentence.
               button {
-                class: "btn btn-ghost btn-xs",
+                class: "btn btn-outline btn-sm",
                 onclick: move |_| {
                     notice.set(None);
                     chosen.set(Some(zone.clone()));

@@ -104,7 +104,8 @@ fn KeyField(
   }
 }
 
-/// A row's remove button; `focus` takes keyboard focus when it mounts.
+/// A row's remove button, sized like the row's small fields; `focus` takes keyboard focus when
+/// it mounts.
 #[component]
 fn RemoveButton(
   label: String,
@@ -114,7 +115,7 @@ fn RemoveButton(
 ) -> Element {
   rsx! {
     button {
-      class: "btn btn-ghost btn-xs btn-square ms-auto",
+      class: "btn btn-ghost btn-sm btn-square ms-auto",
       r#type: "button",
       "aria-label": "{label}",
       title: "{label}",
@@ -599,7 +600,7 @@ fn ActionRow(
         }
         if !readonly && rows < MAX_MODEL_BANDS {
           button {
-            class: "btn btn-ghost btn-xs self-start",
+            class: "btn btn-outline btn-xs self-start",
             r#type: "button",
             onclick: move |_| {
                 let trigger = trigger_key(&model.peek()).to_string();
@@ -800,7 +801,7 @@ pub fn RuleBuilder(
           if current.otherwise.is_empty() {
             if !readonly {
               button {
-                class: "btn btn-ghost btn-xs self-start",
+                class: "btn btn-outline btn-xs self-start",
                 r#type: "button",
                 onclick: move |_| model.write().otherwise.push(new_value()),
                 "Add otherwise: what to do while the conditions are not met"
