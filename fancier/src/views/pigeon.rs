@@ -1365,8 +1365,10 @@ fn ShadowInfo(
                   }
                   td { class: "text-right",
                     if matches!(row.source, KeySource::Override | KeySource::Removed) {
+                      // Height not fixed: a narrow table squeezes this column and the label
+                      // wraps, and it must stay inside the outline.
                       button {
-                        class: "btn btn-outline btn-xs",
+                        class: "btn btn-outline btn-xs h-auto min-h-6 py-0.5",
                         disabled: handing_back().is_some(),
                         onclick: {
                             let key = row.key.clone();

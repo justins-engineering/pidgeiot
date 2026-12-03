@@ -800,8 +800,9 @@ pub fn RuleBuilder(
         div { class: "flex flex-col gap-2",
           if current.otherwise.is_empty() {
             if !readonly {
+              // Height not fixed: the label wraps at phone width and must stay inside the outline.
               button {
-                class: "btn btn-outline btn-xs self-start",
+                class: "btn btn-outline btn-xs self-start h-auto min-h-6 py-0.5",
                 r#type: "button",
                 onclick: move |_| model.write().otherwise.push(new_value()),
                 "Add otherwise: what to do while the conditions are not met"
