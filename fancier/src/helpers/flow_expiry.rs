@@ -12,9 +12,9 @@ use std::future::Future;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
-/// The shortest life a flow must have left, by this device's clock, for the page to replace it
-/// when it lapses. Together with the half-life rule below it keeps replacements at least this far
-/// apart whatever Kratos's lifespan is set to.
+/// The shortest lifespan, and the shortest life left by this device's clock, a flow must have for
+/// the page to replace it when it lapses. Together with the half-life rule below it keeps
+/// replacements at least this far apart whatever Kratos's lifespan is set to.
 pub const MIN_REMAINING: Duration = Duration::seconds(60);
 
 /// When a flow that reached the page at `arrived` (this device's clock) should be replaced, or
@@ -22,9 +22,10 @@ pub const MIN_REMAINING: Duration = Duration::seconds(60);
 ///
 /// The deadline is the earlier of the flow's own `expires_at` and its lifespan counted from
 /// arrival, which keeps a slow device clock from holding a dead form. A flow is left alone when a
-/// time does not parse, or when less than half its lifespan, or less than [`MIN_REMAINING`],
-/// is ahead of it on arrival: either it is already old, or this clock disagrees with Kratos's
-/// enough that a fresh flow would look stale too, and replacing it would only repeat.
+/// time does not parse, when its lifespan is under [`MIN_REMAINING`], or when less than half its
+/// lifespan, or less than [`MIN_REMAINING`], is ahead of it on arrival: either it is already old,
+/// or this clock disagrees with Kratos's enough that a fresh flow would look stale too, and
+/// replacing it would only repeat.
 pub fn refresh_deadline(
   issued_at: &str,
   expires_at: &str,
@@ -34,7 +35,7 @@ pub fn refresh_deadline(
   let expires = OffsetDateTime::parse(expires_at, &Rfc3339).ok()?;
   let life = expires - issued;
   let remaining = expires - arrived;
-  if remaining < life / 2_i32 || remaining < MIN_REMAINING {
+  if life < MIN_REMAINING || remaining < life / 2_i32 || remaining < MIN_REMAINING {
     return None;
   }
   Some(expires.min(arrived + life))
@@ -233,6 +234,25 @@ mod tests {
   }
 
   #[test]
+  fn a_lifespan_under_a_minute_or_not_positive_arms_nothing_on_a_slow_clock() {
+    // A slow clock leaves plenty of time ahead; the lifespan alone is too short.
+    let thirty = "2026-12-08T12:00:30Z";
+    assert_eq!(
+      refresh_deadline(ISSUED, thirty, datetime!(2026-12-08 11:59:00 UTC)),
+      None
+    );
+    assert_eq!(
+      refresh_deadline(ISSUED, ISSUED, datetime!(2026-12-08 11:58:00 UTC)),
+      None
+    );
+    let hour_before = "2026-12-08T11:00:00Z";
+    assert_eq!(
+      refresh_deadline(ISSUED, hour_before, datetime!(2026-12-08 10:00:00 UTC)),
+      None
+    );
+  }
+
+  #[test]
   fn a_clock_ahead_of_kratos_by_more_than_half_a_lifespan_arms_nothing() {
     let arrived = datetime!(2026-12-08 12:31:00 UTC);
     assert_eq!(refresh_deadline(ISSUED, EXPIRES, arrived), None);
@@ -241,10 +261,10 @@ mod tests {
   /// Replays a page left open for two days on a clock `skew` ahead of or behind Kratos, with a
   /// fresh flow fetched at each deadline, and counts the replacements. However wrong the clock,
   /// they never come closer together than half a lifespan and `MIN_REMAINING`, and a clock far
-  /// enough ahead stops them altogether.
+  /// enough ahead, or a lifespan under `MIN_REMAINING`, stops them altogether.
   #[test]
   fn no_clock_makes_replacements_repeat_faster_than_half_a_lifespan() {
-    for life_secs in [60, 120, 600, 3600] {
+    for life_secs in [-3600, 0, 30, 60, 120, 600, 3600] {
       let life = Duration::seconds(life_secs);
       let floor = (life / 2_i32).max(MIN_REMAINING);
       for skew_secs in [
@@ -286,7 +306,7 @@ mod tests {
           count <= most,
           "life {life_secs} skew {skew_secs}: {count} > {most}"
         );
-        if skew > life / 2_i32 || life - skew < MIN_REMAINING {
+        if life < MIN_REMAINING || skew > life / 2_i32 || life - skew < MIN_REMAINING {
           assert_eq!(count, 0, "life {life_secs} skew {skew_secs}");
         }
       }
