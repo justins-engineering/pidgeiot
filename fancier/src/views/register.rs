@@ -1,13 +1,16 @@
 use crate::components::{Alert, FormBuilder, TermsNotice};
+use crate::helpers::flow_expiry::{FlowTimes, use_flow_refresh};
 use crate::helpers::{
   DisplayError, adopting_session, extract_ui_messages, kratos_return_to, session_already_available,
   url_query_param, view_network_error,
 };
 use crate::{Configuration, Create, Route};
 use dioxus::prelude::*;
+use dioxus::router::Navigator;
 use ory_kratos_client_wasm::apis::frontend_api::{
   create_browser_registration_flow, get_registration_flow,
 };
+use ory_kratos_client_wasm::models::RegistrationFlow;
 use ory_kratos_client_wasm::models::ui_node::GroupEnum;
 
 /// Whether this registration step is the one that creates the account.
@@ -21,6 +24,40 @@ fn creates_the_identity(groups: impl Iterator<Item = GroupEnum>) -> bool {
   groups
     .into_iter()
     .any(|group| !matches!(group, GroupEnum::Default | GroupEnum::Profile))
+}
+
+/// Starts a new registration flow, the one request both a first visit and a
+/// stale form make.
+async fn new_registration_flow(nav: Navigator) -> Result<RegistrationFlow, Element> {
+  let config = Configuration::create();
+  // The same hand-back for the verification step Kratos runs after
+  // registration, so that step ends on this host too.
+  let return_to = kratos_return_to(true);
+  match create_browser_registration_flow(
+    &config,
+    return_to.as_deref(),
+    None,
+    return_to.as_deref(),
+    None,
+    None,
+  )
+  .await
+  {
+    Ok(res) => Ok(res),
+    // Already signed in, perhaps with the verification mail still
+    // unread: adopt that session instead of showing Kratos's refusal,
+    // which offers no way out.
+    Err(ory_kratos_client_wasm::apis::Error::ResponseError(res))
+      if session_already_available(&res.content) =>
+    {
+      nav.replace(Route::SetSessionCookie { state: true });
+      Err(adopting_session())
+    }
+    Err(ory_kratos_client_wasm::apis::Error::ResponseError(res)) => {
+      Err(res.view_response_content())
+    }
+    Err(e) => Err(view_network_error(&e)),
+  }
 }
 
 #[component]
@@ -73,39 +110,42 @@ pub fn RegisterFlow(flow: Option<String>) -> Element {
         }
       }
 
-      // The same hand-back for the verification step Kratos runs after
-      // registration, so that step ends on this host too.
-      let return_to = kratos_return_to(true);
-      match create_browser_registration_flow(
-        &config,
-        return_to.as_deref(),
-        None,
-        return_to.as_deref(),
-        None,
-        None,
-      )
-      .await
-      {
-        Ok(res) => Ok(res),
-        // Already signed in, perhaps with the verification mail still
-        // unread: adopt that session instead of showing Kratos's refusal,
-        // which offers no way out.
-        Err(ory_kratos_client_wasm::apis::Error::ResponseError(res))
-          if session_already_available(&res.content) =>
-        {
-          nav.replace(Route::SetSessionCookie { state: true });
-          Err(adopting_session())
-        }
-        Err(ory_kratos_client_wasm::apis::Error::ResponseError(res)) => {
-          Err(res.view_response_content())
-        }
-        Err(e) => Err(view_network_error(&e)),
-      }
+      new_registration_flow(nav).await
     }
   });
 
+  // A form left open outlives its flow; swap in a fresh one when it lapses,
+  // as the login page does. Only on the first step: the credential step's
+  // flow carries the traits already entered, and replacing it would put the
+  // person back on the first step without a word, so that step is left to
+  // Kratos's own expiry handling.
+  let mut replaced = use_signal(|| None::<RegistrationFlow>);
+  let replaced_flow = replaced.read();
+  let fetched = get_flow.read();
+  let shown = match (&*replaced_flow, &*fetched) {
+    (Some(flow), _) | (None, Some(Ok(flow))) => Some(Ok(flow)),
+    (None, Some(Err(err))) => Some(Err(err)),
+    (None, None) => None,
+  };
+  use_flow_refresh(
+    shown
+      .and_then(|s| s.ok())
+      .filter(|flow| !creates_the_identity(flow.ui.nodes.iter().map(|node| node.group)))
+      .map(|flow| FlowTimes {
+        id: flow.id.clone(),
+        issued_at: flow.issued_at.clone(),
+        expires_at: flow.expires_at.clone(),
+      }),
+    move || async move {
+      let flow = new_registration_flow(nav).await.ok()?;
+      let id = flow.id.clone();
+      replaced.set(Some(flow));
+      Some(id)
+    },
+  );
+
   // 2. Render the UI
-  match &*get_flow.read() {
+  match shown {
     Some(Ok(res)) => {
       let error_messages = extract_ui_messages(&res.ui);
       let credential_step = creates_the_identity(res.ui.nodes.iter().map(|node| node.group));
