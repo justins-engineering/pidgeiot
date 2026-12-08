@@ -82,6 +82,9 @@ pub struct FlowTimes {
 /// typing, so a Kratos outage cannot turn this into polling. The timer renews once with nobody at
 /// the page; after that the next renewal waits for a return to the front or a touch, so a tab
 /// left idle in front sends one request, not one each lifespan for as long as it stays open.
+///
+/// One mounted user at a time: the page's listeners are held in one global, so a second user
+/// mounted beside the first would remove the first one's listeners.
 pub fn use_flow_refresh<F, Fut>(shown: Option<FlowTimes>, refresh: F)
 where
   F: Fn() -> Fut + Copy + 'static,
@@ -206,6 +209,7 @@ window.pidgeiotFlowUnwatch = () => {
 };
 "#;
 
+/// Removes the listeners [`FRONT_WATCH_JS`] added.
 const FRONT_UNWATCH_JS: &str = "if (window.pidgeiotFlowUnwatch) { window.pidgeiotFlowUnwatch(); }";
 
 #[cfg(test)]
