@@ -25,7 +25,9 @@ pub const MIN_REMAINING: Duration = Duration::seconds(60);
 /// time does not parse, when its lifespan is under [`MIN_REMAINING`], or when less than half its
 /// lifespan, or less than [`MIN_REMAINING`], is ahead of it on arrival: either it is already old,
 /// or this clock disagrees with Kratos's enough that a fresh flow would look stale too, and
-/// replacing it would only repeat.
+/// replacing it would only repeat. A clock ahead by less than that renews early by its error,
+/// while the held flow is still alive: one request each lifespan less the error, never more often
+/// than each half lifespan.
 pub fn refresh_deadline(
   issued_at: &str,
   expires_at: &str,
