@@ -184,7 +184,7 @@ if (window.pidgeiotFlowUnwatch) { window.pidgeiotFlowUnwatch(); }
 const last = { front: 0, touch: 0 };
 const report = (kind) => {
   if (document.visibilityState !== "visible") { return; }
-  const now = Date.now();
+  const now = performance.now();
   if (now - last[kind] < 1000) { return; }
   last[kind] = now;
   dioxus.send(kind);
