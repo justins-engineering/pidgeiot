@@ -1,0 +1,171 @@
+//! When a Kratos self-service flow held by an open page has gone stale.
+//!
+//! A flow lives for its configured lifespan. A page left open past it still shows a working form,
+//! but the post meets Kratos's "the login flow expired" message and the person has to type
+//! everything again. The page can tell from the flow it already holds when that will happen, so
+//! it can fetch a fresh one first, without asking the network whether it is time.
+
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+
+/// The shortest life a flow must have left, by this device's clock, for the page to replace it
+/// when it lapses. Together with the half-life rule below it keeps replacements at least this far
+/// apart whatever Kratos's lifespan is set to.
+pub const MIN_REMAINING: Duration = Duration::seconds(60);
+
+/// When a flow that reached the page at `arrived` (this device's clock) should be replaced, or
+/// `None` to leave it alone and let Kratos handle the expiry as it always has.
+///
+/// The deadline is the earlier of the flow's own `expires_at` and its lifespan counted from
+/// arrival, which keeps a slow device clock from holding a dead form. A flow is left alone when a
+/// time does not parse, or when less than half its lifespan, or less than [`MIN_REMAINING`],
+/// is ahead of it on arrival: either it is already old, or this clock disagrees with Kratos's
+/// enough that a fresh flow would look stale too, and replacing it would only repeat.
+pub fn refresh_deadline(
+  issued_at: &str,
+  expires_at: &str,
+  arrived: OffsetDateTime,
+) -> Option<OffsetDateTime> {
+  let issued = OffsetDateTime::parse(issued_at, &Rfc3339).ok()?;
+  let expires = OffsetDateTime::parse(expires_at, &Rfc3339).ok()?;
+  let life = expires - issued;
+  let remaining = expires - arrived;
+  if remaining < life / 2_i32 || remaining < MIN_REMAINING {
+    return None;
+  }
+  Some(expires.min(arrived + life))
+}
+
+/// Whether a flow armed with `deadline` is due for replacement at `now`.
+pub fn is_due(deadline: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
+  deadline.is_some_and(|deadline| now >= deadline)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use time::macros::datetime;
+
+  const ISSUED: &str = "2026-12-08T12:00:00Z";
+  const EXPIRES: &str = "2026-12-08T13:00:00Z";
+  const T0: OffsetDateTime = datetime!(2026-12-08 12:00:00 UTC);
+
+  #[test]
+  fn a_fresh_flow_is_replaced_when_it_expires_and_not_before() {
+    let deadline = refresh_deadline(ISSUED, EXPIRES, T0);
+    assert_eq!(deadline, Some(datetime!(2026-12-08 13:00:00 UTC)));
+    assert!(!is_due(deadline, datetime!(2026-12-08 12:59:59 UTC)));
+    assert!(is_due(deadline, datetime!(2026-12-08 13:00:00 UTC)));
+    // The person who comes back a day later.
+    assert!(is_due(deadline, datetime!(2026-12-09 09:00:00 UTC)));
+  }
+
+  #[test]
+  fn a_time_that_does_not_parse_arms_nothing() {
+    assert_eq!(refresh_deadline("", EXPIRES, T0), None);
+    assert_eq!(refresh_deadline(ISSUED, "tomorrow", T0), None);
+    assert_eq!(refresh_deadline(ISSUED, "2026-12-08 13:00:00", T0), None);
+    assert!(!is_due(None, datetime!(2030-01-01 00:00:00 UTC)));
+  }
+
+  #[test]
+  fn a_flow_already_past_its_expiry_on_arrival_arms_nothing() {
+    assert_eq!(
+      refresh_deadline(ISSUED, EXPIRES, datetime!(2026-12-08 13:20:00 UTC)),
+      None
+    );
+    // Nor one with no life left to speak of, or a negative lifespan.
+    assert_eq!(
+      refresh_deadline(ISSUED, EXPIRES, datetime!(2026-12-08 12:59:30 UTC)),
+      None
+    );
+    assert_eq!(refresh_deadline(EXPIRES, ISSUED, T0), None);
+  }
+
+  #[test]
+  fn an_old_flow_fetched_by_id_is_armed_only_while_most_of_its_life_is_ahead() {
+    // Kratos's redirect back after a wrong password: a few minutes old.
+    let back = datetime!(2026-12-08 12:05:00 UTC);
+    assert_eq!(
+      refresh_deadline(ISSUED, EXPIRES, back),
+      Some(datetime!(2026-12-08 13:00:00 UTC))
+    );
+    // More than half spent: left to Kratos.
+    assert_eq!(
+      refresh_deadline(ISSUED, EXPIRES, datetime!(2026-12-08 12:31:00 UTC)),
+      None
+    );
+  }
+
+  #[test]
+  fn a_clock_behind_kratos_still_replaces_the_flow_when_it_really_expires() {
+    // Ten minutes slow: by this clock the flow arrives at 11:50 and expires_at reads 13:00, but
+    // its hour of life runs out at 12:50 local, which is 13:00 for Kratos.
+    let arrived = datetime!(2026-12-08 11:50:00 UTC);
+    assert_eq!(
+      refresh_deadline(ISSUED, EXPIRES, arrived),
+      Some(datetime!(2026-12-08 12:50:00 UTC))
+    );
+  }
+
+  #[test]
+  fn a_clock_ahead_of_kratos_by_more_than_half_a_lifespan_arms_nothing() {
+    let arrived = datetime!(2026-12-08 12:31:00 UTC);
+    assert_eq!(refresh_deadline(ISSUED, EXPIRES, arrived), None);
+  }
+
+  /// Replays a page left open for two days on a clock `skew` ahead of or behind Kratos, with a
+  /// fresh flow fetched at each deadline, and counts the replacements. However wrong the clock,
+  /// they never come closer together than half a lifespan and `MIN_REMAINING`, and a clock far
+  /// enough ahead stops them altogether.
+  #[test]
+  fn no_clock_makes_replacements_repeat_faster_than_half_a_lifespan() {
+    for life_secs in [60, 120, 600, 3600] {
+      let life = Duration::seconds(life_secs);
+      let floor = (life / 2_i32).max(MIN_REMAINING);
+      for skew_secs in [
+        -7200, -600, -30, 0, 1, 29, 59, 299, 300, 1799, 1800, 1801, 3599, 3600,
+      ] {
+        let skew = Duration::seconds(skew_secs);
+        let end = T0 + Duration::days(2);
+        let mut kratos_now = T0;
+        let mut last: Option<OffsetDateTime> = None;
+        let mut count = 0_i64;
+        while kratos_now < end {
+          let issued = kratos_now;
+          let expires = issued + life;
+          let arrived = kratos_now + skew;
+          let Some(deadline) = refresh_deadline(
+            &issued.format(&Rfc3339).unwrap(),
+            &expires.format(&Rfc3339).unwrap(),
+            arrived,
+          ) else {
+            break;
+          };
+          assert!(
+            deadline - arrived >= floor,
+            "life {life_secs} skew {skew_secs}"
+          );
+          if let Some(last) = last {
+            assert!(
+              deadline - last >= floor,
+              "life {life_secs} skew {skew_secs}"
+            );
+          }
+          last = Some(deadline);
+          count += 1;
+          // The refresh fires at the local deadline, which is this moment on Kratos's clock.
+          kratos_now = deadline - skew;
+        }
+        let most = Duration::days(2).whole_seconds() / floor.whole_seconds() + 1;
+        assert!(
+          count <= most,
+          "life {life_secs} skew {skew_secs}: {count} > {most}"
+        );
+        if skew > life / 2_i32 || life - skew < MIN_REMAINING {
+          assert_eq!(count, 0, "life {life_secs} skew {skew_secs}");
+        }
+      }
+    }
+  }
+}
