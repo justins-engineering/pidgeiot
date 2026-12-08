@@ -5,6 +5,10 @@
 //! everything again. The page can tell from the flow it already holds when that will happen, so
 //! it can fetch a fresh one first, without asking the network whether it is time.
 
+use crate::helpers::session_end::MAX_TICK_MS;
+use crate::helpers::{is_page_hidden, sleep_ms};
+use dioxus::prelude::*;
+use std::future::Future;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
@@ -40,6 +44,126 @@ pub fn refresh_deadline(
 pub fn is_due(deadline: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
   deadline.is_some_and(|deadline| now >= deadline)
 }
+
+/// The parts of a flow the rule reads: its id and Kratos's two timestamps.
+#[derive(Clone, PartialEq)]
+pub struct FlowTimes {
+  pub id: String,
+  pub issued_at: String,
+  pub expires_at: String,
+}
+
+/// Replaces the flow a page shows once [`refresh_deadline`] says it has lapsed.
+///
+/// `shown` is the flow on screen, or `None` when there is nothing to keep fresh. `refresh` makes
+/// the one request for a new flow, puts it on screen in place of the old and answers its id, or
+/// `None` when that failed and the old form stays.
+///
+/// Checks run from a timer slept toward the deadline and whenever the page comes back to the
+/// front, because a background or suspended tab runs its timers late or not at all. A check reads
+/// the clock only; a hidden page never refreshes. A failed refresh is not retried by the timer,
+/// only by the next return to the front, so a Kratos outage cannot turn this into polling.
+pub fn use_flow_refresh<F, Fut>(shown: Option<FlowTimes>, refresh: F)
+where
+  F: Fn() -> Fut + Copy + 'static,
+  Fut: Future<Output = Option<String>> + 'static,
+{
+  let mut deadline = use_signal(|| None::<OffsetDateTime>);
+  let mut busy = use_signal(|| false);
+  let mut failed = use_signal(|| false);
+
+  use_effect(use_reactive!(|shown| {
+    let now = OffsetDateTime::now_utc();
+    deadline.set(shown.and_then(|f| refresh_deadline(&f.issued_at, &f.expires_at, now)));
+    failed.set(false);
+  }));
+
+  let mut check = move |from_front: bool| {
+    if *busy.peek() || (*failed.peek() && !from_front) || is_page_hidden() {
+      return;
+    }
+    if !is_due(*deadline.peek(), OffsetDateTime::now_utc()) {
+      return;
+    }
+    busy.set(true);
+    spawn(async move {
+      match refresh().await {
+        Some(id) => {
+          // Disarmed until the new flow is on screen and arms itself.
+          deadline.set(None);
+          show_flow_id(id);
+        }
+        None => failed.set(true),
+      }
+      busy.set(false);
+    });
+  };
+
+  use_future(move || async move {
+    loop {
+      let left =
+        (*deadline.peek()).map(|due| (due - OffsetDateTime::now_utc()).whole_milliseconds());
+      let wait = match left {
+        // A second past the deadline, so the wake lands after it rather than just short.
+        Some(left) if left > 0 => (left + 1_000).min(i128::from(MAX_TICK_MS)),
+        // Not armed, or due while hidden: a return to the front is what acts on it.
+        _ => i128::from(MAX_TICK_MS),
+      };
+      sleep_ms(wait as i32).await;
+      check(false);
+    }
+  });
+
+  use_future(move || async move {
+    let mut front = document::eval(FRONT_WATCH_JS);
+    while front.recv::<bool>().await.is_ok() {
+      check(true);
+    }
+  });
+  use_drop(|| {
+    document::eval(FRONT_UNWATCH_JS);
+  });
+}
+
+/// Puts the new flow's id in the address bar without a reload, so a later reload fetches the
+/// live flow rather than the dead one. The router is left alone: it re-reads the address only on
+/// history navigation, and the flow pages read `?flow=` from the address bar anyway.
+fn show_flow_id(id: String) {
+  let swap = document::eval(
+    r#"
+const id = await dioxus.recv();
+const url = new URL(location.href);
+url.searchParams.set("flow", id);
+history.replaceState(history.state, "", url);
+"#,
+  );
+  let _ = swap.send(id);
+}
+
+/// Reports each return to the front: a tab shown again, the window focused, or the page restored
+/// from the back-forward cache. These often come together, so one report a second is enough.
+const FRONT_WATCH_JS: &str = r#"
+if (window.pidgeiotFlowUnwatch) { window.pidgeiotFlowUnwatch(); }
+let last = 0;
+const front = () => {
+  if (document.visibilityState !== "visible") { return; }
+  const now = Date.now();
+  if (now - last < 1000) { return; }
+  last = now;
+  dioxus.send(true);
+};
+document.addEventListener("visibilitychange", front);
+window.addEventListener("focus", front);
+window.addEventListener("pageshow", front);
+window.pidgeiotFlowUnwatch = () => {
+  document.removeEventListener("visibilitychange", front);
+  window.removeEventListener("focus", front);
+  window.removeEventListener("pageshow", front);
+  window.pidgeiotFlowUnwatch = undefined;
+};
+"#;
+
+const FRONT_UNWATCH_JS: &str = "if (window.pidgeiotFlowUnwatch) { window.pidgeiotFlowUnwatch(); }";
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
 use crate::components::{Alert, FormBuilder};
+use crate::helpers::flow_expiry::{FlowTimes, use_flow_refresh};
 use crate::helpers::{
   DisplayError, adopting_session, extract_ui_messages, kratos_return_to, session_already_available,
   url_query_param, view_network_error,
@@ -6,7 +7,43 @@ use crate::helpers::{
 use crate::models::AlertVariant;
 use crate::{Configuration, Create, Route, Session};
 use dioxus::prelude::*;
+use dioxus::router::Navigator;
 use ory_kratos_client_wasm::apis::frontend_api::{create_browser_login_flow, get_login_flow};
+use ory_kratos_client_wasm::models::LoginFlow as KratosLoginFlow;
+
+/// Starts a new login flow, the one request both a first visit and a stale form make.
+async fn new_login_flow(nav: Navigator) -> Result<KratosLoginFlow, Element> {
+  let config = Configuration::create();
+  let return_to = kratos_return_to(true);
+  match create_browser_login_flow(
+    &config,
+    None,
+    None,
+    return_to.as_deref(),
+    None,
+    None,
+    None,
+    None,
+    None,
+  )
+  .await
+  {
+    Ok(res) => Ok(res),
+    // Already signed in, perhaps with the verification mail still
+    // unread: adopt that session instead of showing Kratos's refusal,
+    // which offers no way out.
+    Err(ory_kratos_client_wasm::apis::Error::ResponseError(res))
+      if session_already_available(&res.content) =>
+    {
+      nav.replace(Route::SetSessionCookie { state: true });
+      Err(adopting_session())
+    }
+    Err(ory_kratos_client_wasm::apis::Error::ResponseError(res)) => {
+      Err(res.view_response_content())
+    }
+    Err(e) => Err(view_network_error(&e)),
+  }
+}
 
 #[component]
 pub fn LoginFlow(flow: Option<String>) -> Element {
@@ -57,37 +94,34 @@ pub fn LoginFlow(flow: Option<String>) -> Element {
         }
       }
 
-      let return_to = kratos_return_to(true);
-      match create_browser_login_flow(
-        &config,
-        None,
-        None,
-        return_to.as_deref(),
-        None,
-        None,
-        None,
-        None,
-        None,
-      )
-      .await
-      {
-        Ok(res) => Ok(res),
-        // Already signed in, perhaps with the verification mail still
-        // unread: adopt that session instead of showing Kratos's refusal,
-        // which offers no way out.
-        Err(ory_kratos_client_wasm::apis::Error::ResponseError(res))
-          if session_already_available(&res.content) =>
-        {
-          nav.replace(Route::SetSessionCookie { state: true });
-          Err(adopting_session())
-        }
-        Err(ory_kratos_client_wasm::apis::Error::ResponseError(res)) => {
-          Err(res.view_response_content())
-        }
-        Err(e) => Err(view_network_error(&e)),
-      }
+      new_login_flow(nav).await
     }
   });
+
+  // A page left open outlives its flow, and the first submit after that
+  // meets Kratos's "flow expired" message. Swap in a fresh flow when the
+  // held one lapses; the form stays mounted, so typed text stays too.
+  let mut replaced = use_signal(|| None::<KratosLoginFlow>);
+  let replaced_flow = replaced.read();
+  let fetched = get_flow.read();
+  let shown = match (&*replaced_flow, &*fetched) {
+    (Some(flow), _) | (None, Some(Ok(flow))) => Some(Ok(flow)),
+    (None, Some(Err(err))) => Some(Err(err)),
+    (None, None) => None,
+  };
+  use_flow_refresh(
+    shown.and_then(|s| s.ok()).map(|flow| FlowTimes {
+      id: flow.id.clone(),
+      issued_at: flow.issued_at.clone(),
+      expires_at: flow.expires_at.clone(),
+    }),
+    move || async move {
+      let flow = new_login_flow(nav).await.ok()?;
+      let id = flow.id.clone();
+      replaced.set(Some(flow));
+      Some(id)
+    },
+  );
 
   // 2. Render the UI
   rsx! {
@@ -98,7 +132,7 @@ pub fn LoginFlow(flow: Option<String>) -> Element {
         }
       }
     }
-    match &*get_flow.read() {
+    match shown {
       Some(Ok(res)) => {
         let error_messages = extract_ui_messages(&res.ui);
 
