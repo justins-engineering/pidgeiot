@@ -46,6 +46,20 @@ pub fn is_due(deadline: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
   deadline.is_some_and(|deadline| now >= deadline)
 }
 
+/// How long the timer sleeps before its next check, in milliseconds.
+///
+/// It aims a second past the deadline, so the wake lands after it rather than just short, and
+/// never sleeps longer than [`MAX_TICK_MS`]. A deadline passed less than a second ago is one the
+/// last check missed by a hair, often a capped sleep that ended just short, so it is aimed at
+/// too. An older one was found due while the page was hidden or after a failed refresh, and is
+/// left to a return to the front.
+fn next_wake_ms(deadline: Option<OffsetDateTime>, now: OffsetDateTime) -> i32 {
+  match deadline.map(|due| (due - now).whole_milliseconds()) {
+    Some(left) if left > -1_000 => (left + 1_000).min(i128::from(MAX_TICK_MS)) as i32,
+    _ => MAX_TICK_MS as i32,
+  }
+}
+
 /// The parts of a flow the rule reads: its id and Kratos's two timestamps.
 #[derive(Clone, PartialEq)]
 pub struct FlowTimes {
@@ -102,15 +116,9 @@ where
 
   use_future(move || async move {
     loop {
-      let left =
-        (*deadline.peek()).map(|due| (due - OffsetDateTime::now_utc()).whole_milliseconds());
-      let wait = match left {
-        // A second past the deadline, so the wake lands after it rather than just short.
-        Some(left) if left > 0 => (left + 1_000).min(i128::from(MAX_TICK_MS)),
-        // Not armed, or due while hidden: a return to the front is what acts on it.
-        _ => i128::from(MAX_TICK_MS),
-      };
-      sleep_ms(wait as i32).await;
+      // Read before the await: a read held across the sleep would block every write.
+      let wait = next_wake_ms(*deadline.peek(), OffsetDateTime::now_utc());
+      sleep_ms(wait).await;
       check(false);
     }
   });
@@ -256,6 +264,40 @@ mod tests {
   fn a_clock_ahead_of_kratos_by_more_than_half_a_lifespan_arms_nothing() {
     let arrived = datetime!(2026-12-08 12:31:00 UTC);
     assert_eq!(refresh_deadline(ISSUED, EXPIRES, arrived), None);
+  }
+
+  #[test]
+  fn the_timer_wakes_a_second_past_the_deadline_and_never_sleeps_over_the_cap() {
+    let due = Some(datetime!(2026-12-08 13:00:00 UTC));
+    assert_eq!(next_wake_ms(None, T0), 60_000);
+    assert_eq!(next_wake_ms(due, T0), 60_000);
+    assert_eq!(
+      next_wake_ms(due, datetime!(2026-12-08 12:59:30 UTC)),
+      31_000
+    );
+    // Found due while hidden: a return to the front acts on it, not a fast timer.
+    assert_eq!(
+      next_wake_ms(due, datetime!(2026-12-08 13:00:05 UTC)),
+      60_000
+    );
+  }
+
+  #[test]
+  fn a_capped_sleep_that_ends_just_short_of_the_deadline_wakes_again_within_a_second() {
+    // The flow arrived 0.3 ms after the timer started, so its capped sleeps land 0.3 ms early.
+    let due = datetime!(2026-12-08 12:02:00.0003 UTC);
+    let first = next_wake_ms(Some(due), datetime!(2026-12-08 12:01:00 UTC));
+    assert_eq!(first, 60_000);
+    let woke = datetime!(2026-12-08 12:01:00 UTC) + Duration::milliseconds(first.into());
+    assert!(!is_due(Some(due), woke));
+    assert_eq!(next_wake_ms(Some(due), woke), 1_000);
+    // Or the clock passed the deadline between that check and this sum.
+    let later = due + Duration::microseconds(400);
+    assert_eq!(next_wake_ms(Some(due), later), 1_000);
+    assert_eq!(
+      next_wake_ms(Some(due), due + Duration::milliseconds(500)),
+      500
+    );
   }
 
   /// Replays a page left open for two days on a clock `skew` ahead of or behind Kratos, with a
