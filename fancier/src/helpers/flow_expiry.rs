@@ -79,7 +79,9 @@ pub struct FlowTimes {
 /// late or not at all, and a laptop that wakes with the page already in front may send no event
 /// until the person touches it. A check reads the clock only; a hidden page never refreshes. A
 /// failed refresh is retried only by the next return to the front, never by the timer or by
-/// typing, so a Kratos outage cannot turn this into polling.
+/// typing, so a Kratos outage cannot turn this into polling. The timer renews once with nobody at
+/// the page; after that the next renewal waits for a return to the front or a touch, so a tab
+/// left idle in front sends one request, not one each lifespan for as long as it stays open.
 pub fn use_flow_refresh<F, Fut>(shown: Option<FlowTimes>, refresh: F)
 where
   F: Fn() -> Fut + Copy + 'static,
@@ -88,6 +90,7 @@ where
   let mut deadline = use_signal(|| None::<OffsetDateTime>);
   let mut busy = use_signal(|| false);
   let mut failed = use_signal(|| false);
+  let mut unattended = use_signal(|| false);
 
   use_effect(use_reactive!(|shown| {
     let now = OffsetDateTime::now_utc();
@@ -96,7 +99,12 @@ where
   }));
 
   let mut check = move |wake: Wake| {
-    if *busy.peek() || (*failed.peek() && wake != Wake::Front) || is_page_hidden() {
+    if wake != Wake::Timer {
+      unattended.set(false);
+    }
+    let waits_for_someone = wake == Wake::Timer && *unattended.peek();
+    let retry_barred = *failed.peek() && wake != Wake::Front;
+    if *busy.peek() || retry_barred || waits_for_someone || is_page_hidden() {
       return;
     }
     if !is_due(*deadline.peek(), OffsetDateTime::now_utc()) {
@@ -108,6 +116,7 @@ where
         Some(id) => {
           // Disarmed until the new flow is on screen and arms itself.
           deadline.set(None);
+          unattended.set(wake == Wake::Timer);
           show_flow_id(id);
         }
         None => failed.set(true),
