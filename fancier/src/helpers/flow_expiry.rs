@@ -74,10 +74,12 @@ pub struct FlowTimes {
 /// the one request for a new flow, puts it on screen in place of the old and answers its id, or
 /// `None` when that failed and the old form stays.
 ///
-/// Checks run from a timer slept toward the deadline and whenever the page comes back to the
-/// front, because a background or suspended tab runs its timers late or not at all. A check reads
-/// the clock only; a hidden page never refreshes. A failed refresh is not retried by the timer,
-/// only by the next return to the front, so a Kratos outage cannot turn this into polling.
+/// Checks run from a timer slept toward the deadline, whenever the page comes back to the front,
+/// and on a press or a key in the page, because a background or suspended tab runs its timers
+/// late or not at all, and a laptop that wakes with the page already in front may send no event
+/// until the person touches it. A check reads the clock only; a hidden page never refreshes. A
+/// failed refresh is retried only by the next return to the front, never by the timer or by
+/// typing, so a Kratos outage cannot turn this into polling.
 pub fn use_flow_refresh<F, Fut>(shown: Option<FlowTimes>, refresh: F)
 where
   F: Fn() -> Fut + Copy + 'static,
@@ -93,8 +95,8 @@ where
     failed.set(false);
   }));
 
-  let mut check = move |from_front: bool| {
-    if *busy.peek() || (*failed.peek() && !from_front) || is_page_hidden() {
+  let mut check = move |wake: Wake| {
+    if *busy.peek() || (*failed.peek() && wake != Wake::Front) || is_page_hidden() {
       return;
     }
     if !is_due(*deadline.peek(), OffsetDateTime::now_utc()) {
@@ -119,19 +121,35 @@ where
       // Read before the await: a read held across the sleep would block every write.
       let wait = next_wake_ms(*deadline.peek(), OffsetDateTime::now_utc());
       sleep_ms(wait).await;
-      check(false);
+      check(Wake::Timer);
     }
   });
 
   use_future(move || async move {
     let mut front = document::eval(FRONT_WATCH_JS);
-    while front.recv::<bool>().await.is_ok() {
-      check(true);
+    while let Ok(kind) = front.recv::<String>().await {
+      let wake = if kind == "front" {
+        Wake::Front
+      } else {
+        Wake::Touch
+      };
+      check(wake);
     }
   });
   use_drop(|| {
     document::eval(FRONT_UNWATCH_JS);
   });
+}
+
+/// What prompted a check of the deadline.
+#[derive(Clone, Copy, PartialEq)]
+enum Wake {
+  /// The timer's own sleep ended.
+  Timer,
+  /// The page came back to the front.
+  Front,
+  /// A press or a key in the page: someone is there, whatever events the browser sent.
+  Touch,
 }
 
 /// Puts the new flow's id in the address bar without a reload, so a later reload fetches the
@@ -149,25 +167,32 @@ history.replaceState(history.state, "", url);
   let _ = swap.send(id);
 }
 
-/// Reports each return to the front: a tab shown again, the window focused, or the page restored
-/// from the back-forward cache. These often come together, so one report a second is enough.
+/// Reports each return to the front ("front": a tab shown again, the window focused, or the page
+/// restored from the back-forward cache) and each press or key in the page ("touch"). Both come
+/// in bursts, so one report of each kind a second is enough.
 const FRONT_WATCH_JS: &str = r#"
 if (window.pidgeiotFlowUnwatch) { window.pidgeiotFlowUnwatch(); }
-let last = 0;
-const front = () => {
+const last = { front: 0, touch: 0 };
+const report = (kind) => {
   if (document.visibilityState !== "visible") { return; }
   const now = Date.now();
-  if (now - last < 1000) { return; }
-  last = now;
-  dioxus.send(true);
+  if (now - last[kind] < 1000) { return; }
+  last[kind] = now;
+  dioxus.send(kind);
 };
+const front = () => report("front");
+const touch = () => report("touch");
 document.addEventListener("visibilitychange", front);
 window.addEventListener("focus", front);
 window.addEventListener("pageshow", front);
+document.addEventListener("pointerdown", touch, true);
+document.addEventListener("keydown", touch, true);
 window.pidgeiotFlowUnwatch = () => {
   document.removeEventListener("visibilitychange", front);
   window.removeEventListener("focus", front);
   window.removeEventListener("pageshow", front);
+  document.removeEventListener("pointerdown", touch, true);
+  document.removeEventListener("keydown", touch, true);
   window.pidgeiotFlowUnwatch = undefined;
 };
 "#;
