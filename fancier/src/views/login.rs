@@ -9,6 +9,7 @@ use crate::{Configuration, Create, Route, Session};
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use ory_kratos_client_wasm::apis::frontend_api::{create_browser_login_flow, get_login_flow};
+use ory_kratos_client_wasm::models::AuthenticatorAssuranceLevel as Aal;
 use ory_kratos_client_wasm::models::LoginFlow as KratosLoginFlow;
 
 /// Starts a new login flow, the one request both a first visit and a stale form make.
@@ -109,12 +110,20 @@ pub fn LoginFlow(flow: Option<String>) -> Element {
     (None, Some(Err(err))) => Some(Err(err)),
     (None, None) => None,
   };
+  // Only a plain sign-in. A re-authentication or second-factor flow is one
+  // Kratos made for a live session; a plain new flow cannot stand in for it
+  // and would hand the page to the adopt-a-session path, dropping the step.
   use_flow_refresh(
-    shown.and_then(|s| s.ok()).map(|flow| FlowTimes {
-      id: flow.id.clone(),
-      issued_at: flow.issued_at.clone(),
-      expires_at: flow.expires_at.clone(),
-    }),
+    shown
+      .and_then(|s| s.ok())
+      .filter(|flow| {
+        flow.refresh != Some(true) && !matches!(flow.requested_aal, Some(Aal::Aal2 | Aal::Aal3))
+      })
+      .map(|flow| FlowTimes {
+        id: flow.id.clone(),
+        issued_at: flow.issued_at.clone(),
+        expires_at: flow.expires_at.clone(),
+      }),
     move || async move {
       let flow = new_login_flow(nav).await.ok()?;
       let id = flow.id.clone();
