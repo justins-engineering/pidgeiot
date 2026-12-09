@@ -8,6 +8,6 @@
   "devDependencies": {
     "@mermaid-js/mermaid-cli": "^11.17.1",
     "@tailwindcss/cli": "^4.3.5",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.172.1"
   }
 }
