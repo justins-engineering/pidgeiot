@@ -3,15 +3,17 @@ use crate::models::AuthState;
 use crate::{LocalSession, Session};
 use dioxus::prelude::*;
 
-// Longest gap between hint-cookie checks while signed in. One `setTimeout`
-// armed for the whole remaining session would be cheaper still, but
-// browsers count those in monotonic time: a laptop that suspends past the
-// deadline wakes with the timer unfired and keeps showing an authenticated
-// shell for as long as it slept. Re-reading the cookie at most once a
-// minute bounds that, and costs a string split and a clock comparison --
-// no request, which is the point. Background tabs are throttled to about
-// this cadence anyway.
-const MAX_TICK_MS: i64 = 60_000;
+/// Longest single sleep of a watcher waiting on a wall-clock deadline: the
+/// hint-cookie check here, and a held Kratos flow's expiry
+/// (`helpers::flow_expiry`).
+///
+/// One `setTimeout` armed for the whole wait would be cheaper still, but
+/// browsers count those in monotonic time: a laptop that suspends past the
+/// deadline wakes with the timer unfired and keeps showing an authenticated
+/// shell for as long as it slept. Re-reading the clock at most once a
+/// minute bounds that, and costs a clock comparison -- no request, which is
+/// the point. Background tabs are throttled to about this cadence anyway.
+pub(super) const MAX_TICK_MS: i64 = 60_000;
 
 /// Tears this tab down to a signed-out state after the server stopped
 /// recognising the session, and records that it happened involuntarily so

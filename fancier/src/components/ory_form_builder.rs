@@ -56,9 +56,8 @@ fn InputFieldNode(
   /// Show the hint from the start rather than only once the value is bad.
   #[props(default)]
   persistent_hint: bool,
-  /// Strip grouping punctuation as the field is typed. This makes the field
-  /// controlled, which is the point: the browser must validate and post the
-  /// cleaned value, not what was keyed.
+  /// Strip grouping punctuation as the field is typed, so the browser
+  /// validates and posts the cleaned value, not what was keyed.
   #[props(default)]
   strip_separators_on_input: bool,
   id_suffix: String,
@@ -68,8 +67,11 @@ fn InputFieldNode(
     .as_ref()
     .map(|m| m.text.clone())
     .unwrap_or_else(|| format!("{:?}", attrs.r#type));
-  let initial = parse_json_string(&attrs.value);
-  let mut typed = use_signal(|| initial.clone());
+  // Controlled: what was typed is what a re-render writes back. A flow
+  // replaced in place re-renders this field, and the browser's `value` is
+  // always rewritten on a re-render, so an uncontrolled field would be
+  // reset to the new flow's empty value under the person's hands.
+  let mut typed = use_signal(|| parse_json_string(&attrs.value));
 
   rsx! {
     // `floating-label` is a flex row, so a hint nested in it lands beside a
@@ -92,11 +94,10 @@ fn InputFieldNode(
           title,
           r#type: input_type_token(attrs.r#type),
           pattern,
-          value: if strip_separators_on_input { typed() } else { initial.clone() },
+          value: typed(),
           oninput: move |event| {
-            if strip_separators_on_input {
-              typed.set(strip_separators(&event.value()));
-            }
+            let value = event.value();
+            typed.set(if strip_separators_on_input { strip_separators(&value) } else { value });
           },
         }
       }
@@ -168,14 +169,20 @@ fn InputButtonNode(
 #[component]
 fn OnloadTriggerNode(
   trigger: ory_kratos_client_wasm::models::ui_node_input_attributes::OnloadTriggerEnum,
+  form_action: String,
 ) -> Element {
   // Kratos marks a node with an onload trigger when the page should start a
   // WebAuthn action on arrival -- the passkey-autofill (conditional UI)
   // initializer on the login flow. There is no DOM to render; mounting is
-  // the load event.
-  use_future(move || async move {
-    invoke_webauthn_trigger(onload_trigger_fn(trigger)).await;
-  });
+  // the load event. A flow replaced in place keeps this node mounted, so the
+  // form action, which names the flow, starts it again: Ory's initializer
+  // aborts its earlier request and reads the new flow's challenge.
+  use_effect(use_reactive!(|form_action| {
+    let _ = form_action;
+    spawn(async move {
+      invoke_webauthn_trigger(onload_trigger_fn(trigger)).await;
+    });
+  }));
 
   rsx! {}
 }
@@ -529,6 +536,8 @@ fn MessageNode(message: ory_kratos_client_wasm::models::UiText) -> Element {
 fn NodeBuilder(
   nodes: Vec<ory_kratos_client_wasm::models::UiNode>,
   id_suffix: String,
+  /// The form's action, which names the flow; see `OnloadTriggerNode`.
+  form_action: String,
   // Only the settings flow passes true; it is what picks the withdrawal
   // wording over the shorter registration helper.
   #[props(default)] in_settings: bool,
@@ -647,7 +656,7 @@ fn NodeBuilder(
               };
               rsx! {
                 if let Some(trigger) = onload_trigger {
-                  OnloadTriggerNode { trigger }
+                  OnloadTriggerNode { trigger, form_action: form_action.clone() }
                 }
                 {body}
               }
@@ -779,6 +788,7 @@ pub fn FormBuilder(
             NodeBuilder {
               nodes: default_nodes,
               id_suffix: "default".to_string(),
+              form_action: ui.action.clone(),
               in_settings,
             }
           }
@@ -797,11 +807,13 @@ pub fn FormBuilder(
             NodeBuilder {
               nodes: default_nodes.clone(),
               id_suffix: format!("{group_enum:?}").to_lowercase(),
+              form_action: ui.action.clone(),
               in_settings,
             }
             NodeBuilder {
               nodes: group_nodes,
               id_suffix: format!("{group_enum:?}").to_lowercase(),
+              form_action: ui.action.clone(),
               in_settings,
             }
           }
@@ -818,11 +830,13 @@ pub fn FormBuilder(
               NodeBuilder {
                 nodes: default_nodes.clone(),
                 id_suffix: format!("{group_enum:?}").to_lowercase(),
+                form_action: ui.action.clone(),
                 in_settings,
               }
               NodeBuilder {
                 nodes: group_nodes,
                 id_suffix: format!("{group_enum:?}").to_lowercase(),
+                form_action: ui.action.clone(),
                 in_settings,
               }
             }
