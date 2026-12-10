@@ -24,7 +24,7 @@
   ! Cache-Control
   Cache-Control: public, max-age=300, must-revalidate
 
-# The pricing page's competitor figures (fancier/src/helpers/pricing_data.rs),
+# The self-hosting page's figures (fancier/src/helpers/tco_data.rs),
 # re-read by the running page on load so a corrected number ships with an
 # asset deploy instead of a Rust rebuild. Its URL is stable by design and
 # must stay revalidatable: an immutable cache here would pin a superseded
@@ -56,8 +56,6 @@
   Link: </use-cases/index.md>; rel="alternate"; type="text/markdown"
 /pricing/
   Link: </pricing/index.md>; rel="alternate"; type="text/markdown"
-/compare/
-  Link: </compare/index.md>; rel="alternate"; type="text/markdown"
 /self-hosting/
   Link: </self-hosting/index.md>; rel="alternate"; type="text/markdown"
 /documentation/

@@ -1,6 +1,6 @@
 use crate::Route;
 use crate::components::ComparisonTable;
-use crate::helpers::pricing_data::{self, View};
+use crate::helpers::pricing_data;
 use crate::helpers::tco_data;
 use dioxus::prelude::*;
 
@@ -11,10 +11,10 @@ use dioxus::prelude::*;
 pub fn SelfHostingPage() -> Element {
   let mut tco = use_signal(tco_data::baked);
 
-  // Same arrangement as the comparison tables: never runs during the
-  // synchronous SSG pass, so the prerendered page carries the baked
-  // figures, and the post-hydration write is also what re-evaluates
-  // staleness against the reader's date rather than the build's.
+  // Never runs during the synchronous SSG pass, so the prerendered page
+  // carries the baked figures, and the post-hydration write is also what
+  // re-evaluates staleness against the reader's date rather than the
+  // build's.
   use_future(move || async move {
     let published = tco_data::fetch_published().await;
     tco.set(published.unwrap_or_else(tco_data::baked));
@@ -46,7 +46,6 @@ pub fn SelfHostingPage() -> Element {
           first_heading: "Option",
           columns: data.columns.clone(),
           rows: data.rows.clone(),
-          view: View::Full,
           today,
           stale_after,
         }
@@ -73,11 +72,6 @@ pub fn SelfHostingPage() -> Element {
       div { class: "max-w-3xl mx-auto",
         h2 { class: "text-2xl md:text-3xl font-extrabold tracking-tight", "{data.exit.heading}" }
         p { class: "mt-4 text-lg text-base-content/80 leading-relaxed", "{data.exit.body}" }
-        p { class: "mt-8 text-sm",
-          Link { class: "link link-hover font-medium", to: Route::ComparePage {},
-            "How we compare against the hosted platforms →"
-          }
-        }
       }
     }
 

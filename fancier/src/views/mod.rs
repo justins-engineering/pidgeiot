@@ -78,9 +78,6 @@ pub use getting_started::GettingStartedPage;
 mod self_hosting;
 pub use self_hosting::SelfHostingPage;
 
-mod compare;
-pub use compare::ComparePage;
-
 mod pricing;
 pub use pricing::PricingPage;
 

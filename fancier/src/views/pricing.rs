@@ -1,10 +1,9 @@
 use super::org::redirect_to;
-use crate::components::{ComparisonTables, PurchaseTermsNotice};
+use crate::components::PurchaseTermsNotice;
 use crate::helpers::payment_note;
 use crate::helpers::pricing_cards::{
   CardButton, CardState, NamingSubmit, Viewer, naming_submit, pricing_cards,
 };
-use crate::helpers::pricing_data::View;
 use crate::{Route, Session, UpgradeIntent, api};
 use capsules::{BillingPlan, OrganizationCreateRequest, TaxIdType};
 use dioxus::prelude::*;
@@ -644,20 +643,10 @@ pub fn PricingPage() -> Element {
 
     section { id: "pricing-example", class: "px-4 md:px-10 py-14 bg-base-200 border-y border-base-300",
       div { class: "max-w-4xl mx-auto",
-        ComparisonTables { view: View::Summary }
-        // The rest of the field, the fleet sizes either side of this one,
-        // and the rates we lose to all live one click away. They answer
-        // "how do you compare", which is a different question from "what
-        // does this cost", and mixing the two costs the second its clarity.
-        p { class: "mt-8 text-sm",
-          Link { class: "link link-hover font-medium", to: Route::ComparePage {},
-            "Full comparison: nine platforms, three fleet sizes, and what AWS and Azure cost \u{2192}"
-          }
-        }
-        // The row the table above cannot have. ThingsBoard's free edition
-        // on your own server is the alternative most readers of this
-        // table are actually weighing, and its price is mostly hours.
-        p { class: "mt-2 text-sm",
+        // Free software on a server of your own is the alternative most
+        // readers of a price list are weighing, and its price is mostly
+        // hours.
+        p { class: "text-sm",
           Link { class: "link link-hover font-medium", to: Route::SelfHostingPage {},
             "Weighing your own server instead? What self-hosting actually costs \u{2192}"
           }

@@ -1,8 +1,9 @@
 {
   "_how_to_update": [
-    "The self-hosting cost comparison on /self-hosting/. Same rules as pricing-comparison.json:",
-    "edit a figure, set its row's last_verified to the date you checked its source, set status,",
-    "and redeploy the assets. The page re-reads this file on load, so no Rust rebuild is needed.",
+    "The self-hosting cost comparison on /self-hosting/. To correct a figure: edit it, set its",
+    "row's last_verified to the date you checked its source, set status to 'verified' (you fetched",
+    "it today) or 'single-fetch' (one check, not re-confirmed since), and redeploy the assets.",
+    "The page re-reads this file on load, so no Rust rebuild is needed.",
     "Figures older than stale_after_days render with a visible recheck cue.",
     "Every figure is a MONTHLY cost for a 1,000-device fleet, so the three options are comparable.",
     "The server line is a named, orderable server with the 8 GB that ThingsBoard's install guide gives",
@@ -14,8 +15,8 @@
     "price requires. Re-read both pages and re-date both ThingsBoard rows together.",
     "Hours are deliberately NOT a figure here: they are the reader's, not ours. The page states",
     "the loaded hourly band and lets them do their own arithmetic.",
-    "Where the figures come from. Ours is the Scale tier as src/views/pricing.rs prints it, which",
-    "is also the pidgeiot row's monthly total in pricing-comparison.json; all three must agree.",
+    "Where the figures come from. Ours is the Scale tier as src/views/pricing.rs prints it; the",
+    "two must agree.",
     "ThingsBoard's are the On-premises tab of thingsboard.io/pricing/, each row's source.",
     "The analysis behind the page is not in this repo; it is the internal pricing analysis,",
     "section 4.4, 'Customers self-hosting",

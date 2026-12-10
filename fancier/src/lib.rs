@@ -11,11 +11,11 @@ use std::collections::HashMap;
 use unic_langid::langid;
 use uuid::Uuid;
 use views::{
-  AboutUs, ApiReferencePage, Architecture, ComparePage, ContactPage, Dashboard, DashboardList,
-  DashboardView, DemoPage, DocumentationPage, DpaPage, FeaturesPage, FlockRules, Flocks,
-  GettingStartedPage, HowItWorksPage, Index, InviteAccept, LoginFlow, OpenSourcePage, OrgView,
-  Orgs, PageNotFound, PigeonView, Pigeons, PricingPage, PrivacyPage, RecoveryFlow, RegisterFlow,
-  RuleView, SelfHostingPage, ServerError, SessionInfo, SettingsFlow, StoriesIndex, StoryPage,
+  AboutUs, ApiReferencePage, Architecture, ContactPage, Dashboard, DashboardList, DashboardView,
+  DemoPage, DocumentationPage, DpaPage, FeaturesPage, FlockRules, Flocks, GettingStartedPage,
+  HowItWorksPage, Index, InviteAccept, LoginFlow, OpenSourcePage, OrgView, Orgs, PageNotFound,
+  PigeonView, Pigeons, PricingPage, PrivacyPage, RecoveryFlow, RegisterFlow, RuleView,
+  SelfHostingPage, ServerError, SessionInfo, SettingsFlow, StoriesIndex, StoryPage,
   SubprocessorsPage, TermsPage, Unauthorized, UseCasesPage, VerificationFlow, Wrapper,
 };
 
@@ -121,8 +121,6 @@ enum Route {
   GettingStartedPage {},
   #[route("/pricing/")]
   PricingPage {},
-  #[route("/compare/")]
-  ComparePage {},
   #[route("/self-hosting/")]
   SelfHostingPage {},
   #[route("/demo/")]
@@ -507,7 +505,6 @@ mod public_route_trailing_slash {
   both_forms!(documentation, "/documentation", DocumentationPage);
   both_forms!(getting_started, "/getting-started", GettingStartedPage);
   both_forms!(pricing, "/pricing", PricingPage);
-  both_forms!(compare, "/compare", ComparePage);
   both_forms!(self_hosting, "/self-hosting", SelfHostingPage);
   both_forms!(demo, "/demo", DemoPage);
   both_forms!(api_reference, "/api-reference", ApiReferencePage);

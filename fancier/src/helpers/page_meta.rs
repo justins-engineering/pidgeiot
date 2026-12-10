@@ -113,7 +113,6 @@ mod page_meta_matches_the_router {
       Route::HowItWorksPage {},
       Route::UseCasesPage {},
       Route::PricingPage {},
-      Route::ComparePage {},
       Route::SelfHostingPage {},
       Route::DocumentationPage {},
       Route::ApiReferencePage {},

@@ -1,14 +1,9 @@
 // The self-hosting cost comparison on /self-hosting/, read from
-// `public/data/self-hosting-tco.json` the same way the pricing comparison
-// reads its own file: a copy baked in at build time so the prerendered HTML
-// carries real numbers before any JavaScript runs, and a re-read of the
-// deployed file on mount so a corrected figure ships with an asset deploy.
-//
-// It reuses `pricing_data`'s `Row`, `Column` and provenance rather than
-// defining its own. The shapes are identical -- a labelled thing with a
-// figure per column, a source, and a date it was last checked -- and a
-// second copy of them would be free to drift in exactly the way the whole
-// data-file arrangement exists to prevent.
+// `public/data/self-hosting-tco.json`: a copy baked in at build time so the
+// prerendered HTML carries real numbers before any JavaScript runs, and a
+// re-read of the deployed file on mount so a corrected figure ships with an
+// asset deploy. The table's `Row`, `Column` and provenance are
+// `pricing_data`'s; its header says why the file is read both ways.
 //
 // Hours are deliberately absent from the figures. What an hour of the
 // reader's time is worth is theirs to know, so the page states the loaded
@@ -33,8 +28,14 @@ pub async fn fetch_published() -> Option<Tco> {
   fetch_asset(ASSET_PATH).await
 }
 
+/// Fields the page does not render (`_how_to_update`, `schema`) are simply
+/// not asked for: serde ignores what it is not told about, so the file can
+/// carry notes for whoever edits it without compiling them into the bundle.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct Tco {
+  /// Past this many days since `last_verified`, a figure is shown with a
+  /// recheck cue. In the data file rather than a constant here so the
+  /// threshold is tunable on the same asset-deploy path as the figures.
   pub stale_after_days: i64,
   pub heading: String,
   pub subhead: String,
@@ -65,10 +66,10 @@ pub struct Section {
 }
 
 // The file is hand-edited on a path that skips a Rust rebuild, so these are
-// what stand between a slip in it and a wrong number on a public page. They
-// mirror the pricing file's guards, because the failure modes are the same
-// ones: an unreadable figure, a mangled thousands separator, and a total
-// that no longer equals the lines above it.
+// what stand between a slip in it and a wrong number on a public page: an
+// unreadable figure, a figure under the wrong column, and a total that no
+// longer equals the lines above it. `pricing_data`'s tests hold its
+// statuses and dates.
 #[cfg(test)]
 mod the_tco_file_says_what_it_claims {
   use super::BAKED_TCO;
