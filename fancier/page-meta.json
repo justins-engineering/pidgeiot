@@ -40,7 +40,7 @@
     },
     "/self-hosting/": {
       "title": "What Self-Hosting an IoT Stack Costs | PidgeIoT",
-      "description": "ThingsBoard Community Edition is free software on a cheap server. We price the rest: the licence, the box, and the hours you spend patching and on call."
+      "description": "ThingsBoard Community Edition 4.3 is free software on a cheap server. We price the rest: the licence, the box, and the hours you spend patching and on call."
     },
     "/documentation/": {
       "title": "Documentation: Connect Your First Device | PidgeIoT",

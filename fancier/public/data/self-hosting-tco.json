@@ -5,19 +5,24 @@
     "and redeploy the assets. The page re-reads this file on load, so no Rust rebuild is needed.",
     "Figures older than stale_after_days render with a visible recheck cue.",
     "Every figure is a MONTHLY cost for a 1,000-device fleet, so the three options are comparable.",
-    "The server line uses the CHEAPEST tier of its published range on purpose. It is the number",
-    "least flattering to us, and a comparison that picks the flattering end is not worth writing.",
+    "The server line is a named, orderable server with the 8 GB that ThingsBoard's install guide gives",
+    "a small production install (thingsboard.io/docs/user-guide/install/ubuntu/): OVHcloud VPS-2, the",
+    "cheapest OVHcloud tier with 8 GB (us.ovhcloud.com/vps/), $8.50 a month on a 12-month term paid up",
+    "front and $10.00 with no commitment. It is not the cheapest 8 GB server anywhere (Contabo listed",
+    "one at EUR 4.40 a month before VAT for the first 24 months on 2026-11-19), so the page names the host",
+    "and never calls it the cheapest. Print that tier's lowest price with a qualifier saying what the",
+    "price requires. Re-read both pages and re-date both ThingsBoard rows together.",
     "Hours are deliberately NOT a figure here: they are the reader's, not ours. The page states",
     "the loaded hourly band and lets them do their own arithmetic.",
     "Where the figures come from. Ours is the Scale tier as src/views/pricing.rs prints it, which",
     "is also the pidgeiot row's monthly total in pricing-comparison.json; all three must agree.",
-    "ThingsBoard's are the self-managed licence tab of thingsboard.io/pricing/, each row's source.",
+    "ThingsBoard's are the On-premises tab of thingsboard.io/pricing/, each row's source.",
     "The analysis behind the page is not in this repo; it is the internal pricing analysis,",
     "section 4.4, 'Customers self-hosting",
-    "instead of paying', for the three options and the $20 to $40 server band, and section 1.3",
+    "instead of paying', for the three options, and section 1.3",
     "(ThingsBoard, the primary competitor) for the $499 self-managed licence at 1,000 devices.",
     "The $75 to $125 loaded hourly band is the internal payments decision,",
-    "section 3a.5, 'Revised cost, with the engineering priced in'."
+    "section 3a.5, 'Revised cost, with the engineering priced in', re-confirmed by the owner on 2026-11-19."
   ],
   "schema": 1,
   "stale_after_days": 90,
@@ -44,32 +49,32 @@
     {
       "id": "thingsboard-ce",
       "platform": "ThingsBoard Community Edition",
-      "plan": "self-hosted",
+      "plan": "4.3 LTS, self-hosted",
       "figures": {
         "software": {
           "value": "$0",
           "unit": "USD/month at 1,000 devices",
-          "qualifier": "Apache 2.0, genuinely free"
+          "qualifier": "Apache 2.0, patched to July 2027"
         },
         "server": {
-          "value": "$20",
+          "value": "$8.50",
           "unit": "USD/month at 1,000 devices",
-          "qualifier": "cheapest tier; $20 to $40 typical"
+          "qualifier": "OVHcloud VPS-2, 8 GB, paid a year ahead"
         },
         "subtotal": {
-          "value": "$20",
+          "value": "$8.50",
           "unit": "USD/month at 1,000 devices"
         }
       },
       "status": "verified",
-      "last_verified": "2026-08-23",
+      "last_verified": "2026-11-19",
       "source": "https://thingsboard.io/pricing/",
       "note": "Free software, and its dashboards do far more than ours. Everything below this line is yours: upgrades, backups, TLS renewal, and the pager."
     },
     {
       "id": "thingsboard-pe",
-      "platform": "ThingsBoard Professional Edition",
-      "plan": "self-managed licence",
+      "platform": "ThingsBoard",
+      "plan": "4.4 on-premises, Business plan",
       "figures": {
         "software": {
           "value": "$499",
@@ -77,19 +82,19 @@
           "qualifier": "1,000-device licence"
         },
         "server": {
-          "value": "$20",
+          "value": "$8.50",
           "unit": "USD/month at 1,000 devices",
-          "qualifier": "cheapest tier; $20 to $40 typical"
+          "qualifier": "OVHcloud VPS-2, 8 GB, paid a year ahead"
         },
         "subtotal": {
-          "value": "$519",
+          "value": "$507.50",
           "unit": "USD/month at 1,000 devices"
         }
       },
       "status": "verified",
-      "last_verified": "2026-08-23",
+      "last_verified": "2026-11-19",
       "source": "https://thingsboard.io/pricing/",
-      "note": "You pay for the licence and still run the machine, so the ops burden is identical to Community Edition."
+      "note": "From 4.4 its Business Source License is free with ThingsBoard branding kept, for non-commercial use to 1,000 devices or a new commercial install to 100 on one server, so a new commercial fleet of a thousand pays this and still runs the machine."
     },
     {
       "id": "pidgeiot-scale",
@@ -111,17 +116,17 @@
         }
       },
       "status": "ours",
-      "last_verified": "2026-08-23",
-      "note": "33% under self-managed Professional Edition before a single hour is counted, and the hours below are ours rather than yours."
+      "last_verified": "2026-11-19",
+      "note": "31% under ThingsBoard's Business plan before a single hour is counted, and the hours below are ours rather than yours."
     }
   ],
   "hours": {
     "heading": "Then your hours, which nobody budgets",
-    "body": "Patching, upgrades, backups you have tested restoring, TLS renewal, and being the person who gets paged when ingestion stops. At $75 to $125 an hour, the loaded rate we use for our own build-versus-buy decisions, Community Edition costs what we charge at somewhere between two and a half and four and a half hours a month.",
+    "body": "Patching, upgrades, backups you have tested restoring, TLS renewal, and being the person who gets paged when ingestion stops. At $75 to $125 an hour, the loaded rate we use for our own build-versus-buy decisions, Community Edition 4.3 costs what we charge at somewhere between two and three quarters and four and a half hours a month.",
     "rate_low": "$75",
     "rate_high": "$125",
-    "source": "https://pidgeiot.com/pricing/",
-    "last_verified": "2026-08-23"
+    "source": "Internal payments decision, section 3a.5, re-confirmed by the owner 2026-11-19",
+    "last_verified": "2026-11-19"
   },
   "concession": "If your own dashboards or owning the box matter more than those hours, self-host. We would rather you did that than pay us and resent it. Simplicity alone wins us nothing against software that is free and good.",
   "exit": {
