@@ -126,9 +126,7 @@ impl Provenance {
   }
 }
 
-/// Rendered in a cell with no figure. A vendor whose pricing cannot be
-/// determined says so; it never gets an estimate standing in for a number
-/// they do not publish.
+/// Rendered in a cell with no figure; an estimate never stands in for one.
 pub const NOT_PUBLISHED: &str = "not published";
 
 impl Row {
