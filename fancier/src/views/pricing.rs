@@ -618,7 +618,7 @@ pub fn PricingPage() -> Element {
           label: "Billable messages",
           value: "$0.30",
           note: "per 10,000 · pooled",
-          body: "A billable message is one device→platform report: a telemetry reading (each one in a batch counts), a shadow report-back, or a log upload. Pooled across the whole account.",
+          body: "A billable message is one device→platform report: a telemetry reading (each one in a batch counts), a shadow report-back, or a log upload. Pooled across the whole account. Each extra device you pay for adds 30,000 messages a month to the pool.",
         }
         NeverCard {
           label: "Never metered",
