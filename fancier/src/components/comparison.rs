@@ -1,10 +1,7 @@
-// The competitor comparison, shared by the sales page and the full
-// comparison page. Both render the same rows from the same file with the
-// same provenance; they differ only in how much of it they show, which is
-// `pricing_data::View`. Keeping one implementation is the point: two
-// copies would be free to disagree about a figure, and the whole reason
-// these numbers live in a data file is that they must not.
-use crate::helpers::pricing_data::{self, Column, Figure, Profile, Provenance, Row, View};
+// The table the self-hosting page draws from its data file: one row per
+// option, a figure per column, and under each name where the figure came
+// from and when it was last checked.
+use crate::helpers::pricing_data::{self, Column, Figure, Provenance, Row};
 use dioxus::prelude::*;
 use time::Date;
 
@@ -12,8 +9,8 @@ use time::Date;
 /// the row is a stack rather than a table row, with no header above it,
 /// so every line has to name its own column; drawing both layouts from
 /// this one list is what keeps the stack from dropping a column the table
-/// shows. A vendor with nothing published at a fleet size still gets that
-/// line, saying so, rather than the line quietly vanishing.
+/// shows. A cell with no figure still gets its line, saying so, rather
+/// than the line quietly vanishing.
 struct Cell<'a> {
   column: &'a Column,
   figure: Option<&'a Figure>,
@@ -77,7 +74,7 @@ fn FigureSource(row: Row, stale: bool) -> Element {
   }
 }
 
-/// One vendor: what they charge, and in one line, the thing that actually
+/// One option: what it costs, and in one line, the thing that actually
 /// decides it. The difference sits with the platform name rather than in a
 /// list below the table, because a reader comparing prices will not scroll
 /// to find out what a price buys.
@@ -89,13 +86,7 @@ fn FigureSource(row: Row, stale: bool) -> Element {
 /// every figure without either. The `max-md:` classes carry the whole
 /// treatment so that from `md` up the cells are styled exactly as before.
 #[component]
-pub fn ComparisonRow(
-  row: Row,
-  columns: Vec<Column>,
-  view: View,
-  today: Date,
-  stale_after: i64,
-) -> Element {
+pub fn ComparisonRow(row: Row, columns: Vec<Column>, today: Date, stale_after: i64) -> Element {
   let stale = row.is_stale(today, stale_after);
   let unit_per_line = shared_unit(&columns).is_none();
 
@@ -110,7 +101,7 @@ pub fn ComparisonRow(
             span { class: "font-normal text-base-content/70", " · {plan}" }
           }
         }
-        if let Some(note) = row.note_for(view) {
+        if let Some(note) = row.note.as_ref() {
           div { class: "mt-0.5 text-sm font-normal text-base-content/70", "{note}" }
         }
         FigureSource { row: row.clone(), stale }
@@ -146,16 +137,13 @@ pub fn ComparisonRow(
 }
 
 /// The table itself: one header naming the columns, one `ComparisonRow`
-/// per row. Shared by the pricing comparison and the self-hosting page so
-/// the phone treatment above is decided once. The first header is the
-/// caller's because the two pages disagree about what a row is: a platform
-/// on one, an option on the other.
+/// per row. The first header is the caller's, since it names what a row is
+/// on that page.
 #[component]
 pub fn ComparisonTable(
   first_heading: &'static str,
   columns: Vec<Column>,
   rows: Vec<Row>,
-  view: View,
   today: Date,
   stale_after: i64,
 ) -> Element {
@@ -182,145 +170,11 @@ pub fn ComparisonTable(
               key: "{row.id}",
               row: row.clone(),
               columns: columns.clone(),
-              view,
               today,
               stale_after,
             }
           }
         }
-      }
-    }
-  }
-}
-
-/// One cadence: one table of things you can buy, then the separate
-/// question of assembling it yourself.
-#[component]
-pub fn ProfileComparison(profile: Profile, view: View, today: Date, stale_after: i64) -> Element {
-  let columns = profile.columns(view);
-  let rows = profile.rows(view);
-
-  rsx! {
-    div { class: "mt-16 first:mt-0",
-      h3 { class: "text-2xl md:text-3xl font-extrabold tracking-tight",
-        "{profile.heading(view)}"
-      }
-      p { class: "mt-3 text-base-content/70 leading-relaxed", "{profile.subhead(view)}" }
-
-      ComparisonTable {
-        first_heading: "Platform",
-        columns,
-        rows,
-        view,
-        today,
-        stale_after,
-      }
-
-      if let Some(closing) = profile.closing.as_ref() {
-        p { class: "mt-5 text-base-content/80 leading-relaxed font-medium", "{closing}" }
-      }
-
-      if view == View::Full {
-        // Raw infrastructure, deliberately not a row in the table above. A
-        // rate in cents sitting in a price column anchors a reader before any
-        // feature list reaches them, so they meet the reason first and the
-        // rates second, as a footnote rather than a ranking.
-        div { class: "mt-6 rounded-2xl border border-base-300 bg-base-100 p-5",
-          p { class: "text-sm text-base-content/75 leading-relaxed",
-            "{profile.build_your_own_intro}"
-          }
-          p { class: "mt-3 text-xs text-base-content/50",
-            "Per device per month at {reference_label(&profile)}:"
-          }
-          ul { class: "mt-1.5 flex flex-col gap-1.5 text-xs text-base-content/60",
-            for row in profile.build_your_own.iter() {
-              li { key: "{row.id}", class: "flex flex-wrap items-baseline gap-x-2",
-                span { class: "font-bold text-base-content/80",
-                  "{row.platform}"
-                  if let Some(plan) = row.plan.as_ref() {
-                    span { class: "font-normal", ", {plan}" }
-                  }
-                }
-                span { class: "font-bold text-base-content/80",
-                  "{rate_at_reference(&row, &profile)}"
-                }
-                if let Some(note) = row.note.as_ref() {
-                  span { "{note}" }
-                }
-                if let Some(host) = row.source_host() {
-                  span { class: if row.is_stale(today, stale_after) { "text-warning font-medium" },
-                    "{host}, checked {row.verified_label()}"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-/// The rate to print for a build-it-yourself line: the one at the
-/// profile's reference scale, named beside the list so it is never a bare
-/// number. Quoting each row's own cheapest instead would have printed
-/// Azure's ten-thousand-device rate next to AWS's thousand-device one,
-/// with nothing on the page saying they were measured differently.
-fn rate_at_reference(row: &Row, profile: &Profile) -> String {
-  profile
-    .columns
-    .iter()
-    .find(|column| column.key == profile.reference_column)
-    .and_then(|column| row.figure(column))
-    .map(|figure| figure.value.clone())
-    .unwrap_or_else(|| pricing_data::NOT_PUBLISHED.to_string())
-}
-
-/// The reference column's own label, for the line that says what scale
-/// those rates are quoted at.
-fn reference_label(profile: &Profile) -> String {
-  profile
-    .columns
-    .iter()
-    .find(|column| column.key == profile.reference_column)
-    .map(|column| column.label.clone())
-    .unwrap_or_default()
-}
-
-/// Every table on a page, for one view. The data hook lives here rather
-/// than in either page so both fetch identically: same file, same
-/// post-hydration write, same fallback to the baked copy.
-#[component]
-pub fn ComparisonTables(view: View) -> Element {
-  let mut comparison = use_signal(pricing_data::baked);
-
-  // Same shape as views::demo's poll, and never runs during the
-  // synchronous SSG pass for the same reason -- so the prerendered tables
-  // are the baked copy, and this is only the hydrated page catching up
-  // with whatever the deployed file says now.
-  //
-  // Sets the signal even when the fetch fails, because `today()` below is
-  // evaluated at render time and the prerendered HTML evaluated it at
-  // build time. A prerendered page hydrates by adopting its own markup, so
-  // without a post-hydration write nothing would re-render and the table
-  // would keep the build's verdict on its own staleness.
-  use_future(move || async move {
-    let published = pricing_data::fetch_published().await;
-    comparison.set(published.unwrap_or_else(pricing_data::baked));
-  });
-
-  let data = comparison();
-  let today = pricing_data::today();
-  let stale_after = data.stale_after_days;
-
-  rsx! {
-    for profile in data.profiles.iter() {
-      ProfileComparison {
-        key: "{profile.id}",
-        profile: profile.clone(),
-        view,
-        today,
-        stale_after,
       }
     }
   }

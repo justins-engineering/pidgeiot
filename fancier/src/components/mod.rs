@@ -87,7 +87,7 @@ mod feedback_modal;
 pub use feedback_modal::{FeedbackForm, FeedbackModal};
 
 mod comparison;
-pub use comparison::{ComparisonTable, ComparisonTables};
+pub use comparison::ComparisonTable;
 
 mod danger_zone;
 pub use danger_zone::{DangerAction, DangerZone};
