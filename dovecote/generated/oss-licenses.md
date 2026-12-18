@@ -1,6 +1,6 @@
 Jump to a license:
 
-- [MIT License (MIT)](#license-dovecote-MIT) — 138 package(s)
+- [MIT License (MIT)](#license-dovecote-MIT) — 139 package(s)
 - [Unicode License v3 (Unicode-3.0)](#license-dovecote-Unicode-3.0) — 21 package(s)
 - [Apache License 2.0 (Apache-2.0)](#license-dovecote-Apache-2.0) — 5 package(s)
 - [BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)](#license-dovecote-BSD-3-Clause) — 5 package(s)
@@ -1380,7 +1380,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [http 1.5.0](https://github.com/hyperium/http)
+**Used by:** [http 1.6.0](https://github.com/hyperium/http)
 
 
 ````text
@@ -1477,7 +1477,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [autocfg 1.5.1](https://github.com/cuviper/autocfg)
+**Used by:** [autocfg 1.5.2](https://github.com/cuviper/autocfg)
 
 
 ````text
@@ -1638,7 +1638,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [block-buffer 0.12.1](https://github.com/RustCrypto/utils)
+**Used by:** [block-buffer 0.12.3](https://github.com/RustCrypto/utils)
 
 
 ````text
@@ -1735,7 +1735,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [getrandom 0.4.3](https://github.com/rust-random/getrandom)
+**Used by:** [getrandom 0.4.4](https://github.com/rust-random/getrandom)
 
 
 ````text
@@ -1991,7 +1991,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [cmov 0.5.4](https://github.com/RustCrypto/utils), [hybrid-array 0.4.15](https://github.com/RustCrypto/hybrid-array)
+**Used by:** [cmov 0.5.4](https://github.com/RustCrypto/utils), [hybrid-array 0.4.16](https://github.com/RustCrypto/hybrid-array)
 
 
 ````text
@@ -2075,7 +2075,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [ctutils 0.4.8](https://github.com/RustCrypto/utils)
+**Used by:** [ctutils 0.4.9](https://github.com/RustCrypto/utils)
 
 
 ````text
@@ -2206,7 +2206,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [rand 0.10.4](https://github.com/rust-random/rand), [rand 0.8.8](https://github.com/rust-random/rand), [rand_core 0.6.4](https://github.com/rust-random/rand)
+**Used by:** [rand 0.10.5](https://github.com/rust-random/rand), [rand 0.8.8](https://github.com/rust-random/rand), [rand_core 0.6.4](https://github.com/rust-random/rand)
 
 
 ````text
@@ -2347,7 +2347,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [chrono 0.4.45](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [whoami 2.1.3](https://github.com/ardaku/whoami)
+**Used by:** [chrono 0.4.46](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [whoami 2.1.3](https://github.com/ardaku/whoami)
 
 
 ````text
@@ -2375,7 +2375,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.54.1](https://github.com/tokio-rs/tokio)
+**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.54.2](https://github.com/tokio-rs/tokio)
 
 
 ````text
@@ -2433,7 +2433,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.18](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.229](https://github.com/serde-rs/serde), [serde_core 1.0.229](https://github.com/serde-rs/serde), [serde_derive 1.0.229](https://github.com/serde-rs/serde), [serde_json 1.0.154](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
+**Used by:** [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.230](https://github.com/serde-rs/serde), [serde_core 1.0.230](https://github.com/serde-rs/serde), [serde_derive 1.0.230](https://github.com/serde-rs/serde), [serde_json 1.0.157](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
 
 
 ````text
@@ -2457,7 +2457,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [siphasher 1.0.4](https://github.com/jedisct1/rust-siphash)
+**Used by:** [siphasher 1.0.5](https://github.com/jedisct1/rust-siphash)
 
 
 ````text
@@ -2608,7 +2608,7 @@ THE SOFTWARE.
 
 ````
 
-**Used by:** [byteorder 1.5.1](https://github.com/BurntSushi/byteorder), [memchr 2.8.3](https://github.com/BurntSushi/memchr)
+**Used by:** [byteorder 1.5.1](https://github.com/BurntSushi/byteorder), [memchr 2.8.4](https://github.com/BurntSushi/memchr)
 
 
 ````text
@@ -2637,7 +2637,35 @@ SOFTWARE.
 
 ````
 
-**Used by:** [postgres-protocol 0.6.12](https://github.com/rust-postgres/rust-postgres), [postgres-types 0.2.14](https://github.com/rust-postgres/rust-postgres), [tokio-postgres 0.7.18](https://github.com/rust-postgres/rust-postgres)
+**Used by:** [postgres-protocol 0.6.13](https://github.com/rust-postgres/rust-postgres), [postgres-types 0.2.15](https://github.com/rust-postgres/rust-postgres), [tokio-postgres 0.7.19](https://github.com/rust-postgres/rust-postgres)
+
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2025 Alice Maz, Marshall Pierce
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+````
+
+**Used by:** [base64 0.23.1](https://github.com/marshallpierce/rust-base64)
 
 
 ````text
