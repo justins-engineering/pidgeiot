@@ -8,12 +8,16 @@ use dioxus_free_icons::Icon;
 use dioxus_free_icons::icons::ld_icons::LdX;
 use uuid::Uuid;
 
+const MIB: u64 = 1024 * 1024;
+
 fn format_bytes(len: i64) -> String {
   let len = len.max(0) as u64;
   if len < 1024 {
     format!("{len} B")
-  } else {
+  } else if len < MIB {
     format!("{:.1} KB", len as f64 / 1024.0)
+  } else {
+    format!("{:.1} MB", len as f64 / MIB as f64)
   }
 }
 
@@ -314,9 +318,9 @@ pub fn FirmwareModal(
                               .set(
                                   Some(
                                       format!(
-                                          "File is {} KB, which is over the {} KB limit.",
-                                          file.size() / 1024,
-                                          capsules::MAX_FIRMWARE_BYTES / 1024,
+                                          "File is {} MB, which is over the {} MB limit.",
+                                          file.size().div_ceil(MIB),
+                                          capsules::MAX_FIRMWARE_BYTES as u64 / MIB,
                                       ),
                                   ),
                               );

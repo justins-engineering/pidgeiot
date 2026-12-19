@@ -87,8 +87,11 @@ pub const NIDD_FOTA_READ_LIMIT: Duration = Duration::from_secs(2);
 /// Hex characters of the image's sha256 that name it in a FOTA frame: the content, not the
 /// `target_version`, which also moves on config-only writes.
 pub const NIDD_FOTA_SHA_CHARS: usize = 16;
-/// Longest `FOTA_CHUNK` header: the sha prefix, two seven-digit integers (images cap at 2 MiB),
-/// the two spaces and the newline.
+/// Largest image a NIDD device is served: its offsets and totals stay within seven digits, and an
+/// image over NB-IoT is costly long before this.
+pub const NIDD_FOTA_MAX_IMAGE_BYTES: u32 = 2 * 1024 * 1024;
+/// Longest `FOTA_CHUNK` header: the sha prefix, two seven-digit integers
+/// (`NIDD_FOTA_MAX_IMAGE_BYTES`), the two spaces and the newline.
 const NIDD_FOTA_HEADER_MAX: usize = NIDD_FOTA_SHA_CHARS + 1 + 7 + 1 + 7 + 1;
 /// Most decimal digits of a FOTA frame's offset, length or total.
 const NIDD_FOTA_DIGITS_MAX: usize = 7;
@@ -1570,7 +1573,13 @@ mod tests {
   #[test]
   fn the_widest_fota_chunk_fits_one_downlink() {
     let chunk = [0xffu8; NIDD_FOTA_CHUNK_BYTES as usize];
-    let frame = fota_chunk_frame("ffffffffffffffff", 2_095_872, 2_097_152, &chunk);
+    let total = NIDD_FOTA_MAX_IMAGE_BYTES;
+    let frame = fota_chunk_frame(
+      "ffffffffffffffff",
+      total - NIDD_FOTA_CHUNK_BYTES,
+      total,
+      &chunk,
+    );
     assert_eq!(frame.len(), 1 + NIDD_FOTA_HEADER_MAX + 1286);
     let whole = signed(&[0xff; NIDD_CLAIM_KEY_BYTES], frame);
     assert_eq!(whole.len(), 1336);
