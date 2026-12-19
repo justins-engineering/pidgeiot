@@ -1571,11 +1571,12 @@ pub struct LogDictionaryInfo {
 // --- Firmware / FOTA ---
 
 /// Size cap enforced by dovecote's `POST /flocks/:flock_id/firmware` route
-/// -- this fleet's signed MCUboot application images run ~300KB-1MB
-/// (`~/pigeon-examples/build/dfu_application.zip`), so 2MB is generous
-/// headroom, not a tuned limit. Exported so any future device-side or
-/// dashboard-side caller can pre-check without duplicating the number.
-pub const MAX_FIRMWARE_BYTES: usize = 2 * 1024 * 1024;
+/// and pre-checked by the dashboard. 64 MiB fits an embedded Linux update
+/// bundle (a compressed root filesystem); MCUboot images run ~300KB-1MB.
+/// The route holds the whole body in Worker memory, so this is sized for
+/// the local dev stack, not for production's 128 MB isolate. A NIDD device
+/// keeps its own smaller cap (`NIDD_FOTA_MAX_IMAGE_BYTES` in dovecote).
+pub const MAX_FIRMWARE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Shape embedded at `target_config.firmware` in a pigeon's shadow -- the
 /// shadow-driven update signal. A nested object, not a flat key, since

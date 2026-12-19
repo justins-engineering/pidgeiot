@@ -1906,7 +1906,10 @@ and upload again. Binding an unbound row is
   catalog holds them
   unbound, or another pigeon or a flock's config targets them. These messages never name the
   other pigeon or flock: identical bytes can sit in another account's flock.
-- `413 Payload Too Large` if the body exceeds ~2 MiB (`capsules::MAX_FIRMWARE_BYTES`).
+- `413 Payload Too Large` if the body exceeds 64 MiB (`capsules::MAX_FIRMWARE_BYTES`), sized for
+  an embedded Linux update bundle. The route reads the whole body into Worker memory, so this
+  cap holds on the local dev stack; production's 128 MB isolate needs a streamed upload first.
+  A NIDD pigeon is served at most 2 MiB (`NIDD_FOTA_MAX_IMAGE_BYTES`).
 - `500` if the catalog rows and the R2 metadata disagree on the binding (nothing is written), or
   storage failed; the message says when a retry is safe.
 - `503` "this image is being changed; try again" when another write of the same image held its
@@ -1965,7 +1968,8 @@ curl -s https://api.pidgeiot.com/flocks/<flock_id>/firmware \
 Binds an unbound catalog row to one pigeon of this flock, for good. Body:
 `capsules::FirmwareBindingRequest`, `{ "pigeon_id": "<pigeon_id>" }`. Answers the row as
 `capsules::FirmwareImage`. The R2 object is read and put again with the binding as its metadata,
-since R2 has no metadata-only update: for a 2 MiB image, about a second.
+since R2 has no metadata-only update: for a 2 MiB image, about a second. The object is read
+whole into Worker memory, the same limit as the upload.
 
 ```sh
 curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>/binding \

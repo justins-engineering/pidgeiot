@@ -352,7 +352,8 @@ bindings = [
 ]
 
 # Firmware image storage — signed MCUboot application binaries, ~300KB-1MB
-# each, capped at capsules::MAX_FIRMWARE_BYTES (2MB) on upload. DO SQLite
+# each, and embedded Linux update bundles, capped at
+# capsules::MAX_FIRMWARE_BYTES (64 MiB) on upload. DO SQLite
 # cannot hold blobs this size, so they live in R2 instead, content-addressed
 # by sha256 (`firmware/<sha256>.bin`); catalog metadata (version, size,
 # sha256, uploaded_at) lives in Postgres, per flock. Each environment gets

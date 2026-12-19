@@ -4,10 +4,10 @@ use crate::helpers::flock_config::{
   is_field_pigeon,
 };
 use crate::helpers::nidd::{
-  NIDD_CLAIM_KEY_BYTES, NIDD_FOTA_CHUNK_BYTES, NIDD_FOTA_READ_LIMIT, NIDD_FOTA_SHA_CHARS,
-  NIDD_PAUSED_HOLD_SECS, NiddInFlight, NiddRow, NiddSqlRow, STATUS_FOTA_NONE, STATUS_PAUSED,
-  STATUS_STORED, STATUS_UNCLAIMED, Uplink, claim_key_bytes, decode_fota_request, decode_log,
-  decode_uplink, dedupe_key, fota_chunk_frame, fota_none_arg, fota_span, hello_key,
+  NIDD_CLAIM_KEY_BYTES, NIDD_FOTA_CHUNK_BYTES, NIDD_FOTA_MAX_IMAGE_BYTES, NIDD_FOTA_READ_LIMIT,
+  NIDD_FOTA_SHA_CHARS, NIDD_PAUSED_HOLD_SECS, NiddInFlight, NiddRow, NiddSqlRow, STATUS_FOTA_NONE,
+  STATUS_PAUSED, STATUS_STORED, STATUS_UNCLAIMED, Uplink, claim_key_bytes, decode_fota_request,
+  decode_log, decode_uplink, dedupe_key, fota_chunk_frame, fota_none_arg, fota_span, hello_key,
   nidd_object_name, notice_due, parse_error_line, shadow_config_cap, shadow_frame, shadow_push_due,
   shadow_reply_due, sign_frame, status_frame, within,
 };
@@ -20,8 +20,8 @@ use crate::objects::{device_token, mint_device_credential, mint_device_psk, veri
 use crate::queue::TelemetryMessage;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsules::{
-  CoapConfig, Connector, FirmwareTarget, HttpsConfig, MAX_FIRMWARE_BYTES, MAX_LOG_CHUNK_BYTES,
-  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, Pigeon, PigeonAcl,
+  CoapConfig, Connector, FirmwareTarget, HttpsConfig, MAX_LOG_CHUNK_BYTES, MQTT_TLS_PORT,
+  MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, Pigeon, PigeonAcl,
   PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail, PigeonLogChunk, PigeonLogChunkRow,
   PigeonRow, PigeonShadow, PigeonShadowReportRequest, PigeonShadowRow, PigeonShadowUpdateRequest,
   PigeonShadowView, PigeonShadowViewRow, PigeonSuspensionRequest, PigeonUpdateRequest,
@@ -3922,7 +3922,7 @@ async fn nidd_uplink(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
         let target = target.and_then(|target| {
           let total = u32::try_from(target.size)
             .ok()
-            .filter(|&total| total != 0 && total as usize <= MAX_FIRMWARE_BYTES)?;
+            .filter(|&total| total != 0 && total <= NIDD_FOTA_MAX_IMAGE_BYTES)?;
           (target.sha256.get(..NIDD_FOTA_SHA_CHARS) == Some(request.sha16))
             .then_some((target.sha256, total))
         });
