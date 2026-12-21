@@ -7,6 +7,9 @@ pub use about::AboutUs;
 mod contact;
 pub use contact::ContactPage;
 
+mod hardware_makers;
+pub use hardware_makers::HardwareMakersPage;
+
 mod dashboard;
 pub use dashboard::Dashboard;
 

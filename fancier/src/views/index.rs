@@ -429,6 +429,11 @@ const CARDS: [Card; 5] = [
 #[component]
 pub fn Index() -> Element {
   rsx! {
+    p { class: "pt-10 px-4 text-center text-pretty",
+      Link { class: "link link-primary font-semibold", to: Route::HardwareMakersPage {},
+        "Make hardware that runs embedded Linux or an RTOS? This page is for you."
+      }
+    }
     section { id: "home-hero", class: "pt-20 pb-14 text-center",
       div { class: "max-w-5xl mx-auto",
         h1 { class: "text-5xl md:text-7xl font-extrabold tracking-tight max-w-4xl mx-auto text-pretty",

@@ -112,6 +112,7 @@ mod page_meta_matches_the_router {
       Route::FeaturesPage {},
       Route::HowItWorksPage {},
       Route::UseCasesPage {},
+      Route::HardwareMakersPage {},
       Route::PricingPage {},
       Route::SelfHostingPage {},
       Route::DocumentationPage {},

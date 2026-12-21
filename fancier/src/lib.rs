@@ -13,9 +13,9 @@ use uuid::Uuid;
 use views::{
   AboutUs, ApiReferencePage, Architecture, ContactPage, Dashboard, DashboardList, DashboardView,
   DemoPage, DocumentationPage, DpaPage, FeaturesPage, FlockRules, Flocks, GettingStartedPage,
-  HowItWorksPage, Index, InviteAccept, LoginFlow, OpenSourcePage, OrgView, Orgs, PageNotFound,
-  PigeonView, Pigeons, PricingPage, PrivacyPage, RecoveryFlow, RegisterFlow, RuleView,
-  SelfHostingPage, ServerError, SessionInfo, SettingsFlow, StoriesIndex, StoryPage,
+  HardwareMakersPage, HowItWorksPage, Index, InviteAccept, LoginFlow, OpenSourcePage, OrgView,
+  Orgs, PageNotFound, PigeonView, Pigeons, PricingPage, PrivacyPage, RecoveryFlow, RegisterFlow,
+  RuleView, SelfHostingPage, ServerError, SessionInfo, SettingsFlow, StoriesIndex, StoryPage,
   SubprocessorsPage, TermsPage, Unauthorized, UseCasesPage, VerificationFlow, Wrapper,
 };
 
@@ -115,6 +115,8 @@ enum Route {
   HowItWorksPage {},
   #[route("/use-cases/")]
   UseCasesPage {},
+  #[route("/hardware-makers/")]
+  HardwareMakersPage {},
   #[route("/documentation/")]
   DocumentationPage {},
   #[route("/getting-started/")]
@@ -502,6 +504,7 @@ mod public_route_trailing_slash {
   both_forms!(features, "/features", FeaturesPage);
   both_forms!(how_it_works, "/how-it-works", HowItWorksPage);
   both_forms!(use_cases, "/use-cases", UseCasesPage);
+  both_forms!(hardware_makers, "/hardware-makers", HardwareMakersPage);
   both_forms!(documentation, "/documentation", DocumentationPage);
   both_forms!(getting_started, "/getting-started", GettingStartedPage);
   both_forms!(pricing, "/pricing", PricingPage);
