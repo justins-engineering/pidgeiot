@@ -12,21 +12,14 @@ pub fn HardwareMakersPage() -> Element {
       class: "px-4 md:px-10 pt-16 pb-12 bg-base-200 border-b border-base-300",
       div { class: "max-w-4xl mx-auto",
         h1 { class: "text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
-          "See every unit you've shipped, from anywhere."
+          "For hardware makers"
         }
         p { class: "mt-6 text-xl md:text-2xl leading-relaxed text-base-content/80 text-pretty",
-          "I'm Justin Forgue, an embedded engineer in West Springfield, MA. I build PidgeIoT, an open-source device management platform. If you make hardware that runs embedded Linux or an RTOS, I'll get it running on your product and prove it on your own unit."
+          "I'm Justin Forgue, an embedded engineer in West Springfield, MA. I build PidgeIoT, an open-source device management platform."
         }
-      }
-    }
-
-    section { id: "hardware-makers-fit", class: "px-4 md:px-10 pt-14",
-      div { class: "max-w-4xl mx-auto space-y-4",
-        h2 { class: H2, "Is this you?" }
-        p { class: PROSE,
-          "You make a product with a computer in it. A sign, an intercom, a logger, a controller. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
+        p { class: "mt-4 {PROSE} text-pretty",
+          "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
         }
-        p { class: PROSE, "That's the problem I work on." }
       }
     }
 
@@ -54,10 +47,11 @@ pub fn HardwareMakersPage() -> Element {
       div { class: "max-w-4xl mx-auto",
         h2 { class: H2, "What you get" }
         ul { class: "{LIST} list-disc",
-          li { "Every unit in one place, from anywhere." }
-          li { "No need to be on the same network as the device." }
           li {
-            "Which units are online and which have gone quiet. Set an alert and you get an email when one does."
+            "You see every unit in one place, from anywhere, without being on the same network as the device."
+          }
+          li {
+            "You see which units are online and which have stopped reporting, and an alert can email you when one stops."
           }
           li {
             "Change a setting remotely and see what the unit applied. On Linux, connecting the daemon to your own software's settings is part of the integration."
@@ -111,7 +105,7 @@ pub fn HardwareMakersPage() -> Element {
         ol { class: "{LIST} list-decimal",
           li { "Send me a message and tell me what your product runs." }
           li {
-            "We put PidgeIoT on one unit on your bench. One unit is enough to find out if it fits."
+            "Then we put PidgeIoT on one unit on your bench to see if it fits."
           }
           li { "If it fits, I quote the integration before I start." }
         }

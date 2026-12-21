@@ -431,7 +431,7 @@ pub fn Index() -> Element {
   rsx! {
     p { class: "pt-10 px-4 text-center text-pretty",
       Link { class: "link link-primary font-semibold", to: Route::HardwareMakersPage {},
-        "Make hardware that runs embedded Linux or an RTOS? This page is for you."
+        "For companies that make hardware running embedded Linux or an RTOS."
       }
     }
     section { id: "home-hero", class: "pt-20 pb-14 text-center",

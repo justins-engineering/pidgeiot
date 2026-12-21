@@ -31,8 +31,8 @@
       "description": "Five shapes of device fleet: GPS asset tracking, irrigation and soil, machine monitoring, utility metering with your own database, and smart parking."
     },
     "/hardware-makers/": {
-      "title": "Hardware Makers: See Every Unit You've Shipped | PidgeIoT",
-      "description": "Make hardware that runs embedded Linux or an RTOS? I'll get PidgeIoT running on your product and prove it on your own unit."
+      "title": "For Hardware Makers | PidgeIoT",
+      "description": "For companies that make hardware running embedded Linux or an RTOS. I get PidgeIoT running on your product and prove it on your own unit."
     },
     "/pricing/": {
       "title": "Pricing: Ten Devices Free for Good | PidgeIoT",
