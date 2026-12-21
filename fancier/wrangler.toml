@@ -48,6 +48,8 @@ run_worker_first = [
   "/how-it-works/",
   "/use-cases",
   "/use-cases/",
+  "/hardware-makers",
+  "/hardware-makers/",
   "/pricing",
   "/pricing/",
   "/self-hosting",

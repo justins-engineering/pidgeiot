@@ -30,6 +30,10 @@
       "title": "Use Cases: Asset Tracking, Monitoring, OTA | PidgeIoT",
       "description": "Five shapes of device fleet: GPS asset tracking, irrigation and soil, machine monitoring, utility metering with your own database, and smart parking."
     },
+    "/hardware-makers/": {
+      "title": "For Hardware Makers | PidgeIoT",
+      "description": "For companies that make hardware running embedded Linux or an RTOS. I get PidgeIoT running on your product and prove it on your own unit."
+    },
     "/pricing/": {
       "title": "Pricing: Ten Devices Free for Good | PidgeIoT",
       "description": "Ten devices free for good, no card. Paid tiers from $29 a month are priced by the devices that connect, with pooled messages and no feature paywall."
