@@ -1989,7 +1989,8 @@ Binds an unbound catalog row to one pigeon of this flock, for good. Body:
 `capsules::FirmwareImage`. The R2 object is copied onto itself with the binding as its metadata,
 since R2 has no metadata-only update. R2 streams the bytes and checks them against the row's
 sha256, so nothing is read into Worker memory. The copy takes longer the larger the image, and
-other writes of the same image answer `503` while it runs.
+other writes of the same image answer `503` while it runs. Measured on a local `wrangler dev`,
+whose R2 is a simulator on local disk: a 100 MB image binds in about a second and a half.
 
 ```sh
 curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>/binding \
