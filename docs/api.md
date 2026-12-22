@@ -3827,6 +3827,13 @@ Device report-back: confirms `target_config` was applied. Body:
 back — it's stored as-is, not re-derived, since a newer target may already be waiting by the
 time this lands. Returns the updated shadow (same shape as the `GET` above).
 
+A device that takes `target_config.firmware` and does not yet run that image holds
+`current_version` below `target_version` until it does, so the dashboard reads it as behind
+and not as applied: it sends the stored `current_version`, or `0` when that already equals the
+target. `current_config.firmware` is the image it runs. `pigeond`, the embedded Linux daemon,
+reports this way and sends `fw_version`, `fw_slot`, `update_state` and `update_error` as
+telemetry; its README lists their values.
+
 ```sh
 curl -s -X POST https://api.pidgeiot.com/device/pigeons/<pigeon_id>/shadow \
   -H 'Authorization: Bearer <device_token>' \
