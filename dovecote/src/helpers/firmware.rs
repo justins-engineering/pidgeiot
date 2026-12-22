@@ -893,8 +893,8 @@ pub struct Staged {
 
 /// Streams an upload's body into a staging object, hashing it on the way ([`Intake`]): only one
 /// chunk is in memory at a time, and no lock or transaction is held for the client's upload.
-/// `declared` is the `Content-Length` [`declared_length`] passed. A refusal leaves no staging
-/// object; after `Ok` the caller owns it and ends with [`discard_staged`].
+/// `declared` is the `Content-Length` [`declared_length`] passed. A refusal deletes the staging
+/// object ([`discard_staged`]); after `Ok` the caller owns it and ends with the same call.
 pub async fn stage_upload(
   bucket: &Bucket,
   body: ByteStream,
