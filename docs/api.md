@@ -1938,8 +1938,9 @@ long the upload takes. The rules are then decided under a per-image lock that ev
 write for those bytes takes first, and the staged bytes are copied to their content-addressed
 key inside the same transaction as the row, R2 checking them against the sha256, so a failed
 copy writes no row. The copy is skipped when the object is already stored with the same binding
-and size. The staging object is deleted before the response, whatever the outcome; no device
-download reads that prefix.
+and size. The staging object's delete is attempted before the response, whatever the outcome,
+and the bucket's one-day lifecycle rule on that prefix removes one a failed delete or a stopped
+request leaves; no device download reads that prefix.
 
 ```sh
 curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1.0+0&board=circuitdojo_feather/nrf9160/ns' \
