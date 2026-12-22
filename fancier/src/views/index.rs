@@ -747,10 +747,9 @@ pub fn Index() -> Element {
         class: "max-w-6xl mx-auto rounded-3xl bg-primary px-6 md:px-12 py-16 text-center",
         style: "color:var(--color-primary-content)",
         h2 { class: "text-4xl md:text-5xl font-extrabold tracking-tight", "Send up your first bird" }
-        // The design said "the demo flock is already flying"; the public
-        // demo is a single allowlisted device.
+        // The public demo is one pigeon fed simulated readings by a program.
         p { class: "text-lg md:text-xl mt-4",
-          "A real device is already reporting. Ten minutes, no hardware, no card."
+          "The live demo shows simulated readings on a real account, with no signup. To get started you make a free account, and you don't need hardware."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-8",
           Link {

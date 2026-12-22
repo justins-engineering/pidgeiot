@@ -52,7 +52,8 @@ device-to-platform MQTT path against a broker on the same machine.
 
 ## Try it
 
-- [Live Demo](https://pidgeiot.com/demo/): real device telemetry, no signup
+- [Live Demo](https://pidgeiot.com/demo/): simulated sensor readings on a
+  real account, no signup
 - [Features](https://pidgeiot.com/features/) and
   [Pricing](https://pidgeiot.com/pricing/): ten devices free, paid tiers
   priced by what you connect
