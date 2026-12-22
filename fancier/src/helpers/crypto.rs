@@ -45,8 +45,8 @@ mod tests {
 
   #[test]
   fn hex_is_lowercase_with_two_digits_a_byte() {
-    let hex = hex_lower(&[0x00, 0x0f, 0xa0, 0xff]);
-    assert_eq!(hex, "000fa0ff");
+    let hex = hex_lower(&[0x00, 0x0f, 0xa0, 0xff, 0x5c]);
+    assert_eq!(hex, "000fa0ff5c");
     assert_eq!(hex.len(), hex.capacity());
   }
 }
