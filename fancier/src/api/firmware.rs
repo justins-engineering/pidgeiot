@@ -67,8 +67,12 @@ pub async fn upload(
     encoded_bound.as_deref(),
   );
 
+  // The fetch rejects alike for a dropped connection and a file rewritten since the pick.
   let Some(response) = fetch_bytes_any_status("POST", &path, file.as_ref()).await else {
-    return Err("Network error".to_string());
+    return Err(
+      "Upload failed: the connection dropped, or the file changed on disk since it was picked."
+        .to_string(),
+    );
   };
   if !response.ok() {
     return Err(error_text(&response).await);
