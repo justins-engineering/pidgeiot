@@ -104,15 +104,14 @@ pub async fn fetch_json_any_status(
 }
 
 /// Like `fetch_json`, but for routes whose request body **is** raw bytes
-/// rather than a JSON-encoded string -- dovecote's `POST
-/// /flocks/:flock_id/firmware` (docs/api.md's "Firmware" section, same
-/// convention as `POST /device/pigeons/:pigeon_id/logs`) reads the body via
-/// `req.bytes()`, not `req.json()`, so sending `Content-Type:
-/// application/json` here would mislabel the payload even though dovecote
-/// doesn't currently check the header. The response is still JSON, so
-/// `Accept: application/json` stays.
+/// rather than a JSON-encoded string -- dovecote's `PUT
+/// /pigeons/:pigeon_id/log-dictionary` and `POST /flocks/:flock_id/firmware`
+/// (docs/api.md) read the body as it is, so `Content-Type: application/json`
+/// would mislabel the payload even though dovecote doesn't check the header.
+/// The response is still JSON, so `Accept: application/json` stays.
 pub async fn fetch_bytes(method: &str, path: &str, body: &[u8]) -> Option<Response> {
-  let response = fetch_bytes_any_status(method, path, body).await?;
+  let array = js_sys::Uint8Array::from(body);
+  let response = fetch_bytes_any_status(method, path, array.as_ref()).await?;
 
   if !response.ok() {
     error!("{method} {path} failed with status: {}", response.status());
@@ -124,17 +123,20 @@ pub async fn fetch_bytes(method: &str, path: &str, body: &[u8]) -> Option<Respon
 
 /// Like `fetch_bytes`, but hands back the `Response` whatever its status, as
 /// `fetch_json_any_status` does for JSON: the firmware upload shows the
-/// server's refusal text, which names why a binding was refused.
-pub async fn fetch_bytes_any_status(method: &str, path: &str, body: &[u8]) -> Option<Response> {
+/// server's refusal text, which names why a binding was refused. `body` is
+/// anything fetch sends raw: a `Uint8Array`, or a `Blob`, which the browser
+/// reads from disk as it sends and never copies into wasm memory. Either one
+/// goes out with a `Content-Length`.
+pub async fn fetch_bytes_any_status(method: &str, path: &str, body: &JsValue) -> Option<Response> {
   let Ok(headers) = Headers::new() else {
     error!("Failed to create fetch headers!");
     return None;
   };
   headers.append("Accept", "application/json").ok()?;
+  // Without it a `Blob` body is sent under the blob's own type.
   headers
     .append("Content-Type", "application/octet-stream")
     .ok()?;
 
-  let array = js_sys::Uint8Array::from(body);
-  dispatch(method, path, headers, Some(array.as_ref())).await
+  dispatch(method, path, headers, Some(body)).await
 }

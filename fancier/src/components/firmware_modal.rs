@@ -193,7 +193,8 @@ fn delete_blocked(
 /// client-supplied hash for the upload itself (`size`/`sha256` are always
 /// server-computed), so the client-side `helpers::sha256_hex` result here
 /// is a display/sanity-check value only, compared against the server's
-/// response after upload.
+/// response after upload. The picked `File` is both the hash's input and the
+/// request body, so the browser reads the image and it never enters wasm memory.
 #[component]
 pub fn FirmwareModal(
   flock_id: Uuid,
@@ -223,10 +224,9 @@ pub fn FirmwareModal(
     }
   });
 
-  let mut selected_bytes: Signal<Option<Vec<u8>>> = use_signal(|| None);
-  let mut selected_name = use_signal(|| Option::<String>::None);
+  let mut selected_file: Signal<Option<web_sys::File>> = use_signal(|| None);
+  // `None` beside a selected file means its hash is still being taken.
   let mut selected_hash = use_signal(|| Option::<String>::None);
-  let mut is_hashing = use_signal(|| false);
   let mut file_error = use_signal(|| Option::<String>::None);
   let mut version_input = use_signal(String::new);
   let mut board_input = use_signal(String::new);
@@ -329,35 +329,35 @@ pub fn FirmwareModal(
               onchange: move |evt: Event<FormData>| {
                   async move {
                       file_error.set(None);
-                      selected_bytes.set(None);
-                      selected_name.set(None);
+                      selected_file.set(None);
                       selected_hash.set(None);
                       upload_result.set(None);
                       upload_error.set(None);
-                      let Some(file) = evt.files().into_iter().next() else {
+                      let Some(picked) = evt.files().into_iter().next() else {
                           return;
                       };
-                      if let Some(text) = over_limit_text(file.size()) {
+                      if let Some(text) = over_limit_text(picked.size()) {
                           file_error.set(Some(text));
                           return;
                       }
-                      let bytes = match file.read_bytes().await {
-                          Ok(b) => b.to_vec(),
-                          Err(err) => {
-                              file_error.set(Some(format!("Failed to read file: {err}")));
-                              return;
-                          }
+                      let Some(file) = picked.inner().downcast_ref::<web_sys::File>().cloned()
+                      else {
+                          file_error.set(Some("Failed to read file.".to_string()));
+                          return;
                       };
-                      is_hashing.set(true);
-                      let hash = crate::helpers::sha256_hex(&bytes).await;
-                      is_hashing.set(false);
+                      // Set before the hash, so the file shows as hashing meanwhile.
+                      selected_file.set(Some(file.clone()));
+                      let hash = crate::helpers::sha256_hex(&file).await;
+                      // A file picked meanwhile owns the form by now.
+                      if selected_file.read().as_ref() != Some(&file) {
+                          return;
+                      }
                       let Some(hash) = hash else {
+                          selected_file.set(None);
                           file_error.set(Some("Failed to hash the file in-browser.".to_string()));
                           return;
                       };
-                      selected_name.set(Some(file.name()));
                       selected_hash.set(Some(hash));
-                      selected_bytes.set(Some(bytes));
                   }
               },
             }
@@ -366,18 +366,16 @@ pub fn FirmwareModal(
             }
           }
 
-          if let Some(name) = selected_name.read().as_ref() {
+          if let Some(file) = selected_file.read().as_ref() {
             div { class: "text-xs font-mono bg-base-200 rounded p-2 flex flex-col gap-1",
-              div {
-                "{name}, {selected_bytes.read().as_ref().map(|b| b.len()).unwrap_or(0)} bytes"
-              }
-              if is_hashing() {
+              div { "{file.name()}, {file.size() as u64} bytes" }
+              if let Some(hash) = selected_hash.read().as_ref() {
+                div { class: "break-all", "sha256: {hash}" }
+              } else {
                 div { class: "flex items-center gap-2",
                   span { class: "loading loading-spinner loading-xs" }
                   "Hashing..."
                 }
-              } else if let Some(hash) = selected_hash.read().as_ref() {
-                div { class: "break-all", "sha256: {hash}" }
               }
             }
           }
@@ -448,17 +446,17 @@ pub fn FirmwareModal(
 
           button {
             class: "btn btn-primary btn-sm self-start",
-            disabled: selected_bytes.read().is_none() || version_input.read().trim().is_empty()
-                || board_input.read().trim().is_empty() || is_uploading() || is_hashing(),
+            disabled: selected_hash.read().is_none() || version_input.read().trim().is_empty()
+                || board_input.read().trim().is_empty() || is_uploading(),
             onclick: {
                 let pigeon_id = pigeon_id.clone();
                 move |_| {
-                    let bytes = selected_bytes.read().clone();
+                    let file = selected_file.read().clone();
                     let version = version_input.read().trim().to_string();
                     let board = board_input.read().trim().to_string();
                     let bound = bind_to_pigeon().then(|| pigeon_id.clone());
                     async move {
-                        let Some(bytes) = bytes else {
+                        let Some(file) = file else {
                             return;
                         };
                         is_uploading.set(true);
@@ -468,7 +466,7 @@ pub fn FirmwareModal(
                                 &version,
                                 &board,
                                 bound.as_deref(),
-                                &bytes,
+                                &file,
                             )
                             .await
                         {

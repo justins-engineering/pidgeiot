@@ -37,6 +37,7 @@ web-sys = { version = "0.3", features = [
   "Storage",
   "Blob",
   "BlobPropertyBag",
+  "File",
   "Url",
   "Document",
   "Element",
