@@ -326,6 +326,7 @@ pub fn FirmwareModal(
             input {
               r#type: "file",
               class: "file-input file-input-bordered file-input-sm w-full",
+              disabled: is_uploading(),
               onchange: move |evt: Event<FormData>| {
                   async move {
                       file_error.set(None);
