@@ -978,7 +978,8 @@ fn needs_put(stored: Option<(Option<&str>, u64)>, bound: Option<&str>, size: u64
 }
 
 /// How long one copy may take. It runs under the image's lock, where every other write of the
-/// image waits two seconds and answers [`IMAGE_BUSY`].
+/// image waits two seconds and answers [`IMAGE_BUSY`]. A delete of the row's pigeon or flock
+/// waits the copy out, because the row written before it key-shares both.
 const COPY_LIMIT: Duration = Duration::from_secs(60);
 
 /// Ends the catalog transaction's session if it sits idle past a copy's limit, so a Worker
@@ -994,10 +995,11 @@ async fn limit_copy_idle(tx: &Transaction<'_>) -> Result<()> {
 }
 
 /// Copies the `size` bytes stored at `from` to `to`, carrying `bound` as the binding metadata
-/// or none, and answers whether `to` now holds exactly the bytes `sha256` names. R2 pumps the
-/// bytes itself and refuses a put whose bytes do not hash to `sha256`, so none of the image
-/// enters Worker memory and an altered or short read cannot replace the stored copy. `from`
-/// may equal `to`: R2 has no metadata-only update, so a bind copies an object onto itself.
+/// or none, and answers whether `to` now holds exactly the bytes `sha256` names. The Workers
+/// runtime pumps the bytes outside the isolate and R2 refuses a put whose bytes do not hash to
+/// `sha256`, so none of the image enters Worker memory and an altered or short read cannot
+/// replace the stored copy. `from` may equal `to`: R2 has no metadata-only update, so a bind
+/// copies an object onto itself.
 async fn copy_object(
   bucket: &Bucket,
   from: &str,

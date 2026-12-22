@@ -1991,9 +1991,10 @@ curl -s https://api.pidgeiot.com/flocks/<flock_id>/firmware \
 Binds an unbound catalog row to one pigeon of this flock, for good. Body:
 `capsules::FirmwareBindingRequest`, `{ "pigeon_id": "<pigeon_id>" }`. Answers the row as
 `capsules::FirmwareImage`. The R2 object is copied onto itself with the binding as its metadata,
-since R2 has no metadata-only update. R2 streams the bytes and checks them against the row's
-sha256, so nothing is read into Worker memory. The copy takes longer the larger the image, and
-other writes of the same image answer `503` while it runs. Measured on a local `wrangler dev`,
+since R2 has no metadata-only update. The Workers runtime streams the bytes and R2 checks them
+against the row's sha256, so nothing is read into Worker memory. The copy takes longer the larger
+the image; other writes of the same image wait up to two seconds for it and answer `503` past
+that. Measured on a local `wrangler dev`,
 whose R2 is a simulator on local disk: a 100 MB image binds in about a second and a half.
 
 ```sh
