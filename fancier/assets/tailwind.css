@@ -401,6 +401,162 @@ section {
   transform: scale(1.1) rotate(5deg);
 }
 
+/* == Homepage trip (#home-route) == */
+
+/* Tokens, not lengths: a child resolves the cqw against the track. From md up
+   the stops sit over the centres of the three cards below (a gap-6 grid). */
+.route-track {
+  container-type: inline-size;
+  --route-device: 10cqw;
+  --route-edge: 50cqw;
+  --route-you: calc(100cqw - var(--route-device));
+
+  @variant md {
+    --route-device: calc((100cqw - 3rem) / 6);
+  }
+}
+
+.route-line {
+  left: var(--route-device);
+  right: var(--route-device);
+}
+
+.route-at-device {
+  left: var(--route-device);
+}
+
+.route-at-via {
+  left: calc((var(--route-device) + var(--route-edge)) / 2);
+}
+
+.route-at-edge {
+  left: var(--route-edge);
+}
+
+.route-at-you {
+  left: var(--route-you);
+}
+
+.route-via-label {
+  display: none;
+}
+
+/* The marker's trip takes 4s and each transport gets one trip as its turn, in
+   the order of TRANSPORTS in views/index.rs. */
+@media (prefers-reduced-motion: no-preference) {
+  .route-marker {
+    animation: route-fly 4s ease-in-out infinite;
+  }
+
+  .route-stop {
+    animation: route-arrive 4s infinite;
+  }
+
+  .route-chip {
+    animation: route-chip 16s infinite;
+  }
+
+  .route-via {
+    animation: route-via 16s infinite;
+  }
+
+  .route-via-label {
+    display: inline;
+    opacity: 0;
+    animation: route-via-label 16s infinite;
+  }
+
+  .route-via-still {
+    display: none;
+  }
+
+  .route-chip:nth-child(2),
+  .route-via-label:nth-child(1) {
+    animation-delay: 4s;
+  }
+
+  .route-chip:nth-child(3),
+  .route-via-label:nth-child(2) {
+    animation-delay: 8s;
+  }
+
+  .route-chip:nth-child(4),
+  .route-via-label:nth-child(3) {
+    animation-delay: 12s;
+  }
+
+  /* When the marker reaches each stop. */
+  .route-at-device .route-stop {
+    animation-delay: -0.16s;
+  }
+
+  .route-at-via .route-stop {
+    animation-delay: 0.82s;
+  }
+
+  .route-at-edge .route-stop {
+    animation-delay: 1.84s;
+  }
+
+  .route-at-you .route-stop {
+    animation-delay: 3.64s;
+  }
+}
+
+@keyframes route-fly {
+  0%, 5% {
+    transform: translateX(0);
+  }
+  50%, 58% {
+    transform: translateX(calc(var(--route-edge) - var(--route-device)));
+  }
+  95%, 100% {
+    transform: translateX(calc(var(--route-you) - var(--route-device)));
+  }
+}
+
+@keyframes route-arrive {
+  0%, 16%, 100% {
+    box-shadow: 0 0 0 0 var(--color-primary);
+  }
+  4%, 10% {
+    box-shadow: 0 0 0 3px var(--color-primary);
+  }
+}
+
+@keyframes route-chip {
+  0%, 25%, 100% {
+    background-color: transparent;
+    border-color: var(--color-base-300);
+    color: var(--color-base-content);
+  }
+  1%, 24% {
+    background-color: var(--color-primary);
+    border-color: var(--color-primary);
+    color: var(--color-primary-content);
+  }
+}
+
+@keyframes route-via {
+  0%, 25%, 100% {
+    opacity: 0;
+    scale: 0.5;
+  }
+  27%, 99% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes route-via-label {
+  0%, 25%, 100% {
+    opacity: 0;
+  }
+  1%, 24% {
+    opacity: 1;
+  }
+}
+
 /* Accessibility improvements */
 :focus-visible {
   outline: 2px solid #2dd4bf;

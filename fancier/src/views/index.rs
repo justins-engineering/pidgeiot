@@ -15,7 +15,8 @@ use capsules::{CoapConfig, Connector};
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
 use dioxus_free_icons::icons::ld_icons::{
-  LdBird, LdKeyRound, LdLayoutGrid, LdMail, LdScrollText, LdServer, LdTriangleAlert, LdWifi,
+  LdBird, LdCloud, LdCpu, LdKeyRound, LdLayoutGrid, LdMail, LdScrollText, LdServer,
+  LdTriangleAlert, LdWifi,
 };
 
 // The heading over this depiction claims the picture is the product, so it
@@ -380,6 +381,80 @@ fn Stop(number: &'static str, title: &'static str, body: &'static str, mock: Ele
   }
 }
 
+/// Each device transport and the stop it makes before the edge, if any. The `route-*`
+/// animation delays in `tailwind.css` follow this order.
+const TRANSPORTS: [(&str, Option<&str>); 4] = [
+  ("HTTPS", None),
+  ("CoAP", Some("CoAP terminator")),
+  ("MQTT", Some("MQTT broker")),
+  ("NIDD", Some("Verizon ThingSpace")),
+];
+
+/// The trip as a line over the `Stop` cards. CSS alone animates it, so it runs before
+/// hydration, and reduced motion gets a still of the longer trip.
+#[component]
+fn TripRoute() -> Element {
+  rsx! {
+    figure { class: "mt-10",
+      div { aria_hidden: "true",
+        ul { class: "flex justify-center gap-2 font-mono text-xs",
+          for (name, _) in TRANSPORTS.iter() {
+            li {
+              key: "{name}",
+              class: "route-chip rounded-full border border-base-300 px-3 py-1",
+              "{name}"
+            }
+          }
+        }
+        div { class: "route-track relative h-28 text-xs",
+          div { class: "route-line absolute top-1/2 h-0.5 -translate-y-1/2 bg-base-300" }
+          div {
+            class: "route-marker route-at-device absolute top-1/2 size-6 -translate-1/2 rounded-full bg-primary flex items-center justify-center",
+            style: "color:var(--color-primary-content)",
+            Icon { icon: LdBird, class: "size-4" }
+          }
+          RouteStop { at: "route-at-device", label: "Device",
+            Icon { icon: LdCpu, class: "size-5" }
+          }
+          div { class: "route-via route-at-via absolute top-1/2 -translate-1/2",
+            div { class: "route-stop size-8 rounded-full bg-base-100 border-2 border-base-content/40 flex items-center justify-center",
+              Icon { icon: LdServer, class: "size-4" }
+            }
+            div { class: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 font-mono whitespace-nowrap grid justify-items-center",
+              for via in TRANSPORTS.iter().filter_map(|(_, via)| *via) {
+                span { key: "{via}", class: "route-via-label col-start-1 row-start-1", "{via}" }
+              }
+              span { class: "route-via-still col-start-1 row-start-1", "CoAP, MQTT, NIDD" }
+            }
+          }
+          RouteStop { at: "route-at-edge", label: "Edge",
+            Icon { icon: LdCloud, class: "size-5" }
+          }
+          RouteStop { at: "route-at-you", label: "You",
+            Icon { icon: LdLayoutGrid, class: "size-5" }
+          }
+        }
+      }
+      figcaption { class: "text-center text-sm text-base-content/70 text-pretty",
+        "HTTPS goes straight to the edge. CoAP stops at our terminator on the way, MQTT at our broker, and NIDD at Verizon ThingSpace."
+      }
+    }
+  }
+}
+
+/// A stop on `TripRoute`'s line. `at` is the CSS class that places it.
+#[component]
+fn RouteStop(at: &'static str, label: &'static str, children: Element) -> Element {
+  rsx! {
+    div { class: "{at} absolute top-1/2 -translate-1/2",
+      div { class: "route-stop size-10 rounded-full bg-base-100 border-2 border-base-content/40 flex items-center justify-center",
+        {children}
+      }
+      p { class: "absolute top-full left-1/2 -translate-x-1/2 mt-2 font-semibold", "{label}" }
+    }
+  }
+}
+
 struct Card {
   eyebrow: &'static str,
   title: &'static str,
@@ -476,7 +551,8 @@ pub fn Index() -> Element {
         h2 { class: "text-3xl md:text-4xl font-extrabold tracking-tight text-center",
           "The whole trip, three stops"
         }
-        div { class: "grid grid-cols-1 md:grid-cols-3 gap-6 mt-10",
+        TripRoute {}
+        div { class: "grid grid-cols-1 md:grid-cols-3 gap-6 mt-6",
 
           // The design had the device mint its own key, via a `pidge`
           // CLI. Neither is real: the keypair is minted server-side when
