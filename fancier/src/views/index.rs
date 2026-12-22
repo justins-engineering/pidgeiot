@@ -1,5 +1,5 @@
-// Section order follows the chosen homepage design: hook, then the product
-// itself, then how it gets there, then who it's for, then the licence. The
+// Section order: the hook for hardware makers, then the product itself,
+// then how it gets there, then who it's for, then the licence. The
 // `why` block is the quieter investors/incubators section and must stay
 // below all of the user-facing sections, just above the closing CTA.
 //
@@ -420,7 +420,7 @@ const CARDS: [Card; 5] = [
 
 /// The investors/incubators section — deliberately placed after every
 /// user-facing section and deliberately quieter than them (no gradient
-/// boxes, no animation): the page sells to individual builders first, and
+/// boxes, no animation): the page speaks to hardware makers first, and
 /// this section only states architecture and position that the rest of the
 /// page has already demonstrated. Hard rule: no invented traction,
 /// customers, or numbers here, ever. The roadmap item carries a `Planned`
@@ -429,42 +429,52 @@ const CARDS: [Card; 5] = [
 #[component]
 pub fn Index() -> Element {
   rsx! {
-    p { class: "pt-10 px-4 text-center text-pretty",
-      Link { class: "link link-primary font-semibold", to: Route::HardwareMakersPage {},
-        "For companies that make hardware running embedded Linux or an RTOS."
-      }
-    }
-    section { id: "home-hero", class: "pt-20 pb-14 text-center",
-      div { class: "max-w-5xl mx-auto",
-        h1 { class: "text-5xl md:text-7xl font-extrabold tracking-tight max-w-4xl mx-auto text-pretty",
-          "Carrier pigeons for your sensors."
-          br {}
-          span { class: "text-primary", "Considerably faster." }
+    section { id: "home-hero", class: "py-14 text-center",
+      div { class: "max-w-3xl mx-auto",
+        p { class: "font-semibold text-primary text-pretty",
+          "For companies that make hardware running embedded Linux or an RTOS."
         }
-        p { class: "mt-7 text-xl md:text-2xl leading-relaxed max-w-2xl mx-auto text-base-content/80 text-pretty",
-          "An open-source platform that provisions your devices, keeps their config and firmware current, and brings their readings home."
+        h1 { class: "mt-4 text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
+          "Remote management for the hardware you ship"
+        }
+        p { class: "mt-7 text-xl leading-relaxed text-base-content/80 text-pretty",
+          "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
+        }
+        p { class: "mt-4 text-lg leading-relaxed text-base-content/80 text-pretty",
+          "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image and aren't released yet."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-9",
-          Link { class: "btn btn-primary btn-lg font-bold", to: Route::DemoPage {},
-            "Try the live demo"
+          a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
+            "Email me about your product"
           }
           Link {
             class: "btn btn-outline btn-lg font-bold",
-            to: Route::GettingStartedPage {},
-            "Get started"
+            to: Route::HardwareMakersPage {},
+            "What you get"
           }
         }
-        p { class: "mt-5 text-sm",
+        p { class: "mt-4 text-sm text-base-content/70",
+          "Justin Forgue, embedded engineer, Justin's Engineering Services LLC."
+        }
+        // "no signup" is true of the demo only: getting started needs an account.
+        p { class: "mt-6 text-sm leading-relaxed text-base-content/70 text-pretty",
+          "To try it yourself, open "
+          Link { class: "link link-primary font-semibold", to: Route::DemoPage {}, "the live demo" }
+          " (simulated readings, no signup) or follow "
+          Link {
+            class: "link link-primary font-semibold",
+            to: Route::GettingStartedPage {},
+            "the getting-started guide"
+          }
+          ". The source is "
           a {
             class: "link link-primary font-semibold",
             href: "https://github.com/justins-engineering",
             target: "_blank",
             rel: "noopener noreferrer",
-            "Read the source on GitHub"
+            "on GitHub"
           }
-        }
-        p { class: "mt-5 text-sm text-base-content/60 font-mono",
-          "no signup · no hardware · AGPL-3.0"
+          " under AGPL-3.0."
         }
       }
     }
@@ -484,7 +494,7 @@ pub fn Index() -> Element {
           Stop {
             number: "1",
             title: "Your device",
-            body: "Flash the Zephyr library. Registering the device mints its keypair and hands back a 69-byte token; the private half signs that token and is discarded, so only the public key is ever stored. From there it speaks MQTT over TLS, CoAP over DTLS, or plain HTTPS, whatever the modem can afford.",
+            body: "On embedded Linux, PidgeIoT is a daemon on your device. On Zephyr, it's a library built into your firmware. Registering the device mints its keypair and hands back a 69-byte token. The private half signs that token and is discarded, so only the public key is stored. The library speaks HTTPS, MQTT over TLS or CoAP over DTLS, and the daemon speaks HTTPS.",
             mock: rsx! {
               div { class: "rounded-xl bg-base-200 border border-base-300 p-4 font-mono text-xs leading-relaxed text-base-content/70 overflow-x-auto",
                 p { class: "whitespace-nowrap", "dashboard → Register Pigeon" }
@@ -612,7 +622,7 @@ pub fn Index() -> Element {
         }
         h2 { class: "text-3xl md:text-4xl font-bold mb-6 text-center", "Why This Platform" }
         p { class: "text-lg leading-relaxed mb-12 text-center text-pretty",
-          "Open-source IoT today makes builders choose: assemble a pile of primitives yourself, or pay enterprise prices for the pre-assembled version. PidgeIoT's bet is that one coherent, AGPL-licensed product (identity, config, firmware, telemetry, and alerts designed together in a single codebase) wins the individual developers that the incumbents price out or wear down. Those developers become the small fleets, and the small fleets become the large ones."
+          "PidgeIoT's bet is the hardware maker, a company whose customers have units at many sites. A maker pays for an integration and then picks a plan, and each unit they ship is one device on it."
         }
         div { class: "space-y-8",
           div { class: "flex items-start gap-5 border-t border-base-content/10 pt-8",

@@ -1,6 +1,7 @@
 # PidgeIoT
 
-> Open-source IoT device management platform: provision devices, push
+> Open-source IoT device management platform for companies that make
+> hardware running embedded Linux or an RTOS: provision devices, push
 > configuration through device shadows, collect telemetry with queryable
 > history, receive email alerts, and update firmware over the air. Built in
 > Rust end to end: the backend runs on Cloudflare Workers + Durable
@@ -20,6 +21,11 @@ RTOS (vendor-agnostic), with samples for ESP32-C6, Nordic nRF9160/nRF9151,
 and a native_sim target that runs the whole platform flow on a desktop
 with no hardware, the mqtt_init sample among them: it drives the whole
 device-to-platform MQTT path against a broker on the same machine.
+
+## For hardware makers
+
+- [For Hardware Makers](https://pidgeiot.com/hardware-makers/): paid
+  integration, starting with one unit on your bench
 
 ## Docs
 
