@@ -431,17 +431,11 @@ pub fn Index() -> Element {
   rsx! {
     section { id: "home-hero", class: "py-14 text-center",
       div { class: "max-w-3xl mx-auto",
-        p { class: "font-semibold text-primary text-pretty",
-          "For companies that make hardware running embedded Linux or an RTOS."
-        }
-        h1 { class: "mt-4 text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
+        h1 { class: "text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
           "Remote management for the hardware you ship"
         }
         p { class: "mt-7 text-xl leading-relaxed text-base-content/80 text-pretty",
-          "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
-        }
-        p { class: "mt-4 text-lg leading-relaxed text-base-content/80 text-pretty",
-          "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image and aren't released yet."
+          "PidgeIoT is an open-source platform for companies that make embedded Linux or RTOS hardware. You see every unit your customers run in one place, without a site visit."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-9",
           a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
@@ -453,20 +447,10 @@ pub fn Index() -> Element {
             "What you get"
           }
         }
-        p { class: "mt-4 text-sm text-base-content/70",
-          "Justin Forgue, embedded engineer, Justin's Engineering Services LLC."
-        }
         // "no signup" is true of the demo only: getting started needs an account.
         p { class: "mt-6 text-sm leading-relaxed text-base-content/70 text-pretty",
-          "To try it yourself, open "
-          Link { class: "link link-primary font-semibold", to: Route::DemoPage {}, "the live demo" }
-          " (simulated readings, no signup) or follow "
-          Link {
-            class: "link link-primary font-semibold",
-            to: Route::GettingStartedPage {},
-            "the getting-started guide"
-          }
-          ". The source is "
+          Link { class: "link link-primary font-semibold", to: Route::DemoPage {}, "The live demo" }
+          " shows simulated readings, with no signup. The source is "
           a {
             class: "link link-primary font-semibold",
             href: "https://github.com/justins-engineering",
