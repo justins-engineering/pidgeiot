@@ -862,15 +862,6 @@ async fn head_stored(
   }
 }
 
-/// The stored object for `key`: `None` for none, else its binding. `Err` is a storage failure.
-async fn head_binding(
-  bucket: &Bucket,
-  key: &str,
-) -> std::result::Result<Option<Option<String>>, ()> {
-  let stored = head_stored(bucket, key).await?;
-  Ok(stored.map(|(bound, _)| bound))
-}
-
 const STORAGE_FAILED: &str = "Internal Server Error: the image's storage failed and nothing was \
                               written -- retry is safe";
 
@@ -1252,9 +1243,10 @@ pub async fn bind_firmware(
     };
 
     let object_key = firmware_object_key(&sha256);
-    let Ok(r2) = head_binding(bucket, &object_key).await else {
+    let Ok(stored) = head_stored(bucket, &object_key).await else {
       return Ok(Err(refusal(500, STORAGE_FAILED)));
     };
+    let r2 = stored.map(|(bound, _)| bound);
     let facts = read_catalog_facts(&tx, flock_id, &sha256, Some(pigeon_id)).await?;
     let plan = match decide_bind(
       &facts,
