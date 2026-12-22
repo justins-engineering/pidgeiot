@@ -209,7 +209,7 @@ pub fn FeaturesPage() -> Element {
         div { class: "lg:col-span-5 flex flex-wrap gap-3",
           span { class: "badge badge-ghost font-mono", "rule engine · planned" }
           span { class: "badge badge-ghost font-mono", "per-flock storage · planned" }
-          span { class: "badge badge-ghost font-mono", "beta · pre-revenue" }
+          span { class: "badge badge-ghost font-mono", "pre-revenue" }
         }
       }
     }

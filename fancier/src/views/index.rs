@@ -583,7 +583,13 @@ pub fn Index() -> Element {
           "Where it earns its keep"
         }
         p { class: "text-lg text-base-content/70 mt-2 mb-9",
-          "Examples, not case studies. We're in beta and we're not going to pretend otherwise."
+          "The five below are example builds. Our own fleet is "
+          Link {
+            class: "link link-primary",
+            to: Route::StoryPage { slug: "departure-board".to_string() },
+            "three solar bus signs"
+          }
+          "."
         }
         div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4",
           for c in CARDS.iter() {
@@ -723,7 +729,13 @@ pub fn Index() -> Element {
         }
         div { class: "mt-12 text-center",
           p { class: "leading-relaxed text-base-content/70 max-w-2xl mx-auto mb-6",
-            "PidgeIoT is in beta and pre-revenue, and this page says so. There are no customer logos here because we haven't earned them yet; the public repos, the commit history, and the running product are the evidence. If you're evaluating us, read the code."
+            "PidgeIoT is pre-revenue, so the evidence is the public repos and the "
+            Link {
+              class: "link link-primary",
+              to: Route::StoryPage { slug: "departure-board".to_string() },
+              "three bus signs"
+            }
+            " that run on it today. If you're evaluating us, read the code."
           }
           div { class: "flex flex-col sm:flex-row justify-center gap-4",
             Link {

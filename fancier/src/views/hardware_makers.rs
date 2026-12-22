@@ -86,7 +86,7 @@ pub fn HardwareMakersPage() -> Element {
           " in western Massachusetts on PidgeIoT today, and I'm working on the same thing with another sign maker."
         }
         p { class: PROSE,
-          "PidgeIoT is in beta. The platform and the Zephyr library are open source under AGPL-3.0, so you can "
+          "The platform and the Zephyr library are open source under AGPL-3.0, so you can "
           a {
             class: "link link-secondary",
             href: "https://github.com/justins-engineering",
