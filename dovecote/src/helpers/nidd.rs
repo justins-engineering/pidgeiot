@@ -485,6 +485,15 @@ pub fn fota_none_arg(sha: &str) -> u32 {
     .unwrap_or(0)
 }
 
+/// A target image's size as the `<total>` a NIDD device is served, `None` for an empty image and
+/// for one over [`NIDD_FOTA_MAX_IMAGE_BYTES`], which the upload cap allows and a frame cannot
+/// carry.
+pub fn fota_total(size: i64) -> Option<u32> {
+  u32::try_from(size)
+    .ok()
+    .filter(|&total| total != 0 && total <= NIDD_FOTA_MAX_IMAGE_BYTES)
+}
+
 /// Bytes a `FOTA_REQ` is served from `offset` of an image of `total` bytes: what it asked for, at
 /// most `NIDD_FOTA_MAX_CHUNKS` chunks, never past the end. `None` when `offset` is not inside the
 /// image.
@@ -1257,6 +1266,17 @@ mod tests {
     ] {
       assert_eq!(decode_fota_request(body), None, "{body:?}");
     }
+  }
+
+  #[test]
+  fn a_nidd_device_is_served_no_image_over_its_cap() {
+    let cap = NIDD_FOTA_MAX_IMAGE_BYTES;
+    assert_eq!(fota_total(1), Some(1));
+    assert_eq!(fota_total(i64::from(cap)), Some(cap));
+    assert_eq!(fota_total(i64::from(cap) + 1), None);
+    assert_eq!(fota_total(capsules::MAX_FIRMWARE_BYTES as i64), None);
+    assert_eq!(fota_total(0), None);
+    assert_eq!(fota_total(-1), None);
   }
 
   #[test]

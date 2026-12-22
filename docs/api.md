@@ -1923,7 +1923,8 @@ body is read; the last seven can arrive only after the whole image is uploaded.
 | `409` | The upload states a binding the bytes do not carry yet while this flock's catalog already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete it and upload again), another flock's catalog holds them unbound, or another pigeon or a flock's config targets them. These messages never name the other pigeon or flock: identical bytes can sit in another account's flock. | yes |
 | `500` | The catalog rows and the R2 metadata disagree on the binding, or the copy to the image's own key failed. Nothing is written; the message says when a retry is safe. | yes |
 
-A NIDD pigeon is served at most 2 MiB (`NIDD_FOTA_MAX_IMAGE_BYTES`), whatever was uploaded.
+A NIDD pigeon is served no image over 2 MiB (2,097,152 bytes, `NIDD_FOTA_MAX_IMAGE_BYTES`): the
+upload and the assignment succeed, and its `FOTA_REQ` draws `STATUS FOTA_NONE`.
 
 Re-uploading identical bytes to the same flock (even under a different `version` label) updates
 the existing catalog row in place rather than creating a duplicate — both the Postgres row and
@@ -4547,8 +4548,9 @@ to 7 digits, and `<len>` is at least 1. dovecote answers in the tail of that upl
 connection is up, with `min(len, 5120, total - offset)` bytes from `offset` as `FOTA_CHUNK`
 frames of 1280 bytes each, the last one shorter only where that span ends, each with `<total>`
 the target's `size`. A request whose `<sha16>` is not the assigned image's, or that arrives with
-no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds,
-holds at another size than the target's, or holds bound to another pigeon; one whose offset is
+no image assigned, draws `STATUS FOTA_NONE`, as does one for an image over 2 MiB
+(`NIDD_FOTA_MAX_IMAGE_BYTES`), one the store no longer holds, holds at another size than the
+target's, or holds bound to another pigeon; one whose offset is
 not inside the image, or whose body does not parse, is dropped (`rejected`) with no reply, and a
 read of the target or the store that fails, or comes back short, sends nothing, so the device asks
 again. The platform keeps no transfer state, so a device that misses a chunk asks for it again, any
