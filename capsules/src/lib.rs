@@ -1571,12 +1571,12 @@ pub struct LogDictionaryInfo {
 // --- Firmware / FOTA ---
 
 /// Size cap enforced by dovecote's `POST /flocks/:flock_id/firmware` route
-/// and pre-checked by the dashboard. 64 MiB fits an embedded Linux update
-/// bundle (a compressed root filesystem); MCUboot images run ~300KB-1MB.
-/// The route holds the whole body in Worker memory, so this is sized for
-/// the local dev stack, not for production's 128 MB isolate. A NIDD device
-/// keeps its own smaller cap (`NIDD_FOTA_MAX_IMAGE_BYTES` in dovecote).
-pub const MAX_FIRMWARE_BYTES: usize = 64 * 1024 * 1024;
+/// and pre-checked by the dashboard. 100 MB, counted in decimal so it never
+/// passes Cloudflare's 100 MB request body limit, fits an embedded Linux
+/// update bundle (a compressed root filesystem); MCUboot images run
+/// ~300KB-1MB. A NIDD device keeps its own smaller cap
+/// (`NIDD_FOTA_MAX_IMAGE_BYTES` in dovecote).
+pub const MAX_FIRMWARE_BYTES: usize = 100 * 1000 * 1000;
 
 /// Shape embedded at `target_config.firmware` in a pigeon's shadow -- the
 /// shadow-driven update signal. A nested object, not a flat key, since
