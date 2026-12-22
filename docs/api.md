@@ -1916,7 +1916,7 @@ body is read; the last seven can arrive only after the whole image is uploaded.
 | `400` | `bound_pigeon_id` names no pigeon in this flock. | no |
 | `400` | The body ended before its `Content-Length`. Nothing is stored. | in part |
 | `500` | Storing the body failed; nothing is written and a retry is safe. | yes |
-| `403` | The caller stopped managing the flock while the image uploaded. | yes |
+| `403` | The caller no longer manages the flock, or the flock is gone (a change reaches this check about 75 seconds after it is made). | yes |
 | `503` | "this image is being changed; try again": another write of the same image held its catalog lock past a two-second wait. Nothing is written. | yes |
 | `400` | `bound_pigeon_id` names no pigeon in this flock, decided again under the image's lock. | yes |
 | `409` | The bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata) and the upload states no binding (upload them bound to that pigeon), or another one. | yes |

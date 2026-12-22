@@ -515,8 +515,10 @@ pub async fn require_principal(req: &Request, env: &Env) -> worker::Result<Princ
 }
 
 /// Catalogues a staged firmware upload on a database client of its own, opened only now so
-/// none is held while the body streams. Authorizes again, since the check before the body is
-/// as old as the upload took. The route discards the staging object whatever this answers.
+/// none is held while the body streams. Authorizes again on org roles read again, since the
+/// check before the body is as old as the upload took; a failed read fails the upload.
+/// Hyperdrive caches both reads, so a change reaches this check about 75 seconds after it is
+/// made. The route discards the staging object whatever this answers.
 async fn catalog_upload(
   env: &Env,
   bucket: &worker::Bucket,
@@ -526,7 +528,14 @@ async fn catalog_upload(
   staged: &crate::helpers::Staged,
 ) -> worker::Result<std::result::Result<capsules::FirmwareImage, (u16, String)>> {
   let mut client = get_db_client(env).await?;
-  if authorize_flock(&client, flock_id, principal, FlockAction::Manage)
+  let roles = load_org_roles(&client, &principal.user_id).await?;
+  let principal = Principal::new(
+    principal.user_id.clone(),
+    principal.email.clone(),
+    principal.verified_emails.clone(),
+    roles,
+  );
+  if authorize_flock(&client, flock_id, &principal, FlockAction::Manage)
     .await?
     .is_none()
   {
