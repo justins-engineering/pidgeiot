@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::FirmwareImage;
+use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction, error::SqlState, types::Type};
 use uuid::Uuid;
 use worker::{Bucket, Error, Result, console_error};
@@ -452,18 +453,21 @@ pub async fn end_catalog<T, R>(
   }
 }
 
-/// Hex-encoded (lowercase) SHA-256 of `bytes`, computed server-side — the
-/// upload route never trusts a client-supplied hash, so the catalog's
-/// `sha256` and the R2 object key ([`firmware_object_key`]) are always
-/// correct by construction. Hex, not base64, to match what the device side
-/// (mbedTLS/PSA sha256) naturally hex-compares — see
-/// `capsules::FirmwareTarget`'s doc comment.
+/// Lowercase hex SHA-256 of `bytes`. Hex, not base64, because the device compares hex
+/// (`capsules::FirmwareTarget`).
 pub fn sha256_hex(bytes: &[u8]) -> String {
-  use sha2::{Digest, Sha256};
-  Sha256::digest(bytes)
-    .iter()
-    .map(|b| format!("{b:02x}"))
-    .collect()
+  hex_lower(&Sha256::digest(bytes))
+}
+
+/// `bytes` as lowercase hex.
+fn hex_lower(bytes: &[u8]) -> String {
+  const DIGITS: &[u8; 16] = b"0123456789abcdef";
+  let mut hex = String::with_capacity(2 * bytes.len());
+  for byte in bytes {
+    hex.push(DIGITS[usize::from(byte >> 4)] as char);
+    hex.push(DIGITS[usize::from(byte & 0x0f)] as char);
+  }
+  hex
 }
 
 /// A refusal of a catalog write, as `(status, message)`; nothing was written.
@@ -1369,6 +1373,13 @@ mod tests {
     let mut changed = bytes.clone();
     changed[0] ^= 1;
     assert!(!read_back_whole(&changed, &sha, size), "one byte changed");
+  }
+
+  const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  #[test]
+  fn sha256_hex_is_unchanged() {
+    assert_eq!(sha256_hex(b"abc"), ABC_SHA256);
   }
 
   fn facts() -> CatalogFacts {
