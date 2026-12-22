@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use capsules::FirmwareImage;
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction, error::SqlState, types::Type};
 use uuid::Uuid;
-use worker::{Bucket, Error, Result, console_error};
+use wasm_bindgen_futures::JsFuture;
+use worker::{Bucket, Date, Error, ResponseBody, Result, console_error, console_log};
 
 use crate::helpers::missing_schema_objects;
+use crate::helpers::nidd::within;
 use crate::helpers::rule_store;
 
 /// Set once this isolate has found the firmware catalog complete.
@@ -470,6 +473,25 @@ fn hex_lower(bytes: &[u8]) -> String {
   hex
 }
 
+/// The 32 bytes a lowercase hex SHA-256 names, `None` for any other text. Read byte by byte: a
+/// `str` slice would panic inside a multi-byte character.
+fn digest_bytes(hex: &str) -> Option<[u8; 32]> {
+  let hex = hex.as_bytes();
+  if hex.len() != 64 {
+    return None;
+  }
+  let nibble = |digit: u8| match digit {
+    b'0'..=b'9' => Some(digit - b'0'),
+    b'a'..=b'f' => Some(digit - b'a' + 10),
+    _ => None,
+  };
+  let mut digest = [0u8; 32];
+  for (byte, pair) in digest.iter_mut().zip(hex.chunks_exact(2)) {
+    *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+  }
+  Some(digest)
+}
+
 /// A refusal of a catalog write, as `(status, message)`; nothing was written.
 pub type Refusal = (u16, String);
 
@@ -793,10 +815,118 @@ async fn put_object(bucket: &Bucket, key: &str, bytes: Vec<u8>, bound: Option<&s
 const STORAGE_FAILED: &str = "Internal Server Error: the image's storage failed and nothing was \
                               written -- retry is safe";
 
-/// Whether bytes read back for a re-put are the whole image of the row. The put replaces the
-/// only copy every row and device downloads by, so a short or altered read must not reach it.
-fn read_back_whole(bytes: &[u8], sha256: &str, size: i64) -> bool {
-  bytes.len() as i64 == size && sha256_hex(bytes) == sha256
+/// How long one copy may take. It runs under the image's lock, where every other write of the
+/// image waits two seconds and answers [`IMAGE_BUSY`].
+const COPY_LIMIT: Duration = Duration::from_secs(60);
+
+/// Ends the catalog transaction's session if it sits idle past a copy's limit, so a Worker
+/// stopped mid-copy cannot hold the image's lock and its pooled connection.
+const COPY_IDLE_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = '90s'";
+
+/// Applies [`COPY_IDLE_SQL`] to a catalog transaction that will wait on a copy.
+async fn limit_copy_idle(tx: &Transaction<'_>) -> Result<()> {
+  tx.batch_execute(COPY_IDLE_SQL).await.map_err(|e| {
+    console_error!("Firmware catalog idle limit error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })
+}
+
+/// Copies the `size` bytes stored at `from` to `to`, carrying `bound` as the binding metadata
+/// or none, and answers whether `to` now holds exactly the bytes `sha256` names. R2 pumps the
+/// bytes itself and refuses a put whose bytes do not hash to `sha256`, so none of the image
+/// enters Worker memory and an altered or short read cannot replace the stored copy. `from`
+/// may equal `to`: R2 has no metadata-only update, so a bind copies an object onto itself.
+async fn copy_object(
+  bucket: &Bucket,
+  from: &str,
+  to: &str,
+  sha256: &str,
+  size: u64,
+  bound: Option<&str>,
+) -> bool {
+  let (Some(digest), Ok(length)) = (digest_bytes(sha256), u32::try_from(size)) else {
+    console_error!("Firmware copy to {to}: its sha256 or size cannot be stored");
+    return false;
+  };
+  let started = Date::now().as_millis();
+  let object = match bucket.get(from).execute().await {
+    Ok(Some(object)) if object.size() == size => object,
+    Ok(Some(object)) => {
+      console_error!(
+        "Firmware copy: {from} holds {} bytes, not {size}",
+        object.size()
+      );
+      return false;
+    }
+    Ok(None) => {
+      console_error!("Firmware copy: {from} is missing");
+      return false;
+    }
+    Err(e) => {
+      console_error!("Firmware copy: reading {from} failed: {e}");
+      return false;
+    }
+  };
+  let Some(Ok(ResponseBody::Stream(source))) = object.body().map(|body| body.response_body())
+  else {
+    console_error!("Firmware copy: {from} has no body to read");
+    return false;
+  };
+  // R2 takes a stream only with a known length, which a fixed-length stream states and enforces.
+  let Ok(fixed) = worker::worker_sys::FixedLengthStream::new(length) else {
+    console_error!("Firmware copy to {to}: no fixed-length stream");
+    return false;
+  };
+  let pipe = JsFuture::from(source.pipe_to(&fixed.writable()));
+  let mut put = bucket.put(to, fixed.readable()).sha256(digest);
+  if let Some(pigeon) = bound {
+    let metadata = HashMap::from([(BOUND_PIGEON_KEY.to_string(), pigeon.to_string())]);
+    put = put.custom_metadata(metadata);
+  }
+  // The pipe runs whether or not it is awaited, and a failed put may leave it unsettled, so
+  // the put is awaited first and the pipe only once the put has taken every byte.
+  let stored = match put.execute().await {
+    Ok(Some(stored)) => stored,
+    Ok(None) => {
+      console_error!("Firmware copy to {to}: the put stored nothing");
+      return false;
+    }
+    Err(e) => {
+      console_error!("Firmware copy to {to}: put error: {e}");
+      return false;
+    }
+  };
+  if let Err(e) = pipe.await {
+    console_error!("Firmware copy to {to}: pipe error: {e:?}");
+    return false;
+  }
+  if stored.size() != size || stored.checksum().sha256.as_deref() != Some(&digest[..]) {
+    console_error!("Firmware copy to {to}: stored size or sha256 differs from the image's");
+    return false;
+  }
+  let elapsed_ms = Date::now().as_millis().saturating_sub(started);
+  console_log!("Firmware copy {from} to {to}: {size} bytes in {elapsed_ms} ms");
+  true
+}
+
+/// [`copy_object`] under [`COPY_LIMIT`]. A copy stopped at the limit counts as failed, though
+/// its put may still land.
+async fn copy_in_time(
+  bucket: &Bucket,
+  from: &str,
+  to: &str,
+  sha256: &str,
+  size: u64,
+  bound: Option<&str>,
+) -> bool {
+  let copy = copy_object(bucket, from, to, sha256, size, bound);
+  match within(COPY_LIMIT, copy).await {
+    Some(copied) => copied,
+    None => {
+      console_error!("Firmware copy to {to} passed its time limit");
+      false
+    }
+  }
 }
 
 /// Inserts or updates this flock's row for an image, `None` when the row exists with another
@@ -897,9 +1027,9 @@ pub async fn upload_firmware(
 }
 
 /// Binds this flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
-/// [`decide_bind`]. The object is read whole, checked against the row's size and sha256, and put
-/// again with the metadata, since R2 has no metadata-only update. `Ok(Ok(None))` is an unknown
-/// row.
+/// [`decide_bind`]. The object is copied onto itself with the metadata ([`copy_object`]), R2
+/// checking the bytes against the row's sha256, since R2 has no metadata-only update.
+/// `Ok(Ok(None))` is an unknown row.
 pub async fn bind_firmware(
   client: &mut Client,
   bucket: &Bucket,
@@ -921,6 +1051,7 @@ pub async fn bind_firmware(
     if !lock_catalog_image(&tx, lock_key).await? {
       return Ok(Err(refusal(IMAGE_BUSY.0, IMAGE_BUSY.1)));
     }
+    limit_copy_idle(&tx).await?;
     let rows = tx
       .query_typed(
         "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at,
@@ -979,22 +1110,12 @@ pub async fn bind_firmware(
       }
     };
 
-    let bytes = match bucket.get(&object_key).execute().await {
-      Ok(Some(object)) => match object.body() {
-        Some(body) => body.bytes().await.ok(),
-        None => None,
-      },
-      _ => None,
-    };
-    let Some(bytes) = bytes else {
-      console_error!("Firmware bind: reading {object_key} back failed");
+    let Ok(size) = u64::try_from(image.size) else {
+      console_error!("Firmware bind: the row for {object_key} has a negative size");
       return Ok(Err(refusal(500, STORAGE_FAILED)));
     };
-    if !read_back_whole(&bytes, &sha256, image.size) {
-      console_error!("Firmware bind: {object_key} read back short or altered");
-      return Ok(Err(refusal(500, STORAGE_FAILED)));
-    }
-    if !put_object(bucket, &object_key, bytes, Some(pigeon_id)).await {
+    let bound = Some(pigeon_id);
+    if !copy_in_time(bucket, &object_key, &object_key, &sha256, size, bound).await {
       return Ok(Err(refusal(500, STORAGE_FAILED)));
     }
     Ok::<_, Error>(Ok(Some(image)))
@@ -1360,22 +1481,24 @@ mod tests {
     );
   }
 
-  #[test]
-  fn a_read_back_is_put_again_only_when_whole() {
-    let bytes = b"signed firmware image".to_vec();
-    let sha = sha256_hex(&bytes);
-    let size = bytes.len() as i64;
-    assert!(read_back_whole(&bytes, &sha, size));
-    assert!(
-      !read_back_whole(&bytes[..bytes.len() - 1], &sha, size),
-      "one byte short"
-    );
-    let mut changed = bytes.clone();
-    changed[0] ^= 1;
-    assert!(!read_back_whole(&changed, &sha, size), "one byte changed");
-  }
-
   const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  #[test]
+  fn hex_round_trips_and_refuses_non_digests() {
+    let digest: [u8; 32] = std::array::from_fn(|at| (at as u8).wrapping_mul(37));
+    let hex = hex_lower(&digest);
+    assert_eq!(hex.len(), 64);
+    assert_eq!(digest_bytes(&hex), Some(digest));
+    assert_eq!(hex_lower(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+
+    assert_eq!(digest_bytes(&hex[..63]), None);
+    assert_eq!(digest_bytes(&[hex.as_str(), "0"].concat()), None);
+    assert_eq!(digest_bytes(&hex.to_uppercase()), None);
+    assert_eq!(digest_bytes(&["g", &hex[1..]].concat()), None);
+    let multi_byte = "\u{e9}".repeat(32);
+    assert_eq!(multi_byte.len(), 64);
+    assert_eq!(digest_bytes(&multi_byte), None);
+  }
 
   #[test]
   fn sha256_hex_is_unchanged() {
