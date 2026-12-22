@@ -55,12 +55,13 @@ pub fn Footer() -> Element {
                 }
               }
             }
-            div { class: "grid grid-cols-2 md:grid-cols-3 gap-8 lg:w-3/5",
-              nav {
+            div { class: "grid grid-cols-2 sm:grid-cols-[auto_auto] gap-8 lg:w-3/5",
+              nav { class: "col-span-2 sm:col-span-1 sm:row-span-2",
                 h2 { class: "ml-2 footer-title text-lg text-primary",
                   "Product"
                 }
-                ul { class: "menu menu-vertical sm:menu-lg p-0",
+                // Six rows keep the twelve links in two columns; a thirteenth starts a third.
+                ul { class: "menu sm:menu-lg p-0 w-full grid grid-flow-col grid-rows-6",
                   li {
                     Link {
                       class: "hover:text-primary transition-colors duration-300 flex items-center group",
