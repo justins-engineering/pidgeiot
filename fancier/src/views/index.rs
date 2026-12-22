@@ -418,12 +418,6 @@ const CARDS: [Card; 5] = [
   },
 ];
 
-/// The departure-board story's own hero photo, served verbatim from
-/// `public/stories/`. A test holds these to the story's sidecar.
-const HERO_PHOTO_800: &str = "/stories/departure-board/hero-800.jpg";
-const HERO_PHOTO_SRCSET: &str =
-  "/stories/departure-board/hero-800.jpg 602w, /stories/departure-board/hero.jpg 1205w";
-
 /// The investors/incubators section — deliberately placed after every
 /// user-facing section and deliberately quieter than them (no gradient
 /// boxes, no animation): the page speaks to hardware makers first, and
@@ -435,78 +429,52 @@ const HERO_PHOTO_SRCSET: &str =
 #[component]
 pub fn Index() -> Element {
   rsx! {
-    section { id: "home-hero", class: "py-14",
-      div { class: "max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center",
-        div { class: "lg:col-span-7 min-w-0 text-center lg:text-left",
-          p { class: "font-semibold text-primary text-pretty",
-            "For companies that make hardware running embedded Linux or an RTOS."
+    section { id: "home-hero", class: "py-14 text-center",
+      div { class: "max-w-3xl mx-auto",
+        p { class: "font-semibold text-primary text-pretty",
+          "For companies that make hardware running embedded Linux or an RTOS."
+        }
+        h1 { class: "mt-4 text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
+          "Remote management for the hardware you ship"
+        }
+        p { class: "mt-7 text-xl leading-relaxed text-base-content/80 text-pretty",
+          "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
+        }
+        p { class: "mt-4 text-lg leading-relaxed text-base-content/80 text-pretty",
+          "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image and aren't released yet."
+        }
+        div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-9",
+          a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
+            "Email me about your product"
           }
-          h1 { class: "mt-4 text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
-            "Remote management for the hardware you ship"
-          }
-          p { class: "mt-7 text-xl leading-relaxed text-base-content/80 text-pretty",
-            "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
-          }
-          p { class: "mt-4 text-lg leading-relaxed text-base-content/80 text-pretty",
-            "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image and aren't released yet."
-          }
-          div { class: "flex flex-col sm:flex-row justify-center lg:justify-start gap-3 mt-9",
-            a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
-              "Email me about your product"
-            }
-            Link {
-              class: "btn btn-outline btn-lg font-bold",
-              to: Route::HardwareMakersPage {},
-              "What you get"
-            }
-          }
-          p { class: "mt-4 text-sm text-base-content/70",
-            "Justin Forgue, embedded engineer, Justin's Engineering Services LLC."
-          }
-          // "no signup" is true of the demo only: getting started needs an account.
-          p { class: "mt-6 text-sm leading-relaxed text-base-content/70 text-pretty",
-            "To try it yourself, open "
-            Link {
-              class: "link link-primary font-semibold",
-              to: Route::DemoPage {},
-              "the live demo"
-            }
-            " (simulated readings, no signup) or follow "
-            Link {
-              class: "link link-primary font-semibold",
-              to: Route::GettingStartedPage {},
-              "the getting-started guide"
-            }
-            ". The source is "
-            a {
-              class: "link link-primary font-semibold",
-              href: "https://github.com/justins-engineering",
-              target: "_blank",
-              rel: "noopener noreferrer",
-              "on GitHub"
-            }
-            " under AGPL-3.0."
+          Link {
+            class: "btn btn-outline btn-lg font-bold",
+            to: Route::HardwareMakersPage {},
+            "What you get"
           }
         }
-        figure { class: "lg:col-span-5 min-w-0",
-          img {
-            class: "mx-auto block w-full max-w-sm lg:max-w-none h-auto rounded-xl border border-base-300 shadow-sm",
-            src: HERO_PHOTO_800,
-            srcset: HERO_PHOTO_SRCSET,
-            sizes: "(min-width: 1024px) 452px, min(calc(100vw - 2rem), 384px)",
-            width: "602",
-            height: "800",
-            alt: "Solar powered bus departure sign on a black pole under a blue sky with scattered clouds. Three rows of green LED digits read 30, 25 and 8 beside printed route badges, over a footer naming stop 1670. A white control box and a solar panel sit above the sign. A glass bus shelter stands below, with a gas station sign at left and part of a red and white bus at right.",
+        p { class: "mt-4 text-sm text-base-content/70",
+          "Justin Forgue, embedded engineer, Justin's Engineering Services LLC."
+        }
+        // "no signup" is true of the demo only: getting started needs an account.
+        p { class: "mt-6 text-sm leading-relaxed text-base-content/70 text-pretty",
+          "To try it yourself, open "
+          Link { class: "link link-primary font-semibold", to: Route::DemoPage {}, "the live demo" }
+          " (simulated readings, no signup) or follow "
+          Link {
+            class: "link link-primary font-semibold",
+            to: Route::GettingStartedPage {},
+            "the getting-started guide"
           }
-          figcaption { class: "mt-3 text-center text-sm text-base-content/70 leading-relaxed text-pretty",
-            "Mill and Locust, stop 1670, Springfield, September 2, 2026. One of "
-            Link {
-              class: "link link-primary",
-              to: Route::StoryPage { slug: "departure-board".to_string() },
-              "three solar bus signs"
-            }
-            " in western Massachusetts that run on PidgeIoT today. I built them and still service them."
+          ". The source is "
+          a {
+            class: "link link-primary font-semibold",
+            href: "https://github.com/justins-engineering",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            "on GitHub"
           }
+          " under AGPL-3.0."
         }
       }
     }
@@ -779,27 +747,5 @@ pub fn Index() -> Element {
         }
       }
     }
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  const SIDECAR: &str = include_str!("../../assets/stories/departure-board.json");
-
-  #[test]
-  fn hero_photo_is_the_storys() {
-    let sidecar: serde_json::Value =
-      serde_json::from_str(SIDECAR).expect("the story's sidecar is not valid JSON");
-    let hero = &sidecar["hero"];
-    let src = hero["src"].as_str().expect("the story's hero has no src");
-    assert_eq!(hero["src_800"].as_str(), Some(HERO_PHOTO_800));
-    assert_eq!(hero["width"].as_u64(), Some(1205));
-    assert_eq!(hero["height"].as_u64(), Some(1600));
-    assert_eq!(
-      HERO_PHOTO_SRCSET,
-      [HERO_PHOTO_800, " 602w, ", src, " 1205w"].concat()
-    );
   }
 }
