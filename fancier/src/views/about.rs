@@ -146,7 +146,7 @@ pub fn AboutUs() -> Element {
             }
             h3 { class: "text-2xl font-bold mb-4", "AGPL-3.0, Not \"Open-ish\"" }
             p { class: "text-base-content/70 leading-relaxed",
-              "The backend, the dashboard, and the device library are all licensed AGPL-3.0 and developed in the open on GitHub. If a claim on this site doesn't check out, the source is right there to prove it."
+              "The platform, the Zephyr library and the Linux daemon are all licensed AGPL-3.0 and developed in the open on GitHub. If a claim on this site doesn't check out, the source is right there to prove it."
             }
           }
         }

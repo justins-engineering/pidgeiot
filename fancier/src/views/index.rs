@@ -616,7 +616,7 @@ pub fn Index() -> Element {
         div { class: "flex flex-col gap-3 min-w-0",
           h3 { class: "text-xl md:text-2xl font-bold", "Open, all of it" }
           p { class: "leading-relaxed text-base-content/80",
-            "AGPL-3.0 across the edge router, the dashboard and the device library. No open core with the useful parts behind a sales call."
+            "The platform, the Zephyr library and the Linux daemon are under AGPL-3.0. We offer commercial licenses to hardware makers."
           }
           a {
             class: "link link-primary font-semibold text-sm",

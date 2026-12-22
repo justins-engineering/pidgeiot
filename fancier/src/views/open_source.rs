@@ -66,7 +66,7 @@ pub fn OpenSourcePage() -> Element {
             "PidgeIoT itself"
           }
           p { class: "mb-4",
-            "PidgeIoT is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). It's developed in the open -- the full source for the edge backend, the dashboard you're using right now, and the device-side firmware libraries all live on GitHub."
+            "PidgeIoT is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). The full source for the edge backend, the dashboard you're using right now, the Zephyr device library and the Linux daemon is on GitHub. We offer commercial licenses to hardware makers."
           }
           a {
             class: "link link-secondary inline-flex items-center gap-2",
