@@ -39,7 +39,8 @@ human) and one for devices:
 Token handling: treat device tokens and session cookies as secrets. Never print them in
 logs, commits, pull requests, screenshots, generated docs, or error reports.
 
-Free during early access; no payment method is required to create an account.
+An account needs no payment method, and ten devices are free. Paid tiers are listed at
+`https://pidgeiot.com/pricing/`.
 
 ## API Documentation
 

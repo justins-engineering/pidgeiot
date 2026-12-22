@@ -47,7 +47,9 @@ pub fn AboutUs() -> Element {
               "The stack is Rust end to end: the edge backend runs on Cloudflare Workers and Durable Objects, this dashboard compiles to WebAssembly, and both share the same Rust types so they can't quietly drift apart. Dashboard sign-in runs on a self-hosted Ory Kratos instance we operate ourselves, not a third-party identity vendor with our logo on it."
             }
             p { class: "font-semibold text-base-content text-xl pt-4",
-              "It's in beta, it's free during beta, and it's licensed AGPL-3.0 from the backend to the device firmware -- none of that is something you have to take on faith."
+              "Ten devices are free for good and paid plans are on "
+              Link { class: "link link-secondary", to: Route::PricingPage {}, "the pricing page" }
+              ". PidgeIoT is licensed AGPL-3.0 from the backend to the device firmware."
             }
           }
         }
@@ -159,7 +161,7 @@ pub fn AboutUs() -> Element {
       div { class: "max-w-3xl mx-auto px-4 md:px-8",
         h2 { class: "text-4xl md:text-5xl font-bold mb-8 tracking-tight", "Build With Us" }
         p { class: "text-xl text-base-content/70 mb-12 leading-relaxed text-balance",
-          "PidgeIoT is free during beta and the source is public. The fastest way to evaluate it is to provision a pigeon or read the code -- not to read another page like this one."
+          "Ten devices are free with no card, and the source is public. To evaluate PidgeIoT, provision a pigeon or read the code."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-6",
           Link {
