@@ -36,12 +36,14 @@ fn upload_path(
 }
 
 /// `POST /flocks/:flock_id/firmware?version=<version>&board=<board>[&bound_pigeon_id=<id>]`
-/// -- the request body **is** the image (raw bytes), not JSON. `size`/`sha256`
-/// in the response are always computed server-side from the uploaded bytes;
-/// the caller should compare its own client-side `helpers::sha256_hex`
-/// result against the returned `sha256` rather than trust its own
-/// computation blindly. Every query value is percent-encoded via the
-/// browser's own `encodeURIComponent` (`js_sys::encode_uri_component`)
+/// -- the request body **is** the image, not JSON. `file` is the picked `File`
+/// itself: the browser reads it from disk as it sends, so the image never
+/// enters wasm memory, and its size goes out as the `Content-Length` the route
+/// requires. `size`/`sha256` in the response are always computed server-side
+/// from the uploaded bytes; the caller should compare its own client-side
+/// `helpers::sha256_hex` result against the returned `sha256` rather than
+/// trust its own computation blindly. Every query value is percent-encoded
+/// via the browser's own `encodeURIComponent` (`js_sys::encode_uri_component`)
 /// since `version`/`board` are free-text and may contain `+`/`&`/spaces/`/`
 /// etc. that would otherwise corrupt the query string. `board` is required
 /// by dovecote -- it's the Zephyr `CONFIG_BOARD_TARGET` this image was built
@@ -53,7 +55,7 @@ pub async fn upload(
   version: &str,
   board: &str,
   bound_pigeon_id: Option<&str>,
-  bytes: &[u8],
+  file: &web_sys::Blob,
 ) -> Result<FirmwareImage, String> {
   let encoded_version = String::from(js_sys::encode_uri_component(version));
   let encoded_board = String::from(js_sys::encode_uri_component(board));
@@ -65,7 +67,7 @@ pub async fn upload(
     encoded_bound.as_deref(),
   );
 
-  let Some(response) = fetch_bytes_any_status("POST", &path, bytes).await else {
+  let Some(response) = fetch_bytes_any_status("POST", &path, file.as_ref()).await else {
     return Err("Network error".to_string());
   };
   if !response.ok() {
