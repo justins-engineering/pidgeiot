@@ -1901,8 +1901,9 @@ catalog row holding the bytes
 and upload again. Binding an unbound row is
 [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding).
 
-The checks run in the order of this table. The first eight rows are answered before any of the
-body is read; the last seven can arrive only after the whole image is uploaded.
+The checks run in the order of this table. The first eight rows are decided without reading the
+body, though a client may see the refusal only once it has sent the body (a local `wrangler dev`
+delivers it then); the last seven can be decided only after the whole image is uploaded.
 
 | Status | When | Body read |
 |---|---|---|
@@ -1914,14 +1915,15 @@ body is read; the last seven can arrive only after the whole image is uploaded.
 | `413` | `Content-Length` is over 100 MB (100,000,000 bytes). | no |
 | `403` | The caller does not manage the flock. | no |
 | `400` | `bound_pigeon_id` names no pigeon in this flock. | no |
-| `400` | The body ended before its `Content-Length`. Nothing is stored. | in part |
-| `500` | Storing the body failed; nothing is written and a retry is safe. | yes |
+| `400` | The request body's stream failed partway. Nothing is stored. A client that drops the connection gets no answer. | in part |
+| `500` | Storing the body failed, or the body ended short of its `Content-Length` with no stream error; nothing is written and a retry is safe. | in part or yes |
 | `403` | The caller no longer manages the flock, or the flock is gone (a change reaches this check about 75 seconds after it is made). | yes |
 | `503` | "this image is being changed; try again": another write of the same image held its catalog lock past a two-second wait. Nothing is written. | yes |
 | `400` | `bound_pigeon_id` names no pigeon in this flock, decided again under the image's lock. | yes |
+| `500` | The catalog rows and the R2 metadata disagree on the binding. Nothing is written. | yes |
 | `409` | The bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata) and the upload states no binding (upload them bound to that pigeon), or another one. | yes |
 | `409` | The upload states a binding the bytes do not carry yet while this flock's catalog already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete it and upload again), another flock's catalog holds them unbound, or another pigeon or a flock's config targets them. These messages never name the other pigeon or flock: identical bytes can sit in another account's flock. | yes |
-| `500` | The catalog rows and the R2 metadata disagree on the binding, or the copy to the image's own key failed. Nothing is written; the message says when a retry is safe. | yes |
+| `500` | The copy to the image's own key failed. Nothing is written; a retry is safe. | yes |
 
 A NIDD pigeon is served no image over 2 MiB (2,097,152 bytes, `NIDD_FOTA_MAX_IMAGE_BYTES`): the
 upload and the assignment succeed, and its `FOTA_REQ` draws `STATUS FOTA_NONE`.
