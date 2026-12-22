@@ -34,7 +34,7 @@ You are responsible for the credentials and device tokens issued to your account
 
 ## Software and Hosted Service
 
-PidgeIoT's software is made available under the GNU Affero General Public License, version 3.0 (AGPL-3.0), and your rights in that software are governed by that license. These terms govern your access to and use of the hosted PidgeIoT service and do not change the rights granted under that license.
+PidgeIoT's software is made available under the GNU Affero General Public License, version 3.0 (AGPL-3.0), and your rights in that software are governed by that license. A commercial license is also available to hardware makers on request. It is optional, and if you hold one, you may use the software it covers under that license instead. These terms govern your access to and use of the hosted PidgeIoT service and do not change the rights granted under either license.
 
 ## Acceptable use
 
