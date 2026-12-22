@@ -364,6 +364,7 @@ bindings = [
 # lifecycle rule expiring exactly that prefix after one day:
 #   wrangler r2 bucket lifecycle add <bucket> expire-incoming incoming/ --expire-days 1
 # An empty prefix would match every object and expire the images themselves.
+# Add it before deploying a dovecote that stages there.
 [[r2_buckets]]
 binding = "FIRMWARE_BUCKET"
 bucket_name = "pidgeiot-firmware"
