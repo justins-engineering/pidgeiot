@@ -353,11 +353,17 @@ bindings = [
 
 # Firmware image storage — signed MCUboot application binaries, ~300KB-1MB
 # each, and embedded Linux update bundles, capped at
-# capsules::MAX_FIRMWARE_BYTES (64 MiB) on upload. DO SQLite
+# capsules::MAX_FIRMWARE_BYTES (100 MB, 100,000,000 bytes) on upload. DO SQLite
 # cannot hold blobs this size, so they live in R2 instead, content-addressed
 # by sha256 (`firmware/<sha256>.bin`); catalog metadata (version, size,
 # sha256, uploaded_at) lives in Postgres, per flock. Each environment gets
 # its own bucket, matching the telemetry queues' per-env pattern below.
+#
+# An upload is staged under `incoming/` and deleted once catalogued. A stopped
+# request can leave its staging object behind, so each deployed bucket needs a
+# lifecycle rule expiring exactly that prefix after one day:
+#   wrangler r2 bucket lifecycle add <bucket> expire-incoming incoming/ --expire-days 1
+# An empty prefix would match every object and expire the images themselves.
 [[r2_buckets]]
 binding = "FIRMWARE_BUCKET"
 bucket_name = "pidgeiot-firmware"

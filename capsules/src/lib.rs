@@ -1574,7 +1574,8 @@ pub struct LogDictionaryInfo {
 /// and pre-checked by the dashboard. 100 MB, counted in decimal so it never
 /// passes Cloudflare's 100 MB request body limit, fits an embedded Linux
 /// update bundle (a compressed root filesystem); MCUboot images run
-/// ~300KB-1MB. A NIDD device keeps its own smaller cap
+/// ~300KB-1MB. dovecote streams the body to storage, so the cap is not bound
+/// by Worker memory. A NIDD device keeps its own smaller cap
 /// (`NIDD_FOTA_MAX_IMAGE_BYTES` in dovecote).
 pub const MAX_FIRMWARE_BYTES: usize = 100 * 1000 * 1000;
 
@@ -1637,8 +1638,8 @@ pub struct FirmwareImage {
 
 /// Query params for `POST /flocks/:flock_id/firmware` -- `size`/`sha256`
 /// are deliberately absent: both are computed server-side from the
-/// uploaded bytes, never trusted from the client (see
-/// `helpers/firmware.rs::sha256_hex`). `board` is required, unlike
+/// uploaded bytes as they stream to storage, never trusted from the client
+/// (see `helpers/firmware.rs::stage_upload`). `board` is required, unlike
 /// `FirmwareImage::board` above being `Option` -- every NEW upload must
 /// declare what it was built for; only pre-existing rows from before this
 /// field existed are allowed to stay untagged.
