@@ -4,11 +4,11 @@
 > hardware running embedded Linux or an RTOS: provision devices, push
 > configuration through device shadows, collect telemetry with queryable
 > history, receive email alerts, and update firmware over the air on
-> Zephyr. On Linux, updates with rollback run on a test image, and that
-> code is not on GitHub yet. Built in Rust end to end: the backend runs on
-> Cloudflare Workers + Durable Objects, the dashboard is a WASM single-page
-> app. AGPL-3.0 licensed, developed in the open, free for up to ten
-> devices. Commercial licenses are offered to hardware makers.
+> Zephyr. On Linux, updates with rollback run on a test image and are not
+> released yet. Built in Rust end to end: the backend runs on Cloudflare
+> Workers + Durable Objects, the dashboard is a WASM single-page app.
+> AGPL-3.0 licensed, developed in the open, free for up to ten devices.
+> Commercial licenses are offered to hardware makers.
 
 Devices authenticate with per-device Ed25519 keypairs and compact binary
 bearer tokens (not JWTs); refreshing a token cryptographically revokes the

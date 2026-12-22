@@ -98,7 +98,7 @@ pub fn HardwareMakersPage() -> Element {
         h2 { class: H2, "Remote firmware updates" }
         p { class: PROSE, "On Zephyr, PidgeIoT sends firmware updates over the air today." }
         p { class: PROSE,
-          "On Linux, I built updates with rollback into the daemon, and they run on a test image. They aren't released yet, so that code isn't on GitHub. Here is one take of an update and a rollback. The waiting is sped up to 8x, and the clock at the top right shows the real time. The seconds in the list under the video are real time too."
+          "On Linux, I built updates with rollback into the daemon, and they run on a test image. They aren't released yet, and the code is in the pigeond repo's pull requests on GitHub. Here is one take of an update and a rollback. The waiting is sped up to 8x, and the clock at the top right shows the real time. The seconds in the list under the video are real time too."
         }
         figure { class: "my-8",
           // Served as is from public/, like the story media.
@@ -126,7 +126,7 @@ pub fn HardwareMakersPage() -> Element {
           }
         }
         p { class: PROSE,
-          "The recording shows a test setup. The device is an emulated x86 board (QEMU) with two system slots, running on my PC, and RAUC does the install. The backend is PidgeIoT's dev stack on the same PC. The production service isn't involved, and a script makes the clicks. Production only takes firmware uploads up to 2 MiB today. This image is 51 MiB, so it wouldn't upload there. I set the wait to 90 seconds to keep the video short."
+          "The recording shows a test setup. The device is an emulated x86 board (QEMU) with two system slots, running on my PC, and RAUC does the install. The backend is PidgeIoT's dev stack on the same PC. The production service isn't involved, and a script makes the clicks. I set the wait to 90 seconds to keep the video short."
         }
       }
     }

@@ -448,7 +448,7 @@ pub fn Index() -> Element {
             "You make a product with a computer in it, like a sign or an intercom. Your customers have units at many sites, and they ask you how to watch or update them without a site visit."
           }
           p { class: "mt-4 text-lg leading-relaxed text-base-content/80 text-pretty",
-            "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image, and that code isn't on GitHub yet."
+            "PidgeIoT is an open-source device management platform. You see every unit in one place without being on the same network as the device. On Zephyr, PidgeIoT sends firmware updates over the air today. On Linux, updates with rollback run on a test image and aren't released yet."
           }
           div { class: "flex flex-col sm:flex-row justify-center lg:justify-start gap-3 mt-9",
             a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
