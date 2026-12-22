@@ -1660,7 +1660,13 @@ mod tests {
 
   #[test]
   fn a_missing_length_is_refused_before_the_body() {
-    assert_eq!(declared_length(None, 100).unwrap_err().0, 411);
+    assert_eq!(
+      declared_length(None, 100),
+      Err((
+        411,
+        "Length Required: send the image with a Content-Length header"
+      ))
+    );
   }
 
   #[test]
@@ -1683,12 +1689,10 @@ mod tests {
     );
     assert_eq!(declared_length(Some("1"), cap), Ok(1));
     assert_eq!(declared_length(Some("100000000"), cap), Ok(cap));
-    assert_eq!(declared_length(Some("100000001"), cap).unwrap_err().0, 413);
+    let too_large = Err((413, "Payload Too Large: Firmware image exceeds size cap"));
+    assert_eq!(declared_length(Some("100000001"), cap), too_large);
     let overflows_u64 = "9".repeat(30);
-    assert_eq!(
-      declared_length(Some(&overflows_u64), cap).unwrap_err().0,
-      413
-    );
+    assert_eq!(declared_length(Some(&overflows_u64), cap), too_large);
   }
 
   fn intake_of(chunks: &[&[u8]]) -> Intake {
@@ -1740,13 +1744,14 @@ mod tests {
     assert_eq!(digest_bytes(&[hex.as_str(), "0"].concat()), None);
     assert_eq!(digest_bytes(&hex.to_uppercase()), None);
     assert_eq!(digest_bytes(&["g", &hex[1..]].concat()), None);
+    assert_eq!(digest_bytes(&["0g", &hex[2..]].concat()), None);
     let multi_byte = "\u{e9}".repeat(32);
     assert_eq!(multi_byte.len(), 64);
     assert_eq!(digest_bytes(&multi_byte), None);
   }
 
   #[test]
-  fn sha256_hex_is_unchanged() {
+  fn sha256_hex_matches_the_known_vector() {
     assert_eq!(sha256_hex(b"abc"), ABC_SHA256);
   }
 
@@ -1754,8 +1759,7 @@ mod tests {
   fn a_staging_key_stays_out_of_served_prefixes() {
     let key = staging_key();
     assert!(key.starts_with("incoming/"));
-    assert!(!key.starts_with("firmware/"));
-    assert!(!key.starts_with("log-dictionaries/"));
+    assert!(!firmware_object_key(ABC_SHA256).starts_with(STAGING_PREFIX));
     assert_eq!(key.len(), 45);
     assert_eq!(key.len(), key.capacity());
     assert_ne!(key, staging_key());

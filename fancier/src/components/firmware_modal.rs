@@ -831,6 +831,7 @@ mod tests {
     assert_eq!(format_bytes(999), "999 B");
     assert_eq!(format_bytes(1000), "1.0 KB");
     assert_eq!(format_bytes(999_999), "1000.0 KB");
+    assert_eq!(format_bytes(1_000_000), "1.0 MB");
     assert_eq!(format_bytes(53_680_348), "53.7 MB");
     assert_eq!(format_bytes(MAX_FIRMWARE_BYTES as i64), "100.0 MB");
   }
