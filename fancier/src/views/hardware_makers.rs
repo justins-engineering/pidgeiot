@@ -36,7 +36,7 @@ pub fn HardwareMakersPage() -> Element {
           }
         }
         p { class: PROSE,
-          "After the integration you pick a plan, and each unit you ship is one device on it. A unit counts only in a month it reports in, so units still in your warehouse don't count. Plans and prices are on "
+          "After the integration, each unit you ship is one device on a plan. You choose who holds it. You can hold one plan for every unit, or each of your customers can hold their own. A unit counts only in a month it reports in, so units still in your warehouse don't count. Plans and prices are on "
           Link { class: "link link-secondary", to: Route::PricingPage {}, "the pricing page" }
           "."
         }

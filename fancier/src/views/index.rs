@@ -612,7 +612,7 @@ pub fn Index() -> Element {
         }
         h2 { class: "text-3xl md:text-4xl font-bold mb-6 text-center", "Why This Platform" }
         p { class: "text-lg leading-relaxed mb-12 text-center text-pretty",
-          "PidgeIoT's bet is the hardware maker, a company whose customers have units at many sites. A maker pays for an integration and then picks a plan, and each unit they ship is one device on it."
+          "PidgeIoT's bet is the hardware maker, a company whose customers have units at many sites. A maker pays for an integration, and each unit they ship is then one device on a plan. The maker holds one plan for every unit or each customer holds their own, and the maker chooses."
         }
         div { class: "space-y-8",
           div { class: "flex items-start gap-5 border-t border-base-content/10 pt-8",
