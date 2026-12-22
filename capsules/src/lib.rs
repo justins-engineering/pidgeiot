@@ -171,7 +171,7 @@ pub const PRIVACY_NOTICE_VERSION: &str = "2026-10-26";
 /// re-assent must not move it. It dates the Terms alone: the DPA and the
 /// sub-processor list carry their own constants, so dating a change to either
 /// cannot re-ask the question.
-pub const TERMS_VERSION: &str = "2026-09-21";
+pub const TERMS_VERSION: &str = "2026-12-22";
 
 /// The date the published Data Processing Agreement last changed, ISO 8601 so
 /// it sorts.
