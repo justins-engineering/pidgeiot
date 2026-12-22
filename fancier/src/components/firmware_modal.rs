@@ -8,17 +8,41 @@ use dioxus_free_icons::Icon;
 use dioxus_free_icons::icons::ld_icons::LdX;
 use uuid::Uuid;
 
-const MIB: u64 = 1024 * 1024;
+const KB: u64 = 1000;
+const MB: u64 = 1000 * KB;
 
+/// A size for display, in the decimal units `capsules::MAX_FIRMWARE_BYTES` is counted in.
 fn format_bytes(len: i64) -> String {
   let len = len.max(0) as u64;
-  if len < 1024 {
+  if len < KB {
     format!("{len} B")
-  } else if len < MIB {
-    format!("{:.1} KB", len as f64 / 1024.0)
+  } else if len < MB {
+    format!("{:.1} KB", len as f64 / KB as f64)
   } else {
-    format!("{:.1} MB", len as f64 / MIB as f64)
+    format!("{:.1} MB", len as f64 / MB as f64)
   }
+}
+
+/// Why a file of `size` bytes cannot be uploaded, or `None` when it fits the cap. The size
+/// rounds up, so a file just over the cap never reads as the cap itself.
+fn over_limit_text(size: u64) -> Option<String> {
+  const CAP: u64 = capsules::MAX_FIRMWARE_BYTES as u64;
+  const HEAD: &str = "File is ";
+  const OVER: &str = " MB, which is over the ";
+  const TAIL: &str = " MB limit.";
+  if size <= CAP {
+    return None;
+  }
+  let size_mb = size.div_ceil(MB).to_string();
+  let cap_mb = (CAP / MB).to_string();
+  let mut text =
+    String::with_capacity(HEAD.len() + size_mb.len() + OVER.len() + cap_mb.len() + TAIL.len());
+  text.push_str(HEAD);
+  text.push_str(&size_mb);
+  text.push_str(OVER);
+  text.push_str(&cap_mb);
+  text.push_str(TAIL);
+  Some(text)
 }
 
 /// Pulls `target_config.firmware`/`current_config.firmware`
@@ -313,17 +337,8 @@ pub fn FirmwareModal(
                       let Some(file) = evt.files().into_iter().next() else {
                           return;
                       };
-                      if file.size() > capsules::MAX_FIRMWARE_BYTES as u64 {
-                          file_error
-                              .set(
-                                  Some(
-                                      format!(
-                                          "File is {} MB, which is over the {} MB limit.",
-                                          file.size().div_ceil(MIB),
-                                          capsules::MAX_FIRMWARE_BYTES as u64 / MIB,
-                                      ),
-                                  ),
-                              );
+                      if let Some(text) = over_limit_text(file.size()) {
+                          file_error.set(Some(text));
                           return;
                       }
                       let bytes = match file.read_bytes().await {
@@ -809,9 +824,27 @@ pub fn FirmwareModal(
 mod tests {
   use super::{
     bind_confirm_text, boards_compatible, bound_here, delete_blocked, delete_confirm_text,
-    extract_firmware_target, merge_firmware_target, offers_bind,
+    extract_firmware_target, format_bytes, merge_firmware_target, offers_bind, over_limit_text,
   };
-  use capsules::{FirmwareImage, FirmwareTarget, JsonString};
+  use capsules::{FirmwareImage, FirmwareTarget, JsonString, MAX_FIRMWARE_BYTES};
+
+  #[test]
+  fn sizes_read_in_decimal_units() {
+    assert_eq!(format_bytes(999), "999 B");
+    assert_eq!(format_bytes(1000), "1.0 KB");
+    assert_eq!(format_bytes(999_999), "1000.0 KB");
+    assert_eq!(format_bytes(53_680_348), "53.7 MB");
+    assert_eq!(format_bytes(MAX_FIRMWARE_BYTES as i64), "100.0 MB");
+  }
+
+  #[test]
+  fn a_file_at_the_cap_is_taken_and_one_byte_over_is_refused() {
+    let cap = MAX_FIRMWARE_BYTES as u64;
+    assert_eq!(over_limit_text(cap), None);
+    let text = over_limit_text(cap + 1).expect("one byte over the cap is refused");
+    assert_eq!(text, "File is 101 MB, which is over the 100 MB limit.");
+    assert_eq!(text.len(), text.capacity());
+  }
 
   #[test]
   fn boards_match_when_both_set_and_equal() {
