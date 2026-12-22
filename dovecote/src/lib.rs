@@ -56,8 +56,8 @@ use crate::helpers::{
   query_telemetry_history_for_pigeon, raise_message_allowance_floor, readings_from_body,
   record_consent_event, record_terms_assent, remove_member, reset_pigeon_alert_state,
   resolve_checkout_prices, resolve_dashboard_access, revoke_invite, root_url, seen_header_value,
-  seen_of, send_feedback_email, send_invite_email, send_ops_email, set_seen, sha256_hex,
-  shadow_key_list, stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
+  seen_of, send_feedback_email, send_invite_email, send_ops_email, set_seen, shadow_key_list,
+  stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
   stripe_configured, sync_customer_tax_identity, update_alert_definition, update_dashboard,
   update_organization, update_pigeon_pg_db, update_pigeon_suspension_pg_db, update_shadow_pg_db,
   update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key,
@@ -512,6 +512,39 @@ pub async fn require_principal(req: &Request, env: &Env) -> worker::Result<Princ
     auth.verified_emails,
     org_roles,
   ))
+}
+
+/// Catalogues a staged firmware upload on a database client of its own, opened only now so
+/// none is held while the body streams. Authorizes again, since the check before the body is
+/// as old as the upload took. The route discards the staging object whatever this answers.
+async fn catalog_upload(
+  env: &Env,
+  bucket: &worker::Bucket,
+  principal: &Principal,
+  flock_id: &str,
+  query: &FirmwareUploadQuery,
+  staged: &crate::helpers::Staged,
+) -> worker::Result<std::result::Result<capsules::FirmwareImage, (u16, String)>> {
+  let mut client = get_db_client(env).await?;
+  if authorize_flock(&client, flock_id, principal, FlockAction::Manage)
+    .await?
+    .is_none()
+  {
+    return Ok(Err((
+      403,
+      "Forbidden: Only flock managers can upload firmware".to_string(),
+    )));
+  }
+  crate::helpers::upload_firmware(
+    &mut client,
+    bucket,
+    flock_id,
+    &query.version,
+    &query.board,
+    query.bound_pigeon_id.as_deref(),
+    staged,
+  )
+  .await
 }
 
 /// The 400 body when an owner already holds `capsules::MAX_DASHBOARDS_PER_OWNER` dashboards.
@@ -3777,51 +3810,52 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         }
 
-        let Ok(bytes) = req.bytes().await else {
-          return Response::error("Bad Request: Failed to read body", 400)
+        if query.bound_pigeon_id.as_deref() == Some("") {
+          return Response::error("Bad Request: 'bound_pigeon_id' cannot be empty", 400)
             .unwrap()
             .with_cors(&cors);
+        }
+
+        // Everything that can refuse without the image is ruled on before its body is read.
+        let length = req.headers().get("content-length").ok().flatten();
+        let cap = capsules::MAX_FIRMWARE_BYTES as u64;
+        let declared = match crate::helpers::declared_length(length.as_deref(), cap) {
+          Ok(declared) => declared,
+          Err((status, message)) => {
+            return Response::error(message, status).unwrap().with_cors(&cors);
+          }
         };
 
-        if bytes.is_empty() {
-          return Response::error("Bad Request: Empty firmware image", 400)
-            .unwrap()
-            .with_cors(&cors);
+        // The client drops with this block, so no connection is held for the upload.
+        {
+          get_db!(ctx.env, client, &cors);
+          let Ok(access) =
+            authorize_flock(&client, &flock_id, &principal, FlockAction::Manage).await
+          else {
+            return Response::error("Internal Server Error", 500)
+              .unwrap()
+              .with_cors(&cors);
+          };
+          if access.is_none() {
+            return Response::error("Forbidden: Only flock managers can upload firmware", 403)
+              .unwrap()
+              .with_cors(&cors);
+          }
+          if let Some(pigeon_id) = query.bound_pigeon_id.as_deref() {
+            let Ok(in_flock) =
+              crate::helpers::pigeon_in_flock(&client, &flock_id, pigeon_id).await
+            else {
+              return Response::error("Internal Server Error", 500)
+                .unwrap()
+                .with_cors(&cors);
+            };
+            if !in_flock {
+              return Response::error(crate::helpers::NOT_IN_FLOCK, 400)
+                .unwrap()
+                .with_cors(&cors);
+            }
+          }
         }
-
-        if bytes.len() > capsules::MAX_FIRMWARE_BYTES {
-          return Response::error("Payload Too Large: Firmware image exceeds size cap", 413)
-            .unwrap()
-            .with_cors(&cors);
-        }
-
-        get_db!(ctx.env, client, &cors);
-        let mut client = client;
-
-        // authorize_flock (helpers/orgs.rs) is the single flock-authz
-        // helper -- Manage = personal-flock owner, or org owner/admin on
-        // an org-owned flock. `upload_firmware` doesn't need the
-        // returned proof itself, so it's discarded here.
-        let Ok(owner) = crate::helpers::authorize_flock(
-          &client,
-          &flock_id,
-          &principal,
-          crate::helpers::FlockAction::Manage,
-        )
-        .await
-        else {
-          return Response::error("Internal Server Error", 500)
-            .unwrap()
-            .with_cors(&cors);
-        };
-
-        if owner.is_none() {
-          return Response::error("Forbidden: Only flock managers can upload firmware", 403)
-            .unwrap()
-            .with_cors(&cors);
-        }
-
-        let sha256 = sha256_hex(&bytes);
 
         let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
           console_error!("Failed to bind FIRMWARE_BUCKET");
@@ -3830,18 +3864,28 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         };
 
-        let image = match crate::helpers::upload_firmware(
-          &mut client,
-          &bucket,
-          &flock_id,
-          &query.version,
-          &query.board,
-          query.bound_pigeon_id.as_deref(),
-          &sha256,
-          bytes,
-        )
-        .await
-        {
+        let Ok(body) = req.stream() else {
+          return Response::error("Bad Request: Failed to read body", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        let staged = match crate::helpers::stage_upload(&bucket, body, declared).await {
+          Ok(staged) => staged,
+          Err((status, message)) => {
+            if status >= 500 {
+              console_error!("Firmware upload not staged for flock {flock_id}: {message}");
+            }
+            return Response::error(message, status).unwrap().with_cors(&cors);
+          }
+        };
+
+        // The staging object's only delete, so nothing returns between staging and here.
+        let outcome =
+          catalog_upload(&ctx.env, &bucket, &principal, &flock_id, &query, &staged).await;
+        crate::helpers::discard_staged(&bucket, &staged.key).await;
+
+        let image = match outcome {
           Ok(Ok(image)) => image,
           Ok(Err((status, message))) => {
             if status >= 500 {
@@ -3857,7 +3901,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           }
         };
 
-        Response::from_json(&image)?.with_cors(&cors)
+        let Ok(response) = Response::from_json(&image) else {
+          console_error!("Firmware upload response encoding failed for flock {flock_id}");
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        response.with_cors(&cors)
       },
     )
     .get_async(

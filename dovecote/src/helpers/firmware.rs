@@ -1,13 +1,19 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use capsules::FirmwareImage;
+use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction, error::SqlState, types::Type};
 use uuid::Uuid;
 use wasm_bindgen_futures::JsFuture;
-use worker::{Bucket, Date, Error, ResponseBody, Result, console_error, console_log};
+use worker::{
+  Bucket, ByteStream, Date, Error, FixedLengthStream, ResponseBody, Result, console_error,
+  console_log,
+};
 
 use crate::helpers::missing_schema_objects;
 use crate::helpers::nidd::within;
@@ -413,7 +419,8 @@ pub async fn lock_catalog_image(tx: &Transaction<'_>, key: i64) -> Result<bool> 
 }
 
 /// The refusal of a catalog write that waited past its lock timeout on another write of the
-/// same image, such as a bind re-putting its bytes.
+/// same image, such as an upload or a bind copying its bytes. An upload meets it only after its
+/// body is staged.
 pub const IMAGE_BUSY: (u16, &str) = (
   503,
   "Service Unavailable: this image is being changed; try again",
@@ -456,7 +463,8 @@ pub async fn end_catalog<T, R>(
   }
 }
 
-/// Lowercase hex SHA-256 of `bytes`. Hex, not base64, because the device compares hex
+/// Lowercase hex SHA-256 of `bytes` held whole in memory. A firmware upload is hashed as it
+/// streams instead ([`Intake`]). Hex, not base64, because the device compares hex
 /// (`capsules::FirmwareTarget`).
 pub fn sha256_hex(bytes: &[u8]) -> String {
   hex_lower(&Sha256::digest(bytes))
@@ -490,6 +498,62 @@ fn digest_bytes(hex: &str) -> Option<[u8; 32]> {
     *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
   }
   Some(digest)
+}
+
+/// The size an upload declares in its `Content-Length`, ruled on before any of its body is
+/// read: 411 without the header, 400 for anything but digits and for zero, 413 over `cap`.
+pub fn declared_length(
+  header: Option<&str>,
+  cap: u64,
+) -> std::result::Result<u64, (u16, &'static str)> {
+  let Some(header) = header else {
+    return Err((
+      411,
+      "Length Required: send the image with a Content-Length header",
+    ));
+  };
+  // `u64::from_str` takes a leading `+`, so the digits are checked first.
+  if header.is_empty() || !header.bytes().all(|b| b.is_ascii_digit()) {
+    return Err((400, "Bad Request: Content-Length is not a number"));
+  }
+  // Only overflow is left to fail the parse, and that is over any cap.
+  match header.parse::<u64>() {
+    Ok(0) => Err((400, "Bad Request: Empty firmware image")),
+    Ok(length) if length <= cap => Ok(length),
+    _ => Err((413, "Payload Too Large: Firmware image exceeds size cap")),
+  }
+}
+
+/// The SHA-256 and byte count of an upload's body, taken chunk by chunk as it streams to
+/// storage, so the image is never held whole. The hash is the server's own: a client-supplied
+/// one is never trusted, which keeps the catalog's `sha256` and the object key
+/// ([`firmware_object_key`]) correct by construction.
+#[derive(Default)]
+struct Intake {
+  hasher: Sha256,
+  seen: u64,
+  broken: bool,
+}
+
+impl Intake {
+  fn take(&mut self, bytes: &[u8]) {
+    self.hasher.update(bytes);
+    self.seen += bytes.len() as u64;
+  }
+
+  /// Records that the body's source errored, which no later chunk undoes.
+  fn fail(&mut self) {
+    self.broken = true;
+  }
+
+  /// The body's lowercase hex SHA-256, only when its source never errored and gave exactly
+  /// `declared` bytes.
+  fn finish(&mut self, declared: u64) -> Option<String> {
+    if self.broken || self.seen != declared {
+      return None;
+    }
+    Some(hex_lower(&self.hasher.finalize_reset()))
+  }
 }
 
 /// A refusal of a catalog write, as `(status, message)`; nothing was written.
@@ -529,7 +593,8 @@ impl CatalogFacts {
 
 const INCONSISTENT: &str =
   "Internal Server Error: this image's catalog rows and stored bytes disagree on its binding";
-const NOT_IN_FLOCK: &str = "Bad Request: bound_pigeon_id names no pigeon in this flock";
+/// The 400 of an upload or a bind naming a pigeon outside the flock.
+pub const NOT_IN_FLOCK: &str = "Bad Request: bound_pigeon_id names no pigeon in this flock";
 const HELD_UNBOUND_ELSEWHERE: &str =
   "Conflict: another flock's catalog holds these bytes unbound; upload a different build";
 /// A bind of a row another pigeon holds. Not "delete it": that would remove the other pigeon's
@@ -781,39 +846,145 @@ fn object_binding(object: &worker::Object) -> std::result::Result<Option<String>
     .map_err(|e| console_error!("Firmware object metadata read error: {e}"))
 }
 
-/// The stored object for `key`: `None` for none, else its binding. `Err` is a storage failure.
-async fn head_binding(
+/// The stored object for `key`: `None` for none, else its binding and size. `Err` is a storage
+/// failure.
+async fn head_stored(
   bucket: &Bucket,
   key: &str,
-) -> std::result::Result<Option<Option<String>>, ()> {
+) -> std::result::Result<Option<(Option<String>, u64)>, ()> {
   let head = bucket
     .head(key)
     .await
     .map_err(|e| console_error!("Firmware object head error: {e}"))?;
   match head {
     None => Ok(None),
-    Some(object) => object_binding(&object).map(Some),
+    Some(object) => object_binding(&object).map(|bound| Some((bound, object.size()))),
   }
 }
 
-/// Puts `bytes` at `key`, carrying `bound` as its binding metadata, or none.
-async fn put_object(bucket: &Bucket, key: &str, bytes: Vec<u8>, bound: Option<&str>) -> bool {
-  let mut put = bucket.put(key, bytes);
-  if let Some(pigeon) = bound {
-    let metadata = HashMap::from([(BOUND_PIGEON_KEY.to_string(), pigeon.to_string())]);
-    put = put.custom_metadata(metadata);
-  }
-  match put.execute().await {
-    Ok(_) => true,
-    Err(e) => {
-      console_error!("Firmware object put error for {key}: {e}");
-      false
-    }
-  }
+/// The stored object for `key`: `None` for none, else its binding. `Err` is a storage failure.
+async fn head_binding(
+  bucket: &Bucket,
+  key: &str,
+) -> std::result::Result<Option<Option<String>>, ()> {
+  let stored = head_stored(bucket, key).await?;
+  Ok(stored.map(|(bound, _)| bound))
 }
 
 const STORAGE_FAILED: &str = "Internal Server Error: the image's storage failed and nothing was \
                               written -- retry is safe";
+
+/// Where an upload's bytes wait while the catalog rules on them. No download builds a key
+/// under it ([`firmware_object_key`]), and the bucket's lifecycle rule on exactly this prefix
+/// expires whatever a stopped request leaves behind.
+const STAGING_PREFIX: &str = "incoming/";
+
+/// A staging key no other upload shares, so two uploads of the same bytes never write one
+/// object.
+fn staging_key() -> String {
+  let mut buf = Uuid::encode_buffer();
+  let id = Uuid::now_v7().hyphenated().encode_lower(&mut buf);
+  let mut key = String::with_capacity(STAGING_PREFIX.len() + id.len());
+  key.push_str(STAGING_PREFIX);
+  key.push_str(id);
+  key
+}
+
+/// An upload's bytes in their staging object, with what the server measured as they passed.
+pub struct Staged {
+  /// The staging object's R2 key.
+  pub key: String,
+  /// Lowercase hex SHA-256 of the bytes.
+  pub sha256: String,
+  /// Their count, equal to the declared `Content-Length`.
+  pub size: u64,
+}
+
+/// Streams an upload's body into a staging object, hashing it on the way ([`Intake`]): only one
+/// chunk is in memory at a time, and no lock or transaction is held for the client's upload.
+/// `declared` is the `Content-Length` [`declared_length`] passed. A refusal leaves no staging
+/// object; after `Ok` the caller owns it and ends with [`discard_staged`].
+pub async fn stage_upload(
+  bucket: &Bucket,
+  body: ByteStream,
+  declared: u64,
+) -> std::result::Result<Staged, Refusal> {
+  let key = staging_key();
+  let intake = Rc::new(RefCell::new(Intake::default()));
+  let tap = Rc::clone(&intake);
+  let body = body.inspect(move |chunk| match chunk {
+    Ok(bytes) => tap.borrow_mut().take(bytes),
+    Err(_) => tap.borrow_mut().fail(),
+  });
+  // R2 takes a stream only with a known length, and the wrap errors one that runs over or short.
+  let put = bucket
+    .put(key.as_str(), FixedLengthStream::wrap(body, declared))
+    .execute()
+    .await;
+  let sha256 = intake.borrow_mut().finish(declared);
+  let stored = match &put {
+    Ok(Some(object)) => Some(object.size()),
+    _ => None,
+  };
+  if let Some(sha256) = sha256
+    && stored == Some(declared)
+  {
+    return Ok(Staged {
+      key,
+      sha256,
+      size: declared,
+    });
+  }
+
+  // A put that answered an error can still have stored its object.
+  discard_staged(bucket, &key).await;
+  if intake.borrow().broken {
+    return Err(refusal(
+      400,
+      "Bad Request: the upload ended before its Content-Length",
+    ));
+  }
+  // A short count alone is not the client's doing: R2 failing mid-stream stops the read too.
+  match put {
+    Err(e) => console_error!("Firmware staging put error for {key}: {e}"),
+    Ok(_) => console_error!("Firmware staging put for {key} stored {stored:?} of {declared}"),
+  }
+  Err(refusal(500, STORAGE_FAILED))
+}
+
+/// Deletes a staging object. A failed delete is logged and left to the bucket's lifecycle rule.
+pub async fn discard_staged(bucket: &Bucket, key: &str) {
+  if let Err(e) = bucket.delete(key).await {
+    console_error!("Firmware staging delete error for {key}: {e}");
+  }
+}
+
+/// Whether `pigeon_id` is in flock `flock_id`, so a bound upload naming a stranger is refused
+/// before its body is read. Advisory: [`decide_upload`] rules again under the image's lock.
+/// `now()` keeps it out of Hyperdrive's query cache.
+pub async fn pigeon_in_flock(client: &Client, flock_id: &str, pigeon_id: &str) -> Result<bool> {
+  let flock_uuid = Uuid::parse_str(flock_id)
+    .map_err(|e| Error::RustError(format!("Invalid flock_id format: {e}")))?;
+  let row = client
+    .query_typed_one(
+      "SELECT EXISTS (SELECT 1 FROM pigeons WHERE id = $2 AND flock_id = $1) AS in_flock,
+         now() AS read_at;",
+      &[(&flock_uuid, Type::UUID), (&pigeon_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware bound pigeon check error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  Ok(row.get("in_flock"))
+}
+
+/// Whether an upload must write the image's object: always, unless one is stored with the
+/// binding the upload decided and the same size, which under a content-addressed key is the
+/// same object.
+fn needs_put(stored: Option<(Option<&str>, u64)>, bound: Option<&str>, size: u64) -> bool {
+  stored != Some((bound, size))
+}
 
 /// How long one copy may take. It runs under the image's lock, where every other write of the
 /// image waits two seconds and answers [`IMAGE_BUSY`].
@@ -967,14 +1138,17 @@ async fn write_catalog_row(
   Ok(rows.first().map(image_from_row))
 }
 
-/// Stores an upload under the image's lock: the facts are read, [`decide_upload`] rules, the
-/// row is written through a fence that refuses a changed binding, then the bytes are put with
-/// the decided metadata and the transaction commits. Content-addressed by `(flock_id, sha256)`:
-/// re-uploading the same bytes to the same flock, even under another `version` label, updates
-/// that row in place, and identical bytes in any flock share one R2 object. A failed put rolls
-/// the row back; a failed commit after it leaves bytes with no new row, which no device is
-/// pointed at.
-#[allow(clippy::too_many_arguments)]
+/// Catalogues a staged upload under the image's lock: the facts are read, [`decide_upload`]
+/// rules, the row is written through a fence that refuses a changed binding, then the staged
+/// bytes are copied to the image's own key with the decided metadata ([`copy_object`]) and the
+/// transaction commits. The copy is skipped when that object is already stored as decided
+/// ([`needs_put`]). Content-addressed by `(flock_id, sha256)`: re-uploading the same bytes to
+/// the same flock, even under another `version` label, updates that row in place, and identical
+/// bytes in any flock share one R2 object. A failed copy rolls the row back; a failed commit
+/// after it leaves bytes with no new row, which no device is pointed at.
+///
+/// The body is always read and hashed first, known bytes included: a caller who knew only
+/// another tenant's sha256 could otherwise catalogue that image.
 pub async fn upload_firmware(
   client: &mut Client,
   bucket: &Bucket,
@@ -982,17 +1156,19 @@ pub async fn upload_firmware(
   version: &str,
   board: &str,
   bound: Option<&str>,
-  sha256: &str,
-  bytes: Vec<u8>,
+  staged: &Staged,
 ) -> Result<std::result::Result<FirmwareImage, Refusal>> {
   ensure_flock_firmware_table(client).await?;
   crate::helpers::flock_config::ensure_flock_config_columns(client).await?;
   let flock_uuid = Uuid::parse_str(flock_id_str)
     .map_err(|e| Error::RustError(format!("Invalid flock_id format: {e}")))?;
+  let sha256 = staged.sha256.as_str();
   let Some(lock_key) = catalog_lock_key(sha256) else {
     return Err(Error::RustError("sha256 is not hex".into()));
   };
-  let size = bytes.len() as i64;
+  let Ok(size) = i64::try_from(staged.size) else {
+    return Err(Error::RustError("image size is out of range".into()));
+  };
   let object_key = firmware_object_key(sha256);
 
   let tx = begin_catalog(client).await?;
@@ -1000,11 +1176,16 @@ pub async fn upload_firmware(
     if !lock_catalog_image(&tx, lock_key).await? {
       return Ok(Err(refusal(IMAGE_BUSY.0, IMAGE_BUSY.1)));
     }
-    let Ok(r2) = head_binding(bucket, &object_key).await else {
+    limit_copy_idle(&tx).await?;
+    let Ok(stored) = head_stored(bucket, &object_key).await else {
       return Ok(Err(refusal(500, STORAGE_FAILED)));
     };
+    let stored = stored
+      .as_ref()
+      .map(|(binding, size)| (binding.as_deref(), *size));
+    let r2_bound = stored.and_then(|(binding, _)| binding);
     let facts = read_catalog_facts(&tx, &flock_uuid, sha256, bound).await?;
-    if let Err(refused) = decide_upload(&facts, r2.flatten().as_deref(), bound) {
+    if let Err(refused) = decide_upload(&facts, r2_bound, bound) {
       return Ok(Err(refused));
     }
 
@@ -1017,7 +1198,9 @@ pub async fn upload_firmware(
       )));
     };
 
-    if !put_object(bucket, &object_key, bytes, bound).await {
+    if needs_put(stored, bound, staged.size)
+      && !copy_in_time(bucket, &staged.key, &object_key, sha256, staged.size, bound).await
+    {
       return Ok(Err(refusal(500, STORAGE_FAILED)));
     }
     Ok::<_, Error>(Ok(image))
@@ -1484,6 +1667,76 @@ mod tests {
   const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
   #[test]
+  fn a_missing_length_is_refused_before_the_body() {
+    assert_eq!(declared_length(None, 100).unwrap_err().0, 411);
+  }
+
+  #[test]
+  fn a_length_must_be_digits() {
+    for header in ["", "abc", "-1", "+5", "1e3", "5, 5", " 5", "5 "] {
+      assert_eq!(
+        declared_length(Some(header), 100),
+        Err((400, "Bad Request: Content-Length is not a number")),
+        "{header:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn an_empty_or_oversize_length_is_refused() {
+    let cap = capsules::MAX_FIRMWARE_BYTES as u64;
+    assert_eq!(
+      declared_length(Some("0"), cap),
+      Err((400, "Bad Request: Empty firmware image"))
+    );
+    assert_eq!(declared_length(Some("1"), cap), Ok(1));
+    assert_eq!(declared_length(Some("100000000"), cap), Ok(cap));
+    assert_eq!(declared_length(Some("100000001"), cap).unwrap_err().0, 413);
+    let overflows_u64 = "9".repeat(30);
+    assert_eq!(
+      declared_length(Some(&overflows_u64), cap).unwrap_err().0,
+      413
+    );
+  }
+
+  fn intake_of(chunks: &[&[u8]]) -> Intake {
+    let mut intake = Intake::default();
+    for chunk in chunks {
+      intake.take(chunk);
+    }
+    intake
+  }
+
+  #[test]
+  fn the_intake_hashes_any_chunking_alike() {
+    assert_eq!(intake_of(&[b"abc"]).finish(3).as_deref(), Some(ABC_SHA256));
+    assert_eq!(
+      intake_of(&[b"a", b"", b"bc"]).finish(3).as_deref(),
+      Some(ABC_SHA256)
+    );
+    let whole: Vec<u8> = (0..=255u8).cycle().take(10_000).collect();
+    let (head, rest) = whole.split_at(1);
+    let (middle, tail) = rest.split_at(4096);
+    assert_eq!(
+      intake_of(&[head, middle, tail]).finish(10_000),
+      Some(sha256_hex(&whole))
+    );
+  }
+
+  #[test]
+  fn a_short_long_or_broken_intake_has_no_digest() {
+    assert_eq!(intake_of(&[b"abc"]).finish(4), None, "short");
+    assert_eq!(intake_of(&[b"abc"]).finish(2), None, "long");
+    let mut broken = intake_of(&[b"abc"]);
+    broken.fail();
+    assert_eq!(broken.finish(3), None);
+    let mut broken_then_fed = Intake::default();
+    broken_then_fed.fail();
+    broken_then_fed.take(b"abc");
+    assert_eq!(broken_then_fed.finish(3), None);
+  }
+
+  #[test]
   fn hex_round_trips_and_refuses_non_digests() {
     let digest: [u8; 32] = std::array::from_fn(|at| (at as u8).wrapping_mul(37));
     let hex = hex_lower(&digest);
@@ -1503,6 +1756,41 @@ mod tests {
   #[test]
   fn sha256_hex_is_unchanged() {
     assert_eq!(sha256_hex(b"abc"), ABC_SHA256);
+  }
+
+  #[test]
+  fn a_staging_key_stays_out_of_served_prefixes() {
+    let key = staging_key();
+    assert!(key.starts_with("incoming/"));
+    assert!(!key.starts_with("firmware/"));
+    assert!(!key.starts_with("log-dictionaries/"));
+    assert_eq!(key.len(), 45);
+    assert_eq!(key.len(), key.capacity());
+    assert_ne!(key, staging_key());
+  }
+
+  #[test]
+  fn the_final_object_is_written_only_when_it_differs() {
+    assert!(needs_put(None, None, 10), "no object");
+    assert!(!needs_put(Some((None, 10)), None, 10));
+    assert!(!needs_put(Some((Some("p1"), 10)), Some("p1"), 10));
+    assert!(needs_put(Some((None, 9)), None, 10), "another size");
+    assert!(
+      needs_put(Some((None, 10)), Some("p1"), 10),
+      "metadata to add"
+    );
+    assert!(
+      needs_put(Some((Some("p1"), 10)), None, 10),
+      "metadata to drop"
+    );
+    assert!(needs_put(Some((Some("p1"), 10)), Some("p2"), 10));
+  }
+
+  #[test]
+  fn the_nidd_cap_stays_below_the_upload_cap() {
+    use crate::helpers::nidd::NIDD_FOTA_MAX_IMAGE_BYTES;
+    assert_eq!(NIDD_FOTA_MAX_IMAGE_BYTES, 2 * 1024 * 1024);
+    assert!((NIDD_FOTA_MAX_IMAGE_BYTES as usize) < capsules::MAX_FIRMWARE_BYTES);
   }
 
   fn facts() -> CatalogFacts {
