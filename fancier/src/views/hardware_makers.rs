@@ -57,7 +57,7 @@ pub fn HardwareMakersPage() -> Element {
             "Change a setting remotely and see what the unit applied. On Linux, connecting the daemon to your own software's settings is part of the integration."
           }
           li {
-            "If your customers hold their own plans, each one gets an organization and a login of their own and sees only their own units, and you join each one so you see them all. If you hold one plan for every unit, the units are in your organization and only you and your staff sign in."
+            "If your customers hold their own plans, from the Builder plan up, each one gets an organization and a login of their own and sees only their own units, and you join each one so you see them all. If you hold one plan for every unit, the units are in your organization and only you and your staff sign in. Logins for your customers under your own plan are under development."
           }
         }
       }
