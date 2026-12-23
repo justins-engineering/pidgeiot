@@ -68,7 +68,7 @@ pub fn HardwareMakersPage() -> Element {
         h2 { class: H2, "Remote firmware updates" }
         p { class: PROSE, "On Zephyr, PidgeIoT sends firmware updates over the air today." }
         p { class: PROSE,
-          "On Linux, I built updates with rollback into the daemon, and they run on a test image. They aren't released yet, and the code is in the pigeond repo's pull requests on GitHub. I'll put a recording here."
+          "On Linux, I built updates with rollback into the daemon, and they run on a test image. They aren't released yet, and the code is in the pigeond repo's pull requests on GitHub."
         }
       }
     }
