@@ -96,6 +96,14 @@ pub fn HardwareMakersPage() -> Element {
           }
           " before you write to me. I also offer commercial licenses to hardware makers."
         }
+        p { class: PROSE,
+          "The architecture page has a diagram of how your device reaches the platform and where the data is stored."
+        }
+        Link {
+          class: "btn btn-outline font-bold",
+          to: Route::Architecture {},
+          "See the architecture"
+        }
       }
     }
 
