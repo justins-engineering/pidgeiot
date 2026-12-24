@@ -685,7 +685,7 @@ pub fn PricingPage() -> Element {
           }
           Answer {
             question: "Then what stops lock-in?",
-            body: "The exit, not the licence. The device library, the wire protocol and the API spec are open and documented forever, telemetry forwards to any line-protocol store you own, and every device's history is readable straight from the documented API.",
+            body: "The exit, not the licence. The device library, the wire protocol and the API spec are open and documented forever, telemetry forwards to any line-protocol store you own, and the route that returns every device's history is in the API reference.",
           }
           Answer {
             question: "Will these prices hold?",
