@@ -383,11 +383,10 @@ fn Stop(number: &'static str, title: &'static str, body: &'static str, mock: Ele
 
 /// Each device transport and the stop it makes before the edge, if any. The `route-*`
 /// animation delays in `tailwind.css` follow this order.
-const TRANSPORTS: [(&str, Option<&str>); 4] = [
+const TRANSPORTS: [(&str, Option<&str>); 3] = [
   ("HTTPS", None),
   ("CoAP", Some("CoAP terminator")),
   ("MQTT", Some("MQTT broker")),
-  ("NIDD", Some("Verizon ThingSpace")),
 ];
 
 /// The trip as a line over the `Stop` cards. CSS alone animates it, so it runs before
@@ -424,7 +423,7 @@ fn TripRoute() -> Element {
               for via in TRANSPORTS.iter().filter_map(|(_, via)| *via) {
                 span { key: "{via}", class: "route-via-label col-start-1 row-start-1", "{via}" }
               }
-              span { class: "route-via-still col-start-1 row-start-1", "CoAP, MQTT, NIDD" }
+              span { class: "route-via-still col-start-1 row-start-1", "CoAP, MQTT" }
             }
           }
           RouteStop { at: "route-at-edge", label: "Edge",
@@ -436,7 +435,7 @@ fn TripRoute() -> Element {
         }
       }
       figcaption { class: "text-center text-sm text-base-content/70 text-pretty",
-        "HTTPS goes straight to the edge. CoAP stops at our terminator on the way, MQTT at our broker, and NIDD at Verizon ThingSpace."
+        "HTTPS goes straight to the edge. CoAP stops at our terminator on the way, and MQTT at our broker."
       }
     }
   }

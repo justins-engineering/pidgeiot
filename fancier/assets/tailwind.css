@@ -453,17 +453,17 @@ section {
   }
 
   .route-chip {
-    animation: route-chip 16s infinite;
+    animation: route-chip 12s infinite;
   }
 
   .route-via {
-    animation: route-via 16s infinite;
+    animation: route-via 12s infinite;
   }
 
   .route-via-label {
     display: inline;
     opacity: 0;
-    animation: route-via-label 16s infinite;
+    animation: route-via-label 12s infinite;
   }
 
   .route-via-still {
@@ -478,11 +478,6 @@ section {
   .route-chip:nth-child(3),
   .route-via-label:nth-child(2) {
     animation-delay: 8s;
-  }
-
-  .route-chip:nth-child(4),
-  .route-via-label:nth-child(3) {
-    animation-delay: 12s;
   }
 
   /* When the marker reaches each stop. */
@@ -525,12 +520,12 @@ section {
 }
 
 @keyframes route-chip {
-  0%, 25%, 100% {
+  0%, 33.33%, 100% {
     background-color: transparent;
     border-color: var(--color-base-300);
     color: var(--color-base-content);
   }
-  1%, 24% {
+  1.33%, 32% {
     background-color: var(--color-primary);
     border-color: var(--color-primary);
     color: var(--color-primary-content);
@@ -538,21 +533,21 @@ section {
 }
 
 @keyframes route-via {
-  0%, 25%, 100% {
+  0%, 33.33%, 100% {
     opacity: 0;
     scale: 0.5;
   }
-  27%, 99% {
+  36%, 98.67% {
     opacity: 1;
     scale: 1;
   }
 }
 
 @keyframes route-via-label {
-  0%, 25%, 100% {
+  0%, 33.33%, 100% {
     opacity: 0;
   }
-  1%, 24% {
+  1.33%, 32% {
     opacity: 1;
   }
 }
