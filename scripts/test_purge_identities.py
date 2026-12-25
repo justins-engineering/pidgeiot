@@ -260,6 +260,13 @@ class Planner(unittest.TestCase):
       OPTIONS)
     self.assertEqual(plans["holds"], [])
 
+  def test_a_deactivated_account_with_objects_is_told_it_will_be_reactivated(self):
+    inactive = dict(self.identity, state="inactive")
+    owning = purge.plan_identity(inactive, {"staging": empty_inventory(errors=1)}, OPTIONS)
+    self.assertIn("reactivates", owning["notes"][-1])
+    bare = purge.plan_identity(inactive, {"staging": empty_inventory()}, OPTIONS)
+    self.assertEqual(bare["notes"], [])
+
 
 class Sweep(unittest.TestCase):
   def labels(self, mode):
@@ -416,6 +423,33 @@ class RemoteShell(unittest.TestCase):
     script = self.script()
     self.assertIn("--headers--", script)
     self.assertIn("--body--", script)
+
+
+class SessionMint(unittest.TestCase):
+  """`Kratos.call` is stubbed; nothing here reaches a Kratos."""
+
+  def test_the_identity_is_made_active_and_verified_before_its_link_is_asked_for(self):
+    kratos = purge.Kratos.__new__(purge.Kratos)
+    kratos.public, kratos.admin = "http://public", "http://admin"
+    seen = []
+
+    def stub(method, url, body=None, follow=True):
+      seen.append((method, url.split("?")[0], body))
+      if method == "POST":
+        return 200, [], json.dumps({"recovery_link": "https://x/self-service/recovery?token=t"})
+      return 200, [("Set-Cookie", "ory_kratos_session=c; Path=/")], ""
+
+    kratos.call = stub
+    self.assertEqual(kratos.mint_session("i1"), "c")
+    self.assertEqual([(m, u) for m, u, _ in seen], [
+      ("PATCH", "http://admin/admin/identities/i1"),
+      ("POST", "http://admin/admin/recovery/link"),
+      ("GET", "http://public/self-service/recovery"),
+    ])
+    self.assertEqual(json.loads(seen[0][2]), [
+      {"op": "replace", "path": "/state", "value": "active"},
+      {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
+    ])
 
 
 class FailureResolution(unittest.TestCase):

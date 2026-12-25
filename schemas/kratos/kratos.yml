@@ -137,6 +137,12 @@ selfservice:
       lifespan: 10m
       after:
         default_browser_return_url: http://localhost:4455/session/local?state=true
+        # No session for an address nobody has proven. Kratos sends a fresh
+        # code and redirects to the verification UI instead. The global
+        # list, so every method runs it: Kratos does not merge it with a
+        # method's own list, so a method given one must repeat this hook.
+        hooks:
+          - hook: require_verified_address
 
     registration:
       lifespan: 10m
@@ -186,9 +192,10 @@ selfservice:
         password:
           # First, not last: `show_verification_ui` redirects, and a hook
           # that runs after a redirecting one is a hook that may not run.
+          # No `session` hook: it would sign in an address nobody has
+          # proven, which is what the login hook above refuses.
           hooks:
             - *consent_registration_hook_entry
-            - hook: session
             - hook: show_verification_ui
 
 log:

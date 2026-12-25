@@ -54,7 +54,11 @@ Proving it afterwards would be reporting a problem one step too late to fix.
 4. **Mint a session** — an admin recovery link, spent once against the
    loopback listener. It queues no mail and needs no password. One mint
    covers both API hosts, and a resumed run always mints a fresh one: the
-   token is single-use.
+   token is single-use. The run first marks the identity active and its
+   address verified. An admin link proves no address, dovecote refuses a
+   session without a verified one, and Kratos gives a deactivated identity no
+   session. A run that stops before step 8 leaves the identity active and
+   verified, so deactivate it again by hand if it was deactivated on purpose.
 5. **Delete through the product's own routes**, in this order, because each
    step is a precondition of the next: pigeons (the only thing that empties a
    Durable Object) → flocks, which must be empty → alerts → `DELETE /errors`

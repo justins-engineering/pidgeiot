@@ -33,7 +33,8 @@ pub use session_end::{session_lost, watch_session_expiry};
 
 mod session_start;
 pub use session_start::{
-  adopt_kratos_session, kratos_return_to, kratos_settings_handoff, session_already_available,
+  Adoption, adopt_kratos_session, kratos_return_to, kratos_settings_handoff,
+  session_already_available,
 };
 
 mod return_to;

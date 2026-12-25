@@ -195,12 +195,10 @@ selfservice:
                   in: header
         password:
           # Kratos does not merge the global list with a method's own, so
-          # the hook has to be repeated here. Keep whatever `session` /
-          # `show_verification_ui` entries production already has, and keep
-          # the web hook FIRST.
+          # the hook has to be repeated here. Keep the web hook FIRST, and
+          # add no `session` hook: see docs/infra/kratos-verified-email.md.
           hooks:
             - *consent_registration_hook_entry
-            - hook: session
             - hook: show_verification_ui
 
     settings:

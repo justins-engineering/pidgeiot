@@ -1,5 +1,6 @@
 use crate::helpers::{
-  adopt_kratos_session, clear_return_to, remove_session_cookie, take_return_to, url_query_param,
+  Adoption, adopt_kratos_session, clear_return_to, remove_session_cookie, take_return_to,
+  url_query_param,
 };
 use crate::models::AuthState;
 use crate::{Route, Session};
@@ -24,21 +25,32 @@ pub fn SetSessionCookie(state: bool) -> Element {
       // state = true: Kratos redirect after successful login or verification.
       // We must now ask the Kratos backend to validate the secure HttpOnly cookie
       // and give us the session metadata (like expiry).
-      if adopt_kratos_session(session).await {
-        // Signing back in after a session ended mid-visit resumes on
-        // the interrupted page. A stale or hand-edited entry can only
-        // ever name an in-app route, and one that no longer resolves
-        // would land on the 404 view -- worse than the dashboard, so
-        // it falls back instead.
-        let destination = take_return_to()
-          .and_then(|path| Route::from_str(&path).ok())
-          .filter(|route| !matches!(route, Route::PageNotFound { .. }))
-          .unwrap_or(Route::Dashboard {});
-        nav.replace(destination);
-      } else {
-        // The redirect landed but no session came back with it.
-        session.state.set(AuthState::Unauthenticated);
-        nav.replace(Route::Index {});
+      match adopt_kratos_session(session).await {
+        Adoption::Adopted => {
+          // Signing back in after a session ended mid-visit resumes on
+          // the interrupted page. A stale or hand-edited entry can only
+          // ever name an in-app route, and one that no longer resolves
+          // would land on the 404 view -- worse than the dashboard, so
+          // it falls back instead.
+          let destination = take_return_to()
+            .and_then(|path| Route::from_str(&path).ok())
+            .filter(|route| !matches!(route, Route::PageNotFound { .. }))
+            .unwrap_or(Route::Dashboard {});
+          nav.replace(destination);
+        }
+        Adoption::Unverified => {
+          // A hint left by this session would call the next page load
+          // signed in without asking.
+          remove_session_cookie();
+          session.state.set(AuthState::Unauthenticated);
+          nav.replace(Route::VerificationFlow { flow: None });
+        }
+        // Verifying a new account ends here: Kratos gives no session until
+        // the address is proven, so signing in is the step that is left.
+        Adoption::NoSession => {
+          session.state.set(AuthState::Unauthenticated);
+          nav.replace(Route::LoginFlow { flow: None });
+        }
       }
     } else {
       // state = false: Kratos redirect after logout.

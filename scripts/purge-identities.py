@@ -329,6 +329,15 @@ class Kratos:
 
   def mint_session(self, identity_id):
     """A one-time admin recovery link, spent once. Queues no mail."""
+    # An admin link proves no address, and dovecote refuses a session without a verified
+    # one. A deactivated identity is given no session at all.
+    unlock = json.dumps([
+      {"op": "replace", "path": "/state", "value": "active"},
+      {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
+    ])
+    status = self.call("PATCH", f"{self.admin}/admin/identities/{identity_id}", unlock)[0]
+    if status != 200:
+      die(f"marking {identity_id} active and verified -> HTTP {status}")
     body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
     status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
     if status != 200:
@@ -613,6 +622,9 @@ def plan_identity(identity, inventories, options):
     holds.extend(org_holds)
     notes.extend(org_notes)
     deleted_orgs[env] = gone
+  if steps and identity.get("state") == "inactive":
+    notes.append("inactive in Kratos: its routes need a session, so the run reactivates it, "
+                 "and a run that stops leaves it active")
   return {"id": identity["id"], "email": identity["email"], "steps": steps,
           "holds": holds, "notes": notes, "deleted_orgs": deleted_orgs,
           "empty_envs": empty_envs}

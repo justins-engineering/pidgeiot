@@ -281,6 +281,11 @@ pub struct AuthSession {
 
 /// Validates the Kratos cookie and returns the full session identity.
 ///
+/// A session whose identity has no verified address is refused like no
+/// session at all. Kratos's login hook already keeps an unverified account
+/// from signing in, but changing the address in settings leaves a live
+/// session on an address nobody has proven.
+///
 /// `identity.traits` is a loosely-typed `Option<Value>`, not a generated
 /// struct, so email is read via `.get("email")` -- matches
 /// `schemas/kratos/identity.user.schema.json`'s top-level `traits.email`
@@ -319,13 +324,17 @@ pub async fn require_auth_session(req: &Request, env: &Env) -> worker::Result<Au
     })
     .filter(|name| !name.is_empty());
 
-  let verified_emails = identity
+  let verified_emails: Vec<String> = identity
     .verifiable_addresses
     .unwrap_or_default()
     .into_iter()
     .filter(|a| a.verified)
     .map(|a| a.value.to_lowercase())
     .collect();
+
+  if verified_emails.is_empty() {
+    return Err(worker::Error::RustError("Unauthorized".to_string()));
+  }
 
   Ok(AuthSession {
     user_id: identity.id,

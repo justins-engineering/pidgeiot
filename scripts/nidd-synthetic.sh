@@ -33,6 +33,7 @@ work="$(mktemp -d)"
 chmod 700 "$work"
 ua="pidgeiot-nidd-synthetic/1"
 kratos="http://127.0.0.1:4433"
+kratos_admin="http://127.0.0.1:4434"
 do_state="$dovecote/.wrangler/state/v3/do/dovecote-dev-Pigeons"
 
 die() {
@@ -392,17 +393,19 @@ iso_ago() { date -u -d "@$(($(date +%s) - $1))" +%Y-%m-%dT%H:%M:%SZ; }
 # --- dev Kratos ---
 
 # register <who>: a fresh identity through the self-service registration flow, profile step then
-# password step; its session cookie stays in $work/jar-<who>.
+# password step. Signup gives no session until the address is verified, so the dev admin API
+# marks it verified and the login flow signs in; the session cookie stays in $work/jar-<who>.
 register() {
-  local who=$1 jar="$work/jar-$1" email flow_id csrf code
+  local who=$1 jar="$work/jar-$1" email upw flow_id csrf code id
   email="nidd-synthetic-$who-$(date +%s)-$RANDOM@example.com"
+  upw=$(openssl rand -base64 24)
   curl -sS -A "$ua" -c "$jar" -b "$jar" -H 'Accept: application/json' -o "$work/flow" \
     "$kratos/self-service/registration/browser"
   flow_id=$(jq -r .id "$work/flow")
   for method in profile password; do
     csrf=$(jq -r '.ui.nodes[] | select(.attributes.name == "csrf_token") | .attributes.value' \
       "$work/flow")
-    NIDD_CSRF=$csrf NIDD_EMAIL=$email NIDD_UPW="$(openssl rand -base64 24)" jq -cn \
+    NIDD_CSRF=$csrf NIDD_EMAIL=$email NIDD_UPW=$upw jq -cn \
       --arg method "$method" '{method: $method, csrf_token: $ENV.NIDD_CSRF,
         traits: {email: $ENV.NIDD_EMAIL}}
         + if $method == "password" then {password: $ENV.NIDD_UPW} else {} end' >"$work/kbody"
@@ -410,9 +413,29 @@ register() {
       -H 'Content-Type: application/json' -H 'Accept: application/json' \
       --data-binary @"$work/kbody" "$kratos/self-service/registration?flow=$flow_id")
   done
+  id=$(jq -r '.identity.id // empty' "$work/flow")
+  [[ $code == 200 && -n $id ]] || die "registering $who failed ($code)"
+
+  code=$(curl -sS -A "$ua" -o /dev/null -w '%{http_code}' -X PATCH \
+    -H 'Content-Type: application/json' \
+    --data '[{"op":"replace","path":"/verifiable_addresses/0/verified","value":true}]' \
+    "$kratos_admin/admin/identities/$id")
+  [[ $code == 200 ]] || die "verifying $who failed ($code)"
+
+  curl -sS -A "$ua" -c "$jar" -b "$jar" -H 'Accept: application/json' -o "$work/flow" \
+    "$kratos/self-service/login/browser"
+  flow_id=$(jq -r .id "$work/flow")
+  csrf=$(jq -r '.ui.nodes[] | select(.attributes.name == "csrf_token") | .attributes.value' \
+    "$work/flow")
+  NIDD_CSRF=$csrf NIDD_EMAIL=$email NIDD_UPW=$upw jq -cn '{method: "password",
+    csrf_token: $ENV.NIDD_CSRF, identifier: $ENV.NIDD_EMAIL, password: $ENV.NIDD_UPW}' \
+    >"$work/kbody"
+  code=$(curl -sS -A "$ua" -c "$jar" -b "$jar" -o "$work/flow" -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
+    --data-binary @"$work/kbody" "$kratos/self-service/login?flow=$flow_id")
   [[ $code == 200 && $(jq -r .session.active "$work/flow") == true ]] ||
-    die "registering $who failed ($code)"
-  note "> registered $who as $(jq -r .identity.id "$work/flow") ($email): session active"
+    die "signing in $who failed ($code)"
+  note "> registered $who as $id ($email): session active"
 }
 
 # org_with_flock <who>: an organization owned by who and a flock moved into it.

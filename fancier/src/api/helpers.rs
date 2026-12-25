@@ -3,8 +3,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Headers, Request, RequestCredentials, RequestInit, RequestMode, Response};
 
-/// dovecote's router answers 401 in exactly one situation -- the Kratos
-/// session cookie no longer resolves to a user -- and uses 403 for an
+/// dovecote's router answers 401 when the Kratos session cookie no longer
+/// resolves to a user with a verified address, and uses 403 for an
 /// authenticated caller who simply isn't on a pigeon's ACL. So a 401 on
 /// any route is an unambiguous "this tab's session is gone", and nothing
 /// else is.

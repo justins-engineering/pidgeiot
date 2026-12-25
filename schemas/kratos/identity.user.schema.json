@@ -12,6 +12,12 @@
           "format": "email",
           "title": "E-Mail",
           "minLength": 3,
+          "not": {
+            "allOf": [
+              { "pattern": "(?i)@([a-z0-9-]+\\.)*pidgeiot\\.com$" },
+              { "not": { "pattern": "^staging-catch(\\+[a-z0-9._-]+)?@pidgeiot\\.com$" } }
+            ]
+          },
           "ory.sh/kratos": {
             "credentials": {
               "password": {
@@ -56,7 +62,8 @@
               "title": "Last Name",
               "type": "string"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "marketing_emails": {
           "type": "boolean",

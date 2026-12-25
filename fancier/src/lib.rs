@@ -322,7 +322,7 @@ pub fn App() -> Element {
     // user back to the login page. Only that one hand-off asks -- see
     // helpers::kratos_settings_handoff.
     if crate::helpers::kratos_settings_handoff()
-      && crate::helpers::adopt_kratos_session(session).await
+      && crate::helpers::adopt_kratos_session(session).await == crate::helpers::Adoption::Adopted
     {
       return;
     }
