@@ -1,0 +1,157 @@
+//! Cloudflare Access login alerts: one record of Access's authentication log and the ops email
+//! dovecote sends for the logins it has not mailed before.
+
+use serde::Deserialize;
+
+use crate::email::inline;
+
+/// One record of Cloudflare's Access authentication log
+/// (`GET /accounts/{account_id}/access/logs/access_requests`). Cloudflare marks every field
+/// optional, and the timestamp stays the string it sent.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct AccessLogin {
+  pub allowed: Option<bool>,
+  /// The Access application's hostname.
+  pub app_domain: Option<String>,
+  /// The identity provider used, `onetimepin` for an emailed code.
+  pub connection: Option<String>,
+  pub created_at: Option<String>,
+  pub ip_address: Option<String>,
+  pub ray_id: Option<String>,
+  pub user_email: Option<String>,
+}
+
+impl AccessLogin {
+  /// What tells this login from every other: its Ray ID and time.
+  pub fn key(&self) -> String {
+    [
+      self.ray_id.as_deref().unwrap_or(""),
+      " ",
+      self.created_at.as_deref().unwrap_or(""),
+    ]
+    .concat()
+  }
+
+  fn outcome(&self) -> &'static str {
+    match self.allowed {
+      Some(true) => "Login",
+      Some(false) => "Blocked login",
+      None => "Login attempt",
+    }
+  }
+}
+
+/// An upstream field made safe for one line of an email, `unknown` when absent.
+fn field(value: &Option<String>) -> String {
+  value
+    .as_deref()
+    .map(inline)
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "unknown".to_string())
+}
+
+const FOOT: &str = "If a login here was not you, revoke its session in Cloudflare Zero Trust \
+                    under Access, then check the Kratos identities for changes.\n";
+
+/// Formats the ops email for `logins`, as `(subject, plain_text_body)`. The subject names no
+/// person, because the mail sender logs it.
+pub fn format_access_login_email(logins: &[AccessLogin]) -> (String, String) {
+  let subject = match logins {
+    [login] => ["[OPS] ", login.outcome(), " to ", &field(&login.app_domain)].concat(),
+    _ => [
+      "[OPS] ",
+      &logins.len().to_string(),
+      " Cloudflare Access logins",
+    ]
+    .concat(),
+  };
+
+  let mut text = String::new();
+  for login in logins {
+    text.push_str(login.outcome());
+    text.push_str(" to ");
+    text.push_str(&field(&login.app_domain));
+    text.push_str("\n  Who:   ");
+    text.push_str(&field(&login.user_email));
+    text.push_str("\n  When:  ");
+    text.push_str(&field(&login.created_at));
+    text.push_str("\n  From:  ");
+    text.push_str(&field(&login.ip_address));
+    text.push_str("\n  How:   ");
+    text.push_str(&field(&login.connection));
+    text.push_str("\n  Ray:   ");
+    text.push_str(&field(&login.ray_id));
+    text.push_str("\n\n");
+  }
+  text.push_str(FOOT);
+
+  (subject, text)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn login(allowed: bool) -> AccessLogin {
+    AccessLogin {
+      allowed: Some(allowed),
+      app_domain: Some("kratos-admin.pidgeiot.com".to_string()),
+      connection: Some("onetimepin".to_string()),
+      created_at: Some("2026-12-25T03:46:10Z".to_string()),
+      ip_address: Some("203.0.113.7".to_string()),
+      ray_id: Some("8f2c1d".to_string()),
+      user_email: Some("owner@example.com".to_string()),
+    }
+  }
+
+  #[test]
+  fn cloudflares_record_parses_and_unknown_fields_are_ignored() {
+    let parsed: AccessLogin = serde_json::from_str(
+      r#"{"action":"login","allowed":true,"app_domain":"kratos-admin.pidgeiot.com",
+          "app_uid":"df7e2w5f","connection":"onetimepin","created_at":"2026-12-25T03:46:10Z",
+          "ip_address":"203.0.113.7","ray_id":"8f2c1d","user_email":"owner@example.com"}"#,
+    )
+    .expect("Failed to parse an Access log record");
+    assert_eq!(parsed, login(true));
+    let empty: AccessLogin = serde_json::from_str("{}").expect("Failed to parse an empty record");
+    assert_eq!(empty, AccessLogin::default());
+  }
+
+  #[test]
+  fn the_key_tells_two_logins_on_one_ray_apart() {
+    let mut later = login(true);
+    later.created_at = Some("2026-12-25T03:46:11Z".to_string());
+    assert_ne!(login(true).key(), later.key());
+    assert_eq!(login(true).key(), "8f2c1d 2026-12-25T03:46:10Z");
+  }
+
+  #[test]
+  fn one_login_names_its_outcome_and_application_in_the_subject() {
+    let (allowed, body) = format_access_login_email(&[login(true)]);
+    assert_eq!(allowed, "[OPS] Login to kratos-admin.pidgeiot.com");
+    assert!(body.contains("  Who:   owner@example.com\n"));
+    assert!(body.contains("  From:  203.0.113.7\n"));
+    let (blocked, _) = format_access_login_email(&[login(false)]);
+    assert_eq!(blocked, "[OPS] Blocked login to kratos-admin.pidgeiot.com");
+  }
+
+  #[test]
+  fn several_logins_are_counted_and_each_is_listed() {
+    let (subject, body) = format_access_login_email(&[login(true), login(false)]);
+    assert_eq!(subject, "[OPS] 2 Cloudflare Access logins");
+    assert!(body.contains("Login to kratos-admin.pidgeiot.com\n"));
+    assert!(body.contains("Blocked login to kratos-admin.pidgeiot.com\n"));
+  }
+
+  #[test]
+  fn an_upstream_newline_cannot_add_a_line() {
+    let mut forged = login(false);
+    forged.user_email = Some("x@y.io\n  Who:   owner@example.com".to_string());
+    let (_, body) = format_access_login_email(&[forged]);
+    assert_eq!(body.matches("\n  Who:").count(), 1);
+    let missing = AccessLogin::default();
+    let (subject, body) = format_access_login_email(&[missing]);
+    assert_eq!(subject, "[OPS] Login attempt to unknown");
+    assert!(body.contains("  Ray:   unknown\n"));
+  }
+}

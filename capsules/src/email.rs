@@ -526,7 +526,7 @@ fn observation_text(
 /// Single-line form of a user-supplied name: control characters and runs
 /// of whitespace collapse to one space so a name can never break the
 /// subject line, a fact row, or the plain-text layout.
-fn inline(s: &str) -> String {
+pub(crate) fn inline(s: &str) -> String {
   let mut out = String::with_capacity(s.len());
   let mut pending_space = false;
   for c in s.trim().chars() {

@@ -128,6 +128,7 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /device/pigeons/:pigeon_id/ws`](#get-devicepigeonspigeon_idws) | device token | Device opens its persistent WebSocket |
 | [`GET /internal/device-psk/:pigeon_id`](#get-internaldevice-pskpigeon_id) | service secret required | Terminator resolves an identity to its PSK and token |
 | [`POST /internal/consent`](#post-internalconsent) | service secret required | Kratos reports a marketing-consent change |
+| [`POST /internal/signup`](#post-internalsignup) | service secret required | Kratos reports a new account for the ops digest |
 | [`POST /internal/thingspace/nidd`](#post-internalthingspacenidd) | ThingSpace callback credentials required | Verizon ThingSpace delivers a NIDD uplink, delivery report or line result |
 
 ## Two audiences, two auth models
@@ -294,9 +295,9 @@ models above; dev and production don't set these vars, so it's a no-op there.
 
 There is no general-purpose rate limiting in `dovecote` today (beyond whatever Cloudflare
 applies at the platform level). The routes that carry a real limiter carry it individually,
-through Cloudflare's rate-limiter binding: the two public unauthenticated forms (`POST /errors`,
-`POST /contact`, keyed per IP) and the device surfaces that spend no billable message
-(shadow polls and FOTA chunk downloads keyed per pigeon, values polls per pigeon and source
+through Cloudflare's rate-limiter binding: the three public unauthenticated forms (`POST /errors`,
+`POST /contact`, `POST /feedback`, keyed per IP) and the device surfaces that spend no billable
+message (shadow polls and FOTA chunk downloads keyed per pigeon, values polls per pigeon and source
 address, plus a per-IP budget on requests that fail device authentication). Every one of them
 shares the same properties, and they are worth stating once rather than in each row: the
 counters are approximate and roughly per-colo, so a limit bounds runaway volume rather than
@@ -335,6 +336,7 @@ limits that do exist are:
 | Alert definitions per account | Tier's alert count, across every flock and pigeon | `helpers/usage.rs::check_pigeon_alert_cap`/`check_flock_alert_cap`, `403` at both alert `POST`s |
 | Organizations owned per user | One on the free tier; organizations on a paid or complimentary tier do not count | `helpers/usage.rs::check_org_cap`, `403` at `POST /orgs` |
 | `POST /pigeons/:id/shell` — device reply timeout | 10s default, 30s max (caller-configurable `timeout_ms`, clamped) | `objects/pigeons.rs::SHELL_TIMEOUT_DEFAULT_MS`/`SHELL_TIMEOUT_MAX_MS`, `504` over the wait |
+| `POST /feedback`, requests per IP | 5 / 60s (Cloudflare rate-limiter binding, counters roughly per-colo) | `wrangler.toml` `[[ratelimits]]` + `lib.rs`, `429` over the limit, never `401` |
 | `POST /feedback` — bytes per raw body | 8 KiB (`capsules::MAX_FEEDBACK_BODY_BYTES`) | `lib.rs`, `413` over the cap |
 | `POST /feedback` — bytes in `message` | 4 KiB (`capsules::MAX_FEEDBACK_MESSAGE_BYTES`) | `lib.rs`, `413` over the cap |
 | `POST /feedback` — `contact_email` / `page_context` length | 254 / 512 bytes (`capsules::MAX_FEEDBACK_CONTACT_EMAIL_BYTES`/`MAX_FEEDBACK_PAGE_CONTEXT_BYTES`) | `lib.rs`, `400` over the cap |
@@ -3214,11 +3216,15 @@ Rejections:
   `category` is an unknown value, or `contact_email`/`page_context` exceed their length caps.
 - `413` if the raw body exceeds `capsules::MAX_FEEDBACK_BODY_BYTES` or `message` exceeds
   `capsules::MAX_FEEDBACK_MESSAGE_BYTES` (see the size-limits table above).
+- `429` past 5 requests a minute from one address. Every accepted post is one email to ops, so
+  the limiter is what bounds the inbox.
 
-There is no per-IP rate limiting in-route on this one (see "Rate & size limits" above —
-`POST /errors` and `POST /contact` are the routes that carry one); platform-level protection
-(a Cloudflare WAF rate rule on `POST /feedback`, or Turnstile) is the intended follow-up if
-abuse appears.
+A post that did not come from the site's form is still accepted, and its email says so. The
+form always sends `page_context`, and a browser can only post JSON here from the site's own
+origin, so a post with no page path or another `Origin` was sent straight to the API. Its
+subject reads "sent straight to the API" and its body adds the caller's country, network, and
+Cloudflare Ray ID. The address is not mailed or stored: it is logged beside the Ray ID in the
+Worker's logs, which are kept 7 days.
 
 ### Contact
 
@@ -4898,6 +4904,32 @@ because a value the caller supplies is an assertion rather than a record.
   failure is logged on both sides and does not block the registration or settings save that
   triggered it; the trait still carries the person's choice, and `docs/consent.md` describes
   the reconciliation.
+
+#### `POST /internal/signup`
+
+**Auth:** service secret required
+
+Queues a new account for the ops digest. The only legitimate caller is our own Kratos
+instance, whose after-registration web hook posts here. `docs/infra/activity-alerts.md` holds
+the config block and what the digest says.
+
+Authenticated like [`POST /internal/consent`](#post-internalconsent): the `KRATOS_HOOK_SECRET`
+Worker secret in an `X-Kratos-Hook-Secret` header, compared in constant time before the body is
+read, and refused when unset.
+
+Body is `capsules::SignupHookPayload`:
+
+```json
+{"identity_id": "<kratos_identity_uuid>", "email": "<the identity's email trait>"}
+```
+
+- `200 recorded` when the account was queued. The same identity posted twice is queued once.
+- `200 ignored` where `OPS_ALERT_EMAIL` is unset (staging and dev), since no digest is sent
+  there. Nothing is stored.
+- `400` for a body that is not a valid payload. An odd `email` is not refused: it is stored as
+  one line of at most 320 bytes, so no address is a way to register unseen.
+- `403` for a missing, wrong or unconfigured secret. **Never `401`**.
+- `500` if the write fails. The hook ignores the response, so the registration still succeeds.
 
 ### ThingSpace NIDD callbacks
 

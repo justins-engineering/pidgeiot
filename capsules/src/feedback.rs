@@ -98,13 +98,27 @@ pub struct FeedbackSubmitter {
   pub email: Option<String>,
 }
 
+/// Where a submission that did not come from the site's form was sent from, as Cloudflare saw
+/// it. Never the address: the Ray ID finds the request in the Worker's logs while they are kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FeedbackOrigin {
+  pub country: Option<String>,
+  /// The sending network's AS number and name.
+  pub network: Option<String>,
+  pub ray_id: Option<String>,
+}
+
 /// Formats the ops notification email for one feedback submission.
 /// Returns `(subject, plain_text_body)` for the platform's plain-text
 /// senders. Pure function of its inputs so the exact output is
 /// unit-testable below.
+///
+/// `origin` is `Some` only for a submission sent straight to the API. The subject and body then
+/// say so.
 pub fn format_feedback_email(
   req: &FeedbackRequest,
   submitter: Option<&FeedbackSubmitter>,
+  origin: Option<&FeedbackOrigin>,
   submitted_at: OffsetDateTime,
 ) -> (String, String) {
   let category_label = req
@@ -114,7 +128,10 @@ pub fn format_feedback_email(
 
   // `[FEEDBACK]` prefix matches the `[OPS]`/`[SEVERITY]` subject convention
   // the other ops senders use, so inbox filters can key on one shape.
-  let subject = format!("[FEEDBACK] {category_label} via the PidgeIoT dashboard");
+  let subject = match origin {
+    Some(_) => format!("[FEEDBACK] {category_label} sent straight to the API"),
+    None => format!("[FEEDBACK] {category_label} via the PidgeIoT dashboard"),
+  };
 
   let submitted_at_str = submitted_at
     .format(&Rfc3339)
@@ -159,14 +176,33 @@ pub fn format_feedback_email(
     })
     .unwrap_or_default();
 
+  let (intro, origin_block) = match origin {
+    Some(origin) => (
+      "New feedback sent straight to the API, not through the site's feedback form.",
+      format!(
+        "Country:       {}\n\
+         Network:       {}\n\
+         Ray ID:        {}\n",
+        origin.country.as_deref().unwrap_or("unknown"),
+        origin.network.as_deref().unwrap_or("unknown"),
+        origin.ray_id.as_deref().unwrap_or("unknown"),
+      ),
+    ),
+    None => (
+      "New feedback submitted via the PidgeIoT dashboard feedback form.",
+      String::new(),
+    ),
+  };
+
   let text = format!(
-    "New feedback submitted via the PidgeIoT dashboard feedback form.\n\
+    "{intro}\n\
      \n\
      Category:      {category_label}\n\
      Submitted at:  {submitted_at_str}\n\
      Submitter:     {submitter_str}\n\
      Contact email: {contact_str}\n\
      Page:          {page_str}\n\
+     {origin_block}\
      \n\
      Message:\n\
      ----------------------------------------\n\
@@ -196,8 +232,12 @@ mod tests {
 
   #[test]
   fn subject_carries_category_label() {
-    let (subject, _) =
-      format_feedback_email(&base_request(), None, datetime!(2026-08-08 15:04:05 UTC));
+    let (subject, _) = format_feedback_email(
+      &base_request(),
+      None,
+      None,
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
     assert_eq!(subject, "[FEEDBACK] Bug report via the PidgeIoT dashboard");
   }
 
@@ -205,7 +245,8 @@ mod tests {
   fn missing_category_defaults_to_general() {
     let mut req = base_request();
     req.category = None;
-    let (subject, body) = format_feedback_email(&req, None, datetime!(2026-08-08 15:04:05 UTC));
+    let (subject, body) =
+      format_feedback_email(&req, None, None, datetime!(2026-08-08 15:04:05 UTC));
     assert_eq!(
       subject,
       "[FEEDBACK] General feedback via the PidgeIoT dashboard"
@@ -215,8 +256,12 @@ mod tests {
 
   #[test]
   fn body_carries_message_contact_page_and_timestamp() {
-    let (_, body) =
-      format_feedback_email(&base_request(), None, datetime!(2026-08-08 15:04:05 UTC));
+    let (_, body) = format_feedback_email(
+      &base_request(),
+      None,
+      None,
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
     assert!(body.contains("The shadow editor loses my edits when I switch tabs."));
     assert!(body.contains("Contact email: reporter@example.com"));
     assert!(body.contains("Page:          /flocks/abc/pigeons/def"));
@@ -225,8 +270,12 @@ mod tests {
 
   #[test]
   fn anonymous_submission_is_labeled() {
-    let (_, body) =
-      format_feedback_email(&base_request(), None, datetime!(2026-08-08 15:04:05 UTC));
+    let (_, body) = format_feedback_email(
+      &base_request(),
+      None,
+      None,
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
     assert!(body.contains("Submitter:     anonymous (no session)"));
   }
 
@@ -239,6 +288,7 @@ mod tests {
     let (_, body) = format_feedback_email(
       &base_request(),
       Some(&submitter),
+      None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
     assert!(body.contains(
@@ -251,28 +301,64 @@ mod tests {
     let mut req = base_request();
     req.contact_email = Some("   ".to_string());
     req.page_context = None;
-    let (_, body) = format_feedback_email(&req, None, datetime!(2026-08-08 15:04:05 UTC));
+    let (_, body) = format_feedback_email(&req, None, None, datetime!(2026-08-08 15:04:05 UTC));
     assert!(body.contains("Contact email: not provided"));
     assert!(body.contains("Page:          not provided"));
   }
 
   #[test]
   fn diagnostics_block_renders_only_when_present() {
-    let (_, without) =
-      format_feedback_email(&base_request(), None, datetime!(2026-08-08 15:04:05 UTC));
+    let (_, without) = format_feedback_email(
+      &base_request(),
+      None,
+      None,
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
     assert!(!without.contains("Diagnostics"));
 
     let mut req = base_request();
     req.category = Some(FeedbackCategory::Problem);
     req.diagnostics =
       Some("build: dxh7a1e5a63c0523eb1\n-1200ms api GET /flocks -> 500".to_string());
-    let (subject, with) = format_feedback_email(&req, None, datetime!(2026-08-08 15:04:05 UTC));
+    let (subject, with) =
+      format_feedback_email(&req, None, None, datetime!(2026-08-08 15:04:05 UTC));
     assert_eq!(
       subject,
       "[FEEDBACK] Problem report via the PidgeIoT dashboard"
     );
     assert!(with.contains("Diagnostics (attached automatically):"));
     assert!(with.contains("-1200ms api GET /flocks -> 500"));
+  }
+
+  #[test]
+  fn a_submission_sent_straight_to_the_api_says_so_and_names_its_origin() {
+    let origin = FeedbackOrigin {
+      country: Some("US".to_string()),
+      network: Some("AS64500 Example Net".to_string()),
+      ray_id: None,
+    };
+    let (subject, body) = format_feedback_email(
+      &base_request(),
+      None,
+      Some(&origin),
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
+    assert_eq!(subject, "[FEEDBACK] Bug report sent straight to the API");
+    assert!(body.starts_with("New feedback sent straight to the API"));
+    assert!(body.contains("Country:       US\nNetwork:       AS64500 Example Net\n"));
+    assert!(body.contains("Ray ID:        unknown\n\nMessage:"));
+  }
+
+  #[test]
+  fn a_form_submission_carries_no_origin_lines() {
+    let (_, body) = format_feedback_email(
+      &base_request(),
+      None,
+      None,
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
+    assert!(!body.contains("Ray ID"));
+    assert!(body.contains("Page:          /flocks/abc/pigeons/def\n\nMessage:"));
   }
 
   #[test]

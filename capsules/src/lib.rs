@@ -12,7 +12,7 @@ pub mod connection_state;
 // capsules type.
 pub mod feedback;
 pub use feedback::{
-  FeedbackCategory, FeedbackRequest, FeedbackSubmitter, MAX_FEEDBACK_BODY_BYTES,
+  FeedbackCategory, FeedbackOrigin, FeedbackRequest, FeedbackSubmitter, MAX_FEEDBACK_BODY_BYTES,
   MAX_FEEDBACK_CONTACT_EMAIL_BYTES, MAX_FEEDBACK_DIAGNOSTICS_BYTES, MAX_FEEDBACK_MESSAGE_BYTES,
   MAX_FEEDBACK_PAGE_CONTEXT_BYTES, format_feedback_email,
 };
@@ -35,6 +35,14 @@ pub use consent::{
   MARKETING_CONSENT_LABEL, MARKETING_CONSENT_NODE, MARKETING_CONSENT_WITHDRAWAL,
   MARKETING_EMAIL_PURPOSE, MAX_CONSENT_CONTEXT_BYTES, consent_transition,
 };
+
+// Cloudflare Access login alerts: one record of Access's authentication log and the ops email.
+pub mod access_logins;
+pub use access_logins::{AccessLogin, format_access_login_email};
+
+// New-account alerts: the registration hook's body, the address flags and the ops digest.
+pub mod signups;
+pub use signups::{SignupHookPayload, format_signup_digest, signup_flag};
 
 // Contact-form request/validation/email types shared with fancier's
 // `/contact/` page. Validation lives in the shared crate on purpose: the
