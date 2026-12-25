@@ -2,8 +2,9 @@ use worker::{Env, ScheduleContext, ScheduledEvent, console_error, console_log, e
 
 use crate::helpers::rule_namespace::sweep_rule_scripts;
 use crate::helpers::{
-  evaluate_scheduled_alerts, probe_kratos_health, report_billing_meters, sweep_error_retention,
-  sweep_pending_tax_ids, sweep_telemetry_history_retention,
+  evaluate_scheduled_alerts, probe_kratos_health, report_access_logins, report_billing_meters,
+  send_signup_digest, sweep_error_retention, sweep_pending_tax_ids,
+  sweep_telemetry_history_retention,
 };
 
 /// Cron-Trigger entry point (`[triggers] crons`, `wrangler.toml`) for the
@@ -33,6 +34,11 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
   // (production [vars] only), so staging/dev invocations don't double-probe
   // or double-email. Internally best-effort/logged, same as the sweep above.
   probe_kratos_health(&env).await;
+
+  // New-account digest (helpers/signups.rs). On this cron so a burst of signups is one email.
+  if let Err(e) = send_signup_digest(&env).await {
+    console_error!("Signup digest failed: {e}");
+  }
 
   // Telemetry-history retention sweep (helpers/retention.rs) -- same
   // "ride the existing cron" reasoning as the probe above, and the
@@ -69,5 +75,11 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
   // after midnight UTC, and only where the namespace vars are set.
   if let Err(e) = sweep_rule_scripts(&env, event.schedule()).await {
     console_error!("Rules script sweep failed: {e}");
+  }
+
+  // Cloudflare Access login alert (helpers/access_logins.rs). Last, because it waits on
+  // Cloudflare's API and nothing above should wait with it.
+  if let Err(e) = report_access_logins(&env).await {
+    console_error!("Access login report failed: {e}");
   }
 }

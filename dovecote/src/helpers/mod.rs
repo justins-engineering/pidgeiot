@@ -216,8 +216,16 @@ pub use firmware::{
 };
 
 mod ops_probe;
+pub(crate) use ops_probe::ops_alert_email;
 pub use ops_probe::probe_kratos_health;
 pub use ops_probe::send_ops_email;
+
+mod access_logins;
+pub use access_logins::report_access_logins;
+
+mod signups;
+pub use signups::record_signup;
+pub use signups::send_signup_digest;
 
 mod consent;
 pub use consent::load_terms_assent;

@@ -183,11 +183,28 @@ selfservice:
                   # production hold their own value; see docs/consent.md.
                   value: dev-only-consent-hook-secret
                   in: header
+          # Tells dovecote about the new account for the ops digest. See
+          # docs/infra/activity-alerts.md.
+          - &signup_hook_entry
+            hook: web_hook
+            config:
+              url: http://host.docker.internal:8787/internal/signup
+              method: POST
+              body: file:///opt/kratos/hooks/signup.jsonnet
+              response:
+                ignore: true
+              auth:
+                type: api_key
+                config:
+                  name: X-Kratos-Hook-Secret
+                  value: dev-only-consent-hook-secret
+                  in: header
         password:
           # First, not last: `show_verification_ui` redirects, and a hook
           # that runs after a redirecting one is a hook that may not run.
           hooks:
             - *consent_registration_hook_entry
+            - *signup_hook_entry
             - hook: session
             - hook: show_verification_ui
 

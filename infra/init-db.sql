@@ -603,6 +603,23 @@ CREATE TABLE IF NOT EXISTS ops_health_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Accounts registered since the last new-account digest (dovecote's helpers/signups.rs). The
+-- cron mails the rows and deletes them.
+CREATE TABLE IF NOT EXISTS signup_events (
+  seq BIGSERIAL PRIMARY KEY,
+  identity_id UUID NOT NULL UNIQUE,
+  email TEXT NOT NULL,
+  flag SMALLINT NOT NULL DEFAULT 0,
+  at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Cloudflare Access logins the login alert has already mailed (dovecote's
+-- helpers/access_logins.rs), keyed by Ray ID and time.
+CREATE TABLE IF NOT EXISTS access_logins_seen (
+  key TEXT PRIMARY KEY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- RULES: user-authored rules, their versions, state, alert flags, derived values, run records,
 -- per-flock bundle facts and per-account usage. Reasoning in
 -- infra/migrations/2026-11-03-rules.sql and dovecote's helpers/rule_store.rs.
