@@ -115,6 +115,9 @@ selfservice:
                     # production hold their own value; see docs/consent.md.
                     value: dev-only-consent-hook-secret
                     in: header
+            # Puts the verification flow for a changed address into the
+            # reply, which the dashboard's address form follows.
+            - hook: show_verification_ui
 
     recovery:
       enabled: true

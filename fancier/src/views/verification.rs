@@ -1,4 +1,4 @@
-use crate::components::{Alert, FormBuilder};
+use crate::components::{Alert, FormBuilder, WrongAddress};
 use crate::helpers::{
   DisplayError, continue_anchor_href, extract_ui_messages, kratos_return_to, url_query_param,
   view_network_error,
@@ -98,6 +98,8 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
 
             // Pure HTML submission.
             FormBuilder { ui: *res.ui.to_owned() }
+
+            WrongAddress {}
 
             if email_sent {
               p { class: "mt-4 text-center text-sm text-base-content/60",

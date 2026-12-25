@@ -13,6 +13,10 @@ and the dev config (`schemas/kratos/kratos.yml`) already carries the Kratos part
   changed in settings, and a session from an admin recovery link.
 
 fancier sends a signed-in but unverified person to the verification page.
+That page names the account's address and offers to change it, so a typo
+saved in settings does not lock the account. Kratos allows the change only
+within `privileged_session_max_age` of the last sign-in. After that the
+person has to write to support, and the address is corrected in the admin UI.
 
 The schema change in the same release refuses a signup on `pidgeiot.com` or a
 subdomain of it, except `staging-catch` and its `+tag` forms, which the staging
@@ -81,6 +85,24 @@ global list otherwise. If production has a list under `login.after.password`,
              - hook: show_verification_ui
 ```
 
+```diff
+     settings:
+       after:
+         profile:
+           hooks:
+             - hook: web_hook
+               ...
++            - hook: show_verification_ui
+```
+
+With it, the reply to an address change names the verification flow Kratos
+opened, and the dashboard's address form goes straight to its code entry.
+Without it the form still works and the person asks for a second code.
+
+The form posts JSON to Kratos from the dashboard's origin, so
+`serve.public.cors` must list `POST` in `allowed_methods` and `Content-Type`
+in `allowed_headers`.
+
 Then copy `schemas/kratos/identity.user.schema.json` over
 `/opt/kratos/identity.user.schema.json`.
 
@@ -104,6 +126,10 @@ With a `staging-catch+<tag>@pidgeiot.com` address on the staging dashboard:
    code arrives.
 3. Enter the code, then sign in. The dashboard opens and its lists load.
 4. Sign up as `anything@pidgeiot.com`. Kratos refuses the address.
+5. Signed in, save a different address in settings. The next page is the
+   verification page, and it names the new address. Open "Wrong address?",
+   enter another one, and the code entry for that address opens. Enter the
+   code and the dashboard is back.
 
 Remove the account afterwards with `scripts/purge-identities.py`.
 
@@ -111,6 +137,12 @@ Remove the account afterwards with `scripts/purge-identities.py`.
 
 Reverse order. Restore the two hook lists and the old schema, restart Kratos,
 then roll back dovecote, then fancier.
+
+## Not covered
+
+Each refused sign-in mails a new code, and nothing in this repo limits
+requests to `auth.pidgeiot.com`. A Cloudflare rate limiting rule on
+`/self-service/*` is the place for that.
 
 ## What it changes for tests
 

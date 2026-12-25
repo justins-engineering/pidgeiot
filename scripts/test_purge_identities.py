@@ -428,28 +428,56 @@ class RemoteShell(unittest.TestCase):
 class SessionMint(unittest.TestCase):
   """`Kratos.call` is stubbed; nothing here reaches a Kratos."""
 
-  def test_the_identity_is_made_active_and_verified_before_its_link_is_asked_for(self):
+  def mint(self, identity):
     kratos = purge.Kratos.__new__(purge.Kratos)
     kratos.public, kratos.admin = "http://public", "http://admin"
     seen = []
 
     def stub(method, url, body=None, follow=True):
       seen.append((method, url.split("?")[0], body))
+      if method == "GET" and url.startswith("http://admin"):
+        return 200, [], json.dumps(identity)
       if method == "POST":
         return 200, [], json.dumps({"recovery_link": "https://x/self-service/recovery?token=t"})
       return 200, [("Set-Cookie", "ory_kratos_session=c; Path=/")], ""
 
     kratos.call = stub
-    self.assertEqual(kratos.mint_session("i1"), "c")
+    return kratos.mint_session("i1"), seen
+
+  def test_the_identity_is_locked_to_this_run_before_it_is_made_usable(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive",
+                "metadata_admin": {"k": 1}, "credentials": {"password": {}}}
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
     self.assertEqual([(m, u) for m, u, _ in seen], [
+      ("GET", "http://admin/admin/identities/i1"),
+      ("DELETE", "http://admin/admin/identities/i1/sessions"),
+      ("PUT", "http://admin/admin/identities/i1"),
       ("PATCH", "http://admin/admin/identities/i1"),
       ("POST", "http://admin/admin/recovery/link"),
       ("GET", "http://public/self-service/recovery"),
     ])
-    self.assertEqual(json.loads(seen[0][2]), [
+    put = json.loads(seen[2][2])
+    self.assertGreaterEqual(len(put.pop("credentials")["password"]["config"]["password"]), 32)
+    self.assertEqual(put, {"schema_id": "user", "traits": {"email": "a@b.co"},
+                           "state": "inactive", "metadata_public": None,
+                           "metadata_admin": {"k": 1}})
+    self.assertEqual(json.loads(seen[3][2]), [
       {"op": "replace", "path": "/state", "value": "active"},
       {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
     ])
+
+  def test_a_passkey_stops_an_account_from_being_reopened(self):
+    identity = {"schema_id": "user", "traits": {}, "state": "inactive",
+                "credentials": {"password": {}, "passkey": {}}}
+    with self.assertRaises(SystemExit):
+      self.mint(identity)
+
+  def test_a_passkey_on_an_account_already_in_use_changes_nothing(self):
+    identity = {"schema_id": "user", "traits": {}, "state": "active",
+                "verifiable_addresses": [{"verified": True}],
+                "credentials": {"passkey": {}}}
+    self.assertEqual(self.mint(identity)[0], "c")
 
 
 class FailureResolution(unittest.TestCase):

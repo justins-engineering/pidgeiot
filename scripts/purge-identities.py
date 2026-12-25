@@ -43,6 +43,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -328,14 +329,37 @@ class Kratos:
     return int(head.strip().splitlines()[-1]), headers, text
 
   def mint_session(self, identity_id):
-    """A one-time admin recovery link, spent once. Queues no mail."""
-    # An admin link proves no address, and dovecote refuses a session without a verified
-    # one. A deactivated identity is given no session at all.
+    """A one-time admin recovery link, spent once. Queues no mail.
+
+    The identity is first made usable, and by this run alone: an admin link proves no
+    address, dovecote refuses a session without a verified one, and Kratos gives a
+    deactivated identity no session at all.
+    """
+    url = f"{self.admin}/admin/identities/{identity_id}"
+    status, _, text = self.call("GET", url)
+    if status != 200:
+      die(f"reading {identity_id} -> HTTP {status}")
+    identity = json.loads(text)
+    usable = identity.get("state") == "active" and any(
+      a.get("verified") for a in identity.get("verifiable_addresses") or [])
+    if not usable and "passkey" in (identity.get("credentials") or {}):
+      die(f"{identity_id} holds a passkey, which the admin API cannot remove, so making it "
+          "active and verified would let its creator sign in; do that by hand if it is "
+          "acceptable, then run this again")
+    # Whoever made the account knows its password, and a session from before a
+    # deactivation comes back with the identity.
+    self.revoke_sessions(identity_id)
+    locked = {key: identity.get(key) for key in
+              ("schema_id", "traits", "state", "metadata_public", "metadata_admin")}
+    locked["credentials"] = {"password": {"config": {"password": secrets.token_urlsafe(32)}}}
+    status = self.call("PUT", url, json.dumps(locked))[0]
+    if status != 200:
+      die(f"replacing the password of {identity_id} -> HTTP {status}")
     unlock = json.dumps([
       {"op": "replace", "path": "/state", "value": "active"},
       {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
     ])
-    status = self.call("PATCH", f"{self.admin}/admin/identities/{identity_id}", unlock)[0]
+    status = self.call("PATCH", url, unlock)[0]
     if status != 200:
       die(f"marking {identity_id} active and verified -> HTTP {status}")
     body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
@@ -623,8 +647,8 @@ def plan_identity(identity, inventories, options):
     notes.extend(org_notes)
     deleted_orgs[env] = gone
   if steps and identity.get("state") == "inactive":
-    notes.append("inactive in Kratos: its routes need a session, so the run reactivates it, "
-                 "and a run that stops leaves it active")
+    notes.append("inactive in Kratos: its routes need a session, so the run reactivates it "
+                 "under a random password, and a run that stops leaves it active")
   return {"id": identity["id"], "email": identity["email"], "steps": steps,
           "holds": holds, "notes": notes, "deleted_orgs": deleted_orgs,
           "empty_envs": empty_envs}
