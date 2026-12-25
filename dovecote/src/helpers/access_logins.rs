@@ -29,6 +29,20 @@ const LOOKBACK: Duration = Duration::minutes(15);
 
 const PATH: &str = "/access/logs/access_requests?direction=desc&limit=100&since=";
 
+/// Records one read returns at most, the `limit` in [`PATH`].
+const PAGE_LIMIT: usize = 100;
+
+const CUT_SHORT: &str = "\nThe log returned its limit of 100 records, so older logins from the \
+last 15 minutes may be missing here. Read the Access log in Cloudflare Zero Trust.\n";
+
+/// Key in `access_logins_seen` recording that ops was told the log cannot be read.
+const READ_FAILED_KEY: &str = "read failed";
+const READ_FAILED_SUBJECT: &str = "[OPS] Admin login alerts are not working";
+const READ_FAILED_TEXT: &str = "PidgeIoT could not read Cloudflare's Access log, so logins to the \
+admin console are not being reported.\n\nCheck the CF_ACCESS_LOG_TOKEN secret and the \
+ACCESS_LOG_ACCOUNT_ID var. The Worker's log has the error.\n\nThis notice repeats once a day \
+while the read keeps failing.\n";
+
 #[derive(Deserialize)]
 struct AccessLogPage {
   result: Vec<AccessLogin>,
@@ -82,8 +96,29 @@ async fn fetch_logins(account: &str, token: &str, since: &str) -> Result<Vec<Acc
   Ok(page.result)
 }
 
+/// Tells ops, at most once a day, that the Access log cannot be read. A dead token would
+/// otherwise end these alerts without a sign.
+async fn report_read_failure(env: &Env, recipient: &str) -> Result<()> {
+  let client = get_db_client(env).await?;
+  ensure_seen_table(&client).await?;
+  let rows = client
+    .query_typed(
+      "INSERT INTO access_logins_seen (key) VALUES ($1)
+       ON CONFLICT (key) DO UPDATE SET at = now()
+         WHERE access_logins_seen.at < now() - interval '1 day'
+       RETURNING key;",
+      &[(&READ_FAILED_KEY, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| Error::RustError(format!("Access log failure claim: {e}")))?;
+  if rows.is_empty() {
+    return Ok(());
+  }
+  send_text_email(env, recipient, READ_FAILED_SUBJECT, READ_FAILED_TEXT).await
+}
+
 /// Mails ops the Access logins of the last [`LOOKBACK`] that no earlier run mailed, allowed or
-/// blocked, as one email.
+/// blocked, as one email. A read that fails is mailed too, once a day.
 ///
 /// Does nothing where `OPS_ALERT_EMAIL`, the account var or the token secret is unset.
 pub async fn report_access_logins(env: &Env) -> Result<()> {
@@ -106,10 +141,19 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
     .unwrap_or(OffsetDateTime::UNIX_EPOCH)
     .format(&Rfc3339)
     .map_err(|e| Error::RustError(format!("Access log since: {e}")))?;
-  let logins = fetch_logins(&account, &token.to_string(), &since).await?;
+  let logins = match fetch_logins(&account, &token.to_string(), &since).await {
+    Ok(logins) => logins,
+    Err(e) => {
+      if let Err(notice) = report_read_failure(env, &recipient).await {
+        console_error!("Access log failure notice failed: {notice}");
+      }
+      return Err(e);
+    }
+  };
   if logins.is_empty() {
     return Ok(());
   }
+  let cut_short = logins.len() >= PAGE_LIMIT;
 
   let client = get_db_client(env).await?;
   ensure_seen_table(&client).await?;
@@ -133,7 +177,10 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
     .filter(|login| fresh_keys.contains(&login.key()))
     .collect();
 
-  let (subject, text) = format_access_login_email(&fresh);
+  let (subject, mut text) = format_access_login_email(&fresh);
+  if cut_short {
+    text.push_str(CUT_SHORT);
+  }
   if let Err(e) = send_text_email(env, &recipient, &subject, &text).await {
     // Forget the claim so the next run mails these again.
     if let Err(unclaim) = client

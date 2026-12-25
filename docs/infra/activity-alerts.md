@@ -20,15 +20,18 @@ either way.
 ## New accounts
 
 Kratos posts every registration to `POST /internal/signup`. dovecote queues it in
-`signup_events`, and the 5-minute cron mails the queue as one email and deletes the rows
-(`helpers/signups.rs`). So one signup is one email within 5 minutes, and a thousand signups
-are one email too.
+`signup_events`, and the 5-minute cron mails the oldest 40 as one email and deletes exactly
+those rows (`helpers/signups.rs`). So one signup is one email within 5 minutes.
 
-The email lists up to 40 addresses and counts the rest. An address at one of our own domains
-or at a placeholder domain (`example.com`, `.test`, and the other names RFC 2606 reserves) is
-marked and listed before the others, because nobody outside can verify an account there. Five
-or more accounts in one email make its subject "Signup burst". The rules are
-`capsules::signups::signup_flag` and `format_signup_digest`.
+Every account is named in some email. When more than 40 wait, the email says how many are
+left and the next runs mail them in the order they registered, so a flood cannot push an
+address out unseen. It can delay one: a thousand signups take about two hours to mail.
+
+An address at one of our own domains or at a placeholder domain (`example.com`, `.test`, and
+the other names RFC 2606 reserves) is marked and listed before the others in its email,
+because nobody outside can verify an account there. Five or more accounts waiting make the
+subject "Signup burst". The rules are `capsules::signups::signup_flag` and
+`format_signup_digest`.
 
 An account is mailed when it registers, before it verifies its address. That is the point: a
 registration that never verifies is the one worth seeing.
@@ -87,6 +90,11 @@ nothing when a login succeeds. The cron reads the last 15 minutes of Access's au
 log on every run and mails each login it has not mailed before, allowed or blocked
 (`helpers/access_logins.rs`). `access_logins_seen` holds the Ray ID and time of each mailed
 login for a day.
+
+One read returns at most 100 records. An email built from a full read says older logins may be
+missing, because a run of blocked attempts could otherwise push a real login out of it. When
+the read itself fails, for a dead token or a changed API, ops gets "Admin login alerts are not
+working" once a day until it succeeds.
 
 A code that is requested and never entered is not a login. Whether Access logs it is
 unconfirmed, so treat the code email itself as the sign of it.

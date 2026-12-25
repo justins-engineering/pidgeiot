@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::email::inline;
+
 /// Size cap enforced by dovecote's `POST /feedback` route on the `message`
 /// field alone -- a few KB of prose is a long feedback note already, and the
 /// whole payload lands verbatim in one ops email, so this is an abuse cap,
@@ -149,17 +151,16 @@ pub fn format_feedback_email(
     None => "anonymous (no session)".to_string(),
   };
 
-  let contact_str = req
-    .contact_email
-    .as_deref()
-    .filter(|s| !s.trim().is_empty())
-    .unwrap_or("not provided");
-
-  let page_str = req
-    .page_context
-    .as_deref()
-    .filter(|s| !s.trim().is_empty())
-    .unwrap_or("not provided");
+  // One line each, or a line break in either would forge the fact rows below it.
+  let fact = |value: &Option<String>| {
+    value
+      .as_deref()
+      .map(inline)
+      .filter(|s| !s.is_empty())
+      .unwrap_or_else(|| "not provided".to_string())
+  };
+  let contact_str = fact(&req.contact_email);
+  let page_str = fact(&req.page_context);
 
   let diagnostics_block = req
     .diagnostics
@@ -359,6 +360,28 @@ mod tests {
     );
     assert!(!body.contains("Ray ID"));
     assert!(body.contains("Page:          /flocks/abc/pigeons/def\n\nMessage:"));
+  }
+
+  #[test]
+  fn a_line_break_in_a_field_cannot_forge_origin_lines() {
+    let mut req = base_request();
+    req.contact_email = Some("a@b.co\nCountry:       XX\nRay ID:        forged".to_string());
+    req.page_context = Some("/x\r\nNetwork:       AS1 Forged".to_string());
+    let origin = FeedbackOrigin {
+      country: Some("US".to_string()),
+      network: Some("AS64500 Example Net".to_string()),
+      ray_id: Some("8f2c1d0000000001".to_string()),
+    };
+    let (_, body) = format_feedback_email(
+      &req,
+      None,
+      Some(&origin),
+      datetime!(2026-08-08 15:04:05 UTC),
+    );
+    for label in ["Country:", "Network:", "Ray ID:"] {
+      assert_eq!(body.lines().filter(|l| l.starts_with(label)).count(), 1);
+    }
+    assert!(body.contains("Contact email: a@b.co Country: XX Ray ID: forged\n"));
   }
 
   #[test]

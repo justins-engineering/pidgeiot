@@ -10,15 +10,13 @@
 -- dovecote_staging and the staging OWNER TO line instead.
 SET ROLE dovecote;
 
--- One row per account registered since the last digest. The cron mails the rows and deletes
--- them, so a row normally lives under five minutes and account deletion has nothing to erase
--- here. `flag` is `capsules::signups::SignupFlag::rank`, 0 for an ordinary address, and sorts
--- the digest. UNIQUE because Kratos retries a hook.
+-- One row per account no digest has named yet. The cron mails the oldest 40 and deletes them,
+-- so a row lives under five minutes unless more than 40 wait. `seq` is the mailing order.
+-- UNIQUE because Kratos retries a hook.
 CREATE TABLE IF NOT EXISTS signup_events (
   seq BIGSERIAL PRIMARY KEY,
   identity_id UUID NOT NULL UNIQUE,
   email TEXT NOT NULL,
-  flag SMALLINT NOT NULL DEFAULT 0,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
