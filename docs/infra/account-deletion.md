@@ -161,7 +161,9 @@ Eight things survive it. Each needs a deliberate decision rather than a flag.
   last catalog row that names them. Bytes whose rows went with a deleted flock
   or pigeon (both cascade) stay, with no row and no route to delete them.
   Removing one is safe only once no `flock_firmware` row in that environment
-  still names that hash.
+  still names that hash. An upload that stopped mid-request can also leave its
+  bytes at `incoming/<uuid>`; nothing on that object names the account, and
+  the bucket's one-day lifecycle rule on that prefix removes it.
 - **Kratos `courier_messages`.** The table keys on the recipient address, not
   on an identity, so every verification and recovery mail ever queued for the
   address survives the identity. Removing those is a direct write against the

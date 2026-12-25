@@ -318,6 +318,7 @@ limits that do exist are:
 | How far back a batched reading may be timestamped | 24 h (`capsules::MAX_TELEMETRY_BACKDATE_SECS`) — clamped to the boundary, not an error; a future timestamp clamps to the receive time | `helpers/telemetry_batch.rs`, see [Telemetry](#telemetry) |
 | `GET .../telemetry/history` points per query | bucketed by default (`capsules::TELEMETRY_HISTORY_BUCKET_TARGET` = 360 buckets, unlimited range, no cap); `raw=true` caps at 5000 (`capsules::TELEMETRY_HISTORY_MAX_POINTS`) — the range's **newest** 5000, flagged by `X-Telemetry-Truncated`, not an error | `helpers/telemetry.rs` |
 | `PUT /pigeons/:id/log-dictionary` — bytes per upload | 4 MiB (`capsules::MAX_LOG_DICTIONARY_BYTES`) | `lib.rs`, `413` over the cap |
+| `POST /flocks/:id/firmware`, bytes per image | 100 MB, counted as 100,000,000 bytes (`capsules::MAX_FIRMWARE_BYTES`) | `lib.rs`, `413` from the `Content-Length`, before the body is read |
 | `GET /device/pigeons/:id/ws` — max WebSocket frame size | 16 KiB | `objects/ws.rs::MAX_WS_FRAME_BYTES`, connection closed (`4002`) over the cap |
 | `GET /device/pigeons/:id/ws` — frame rate | 50 frames / rolling 10s window, per socket | `objects/ws.rs`, connection closed (`4008`) over the cap |
 | NIDD frame, either direction | 1358 bytes (`capsules::NIDD_MAX_FRAME_BYTES`), counted before base64 | The downlink is held to it by the `target_config` cap below; an uplink frame is accepted up to it, and the device library caps its own at the 1273 bytes the bench modem accepts; see [NIDD sizes and cadence](#nidd-sizes-and-cadence) |
@@ -1849,7 +1850,8 @@ with `truncated` set when the flock holds more.
 
 ### Firmware
 
-Firmware images (signed MCUboot application binaries) are catalogued per-**flock**, not
+Firmware images (signed MCUboot application binaries, or embedded Linux update bundles) are
+catalogued per-**flock**, not
 per-pigeon — they're shared across every pigeon in a flock's hardware fleet rather than
 duplicated per-pigeon. The binary itself lives in R2, content-addressed by `sha256`
 (`firmware/<sha256>.bin`); only metadata lives in Postgres. A pigeon's *assigned* firmware is a
@@ -1878,6 +1880,11 @@ Uploads a firmware image. The request body **is** the image, sent as raw bytes (
 `POST /device/pigeons/:pigeon_id/logs`, not wrapped in JSON). `size` and `sha256` are always
 computed server-side from the uploaded bytes — never trust a client-supplied hash.
 
+**A `Content-Length` header is required**, and the image may be up to 100 MB (100,000,000
+bytes, `capsules::MAX_FIRMWARE_BYTES`). The body is streamed to storage and hashed as it
+passes, never held whole in Worker memory, and R2 takes a stream only with its length declared.
+A body sent chunked, with no declared length, is refused `411`.
+
 `board` (task #20, phase 1) is the Zephyr `CONFIG_BOARD_TARGET` string this image was built for
 — e.g. `circuitdojo_feather/nrf9160/ns` or `esp32c6_devkitc/esp32c6/hpcore` — the exact string
 passed to `west build -b <this>` for the sample that produced it. **Required on every upload**;
@@ -1894,36 +1901,55 @@ catalog row holding the bytes
 and upload again. Binding an unbound row is
 [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding).
 
-- `400` if `version` or `board` is missing/empty, or the body is empty.
-- `400` if `bound_pigeon_id` is empty, or names no pigeon in this flock.
-- `403` if the caller isn't the flock's owner.
-- `409` if the bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata)
-  and the upload states no binding (upload them bound to that pigeon), or another one.
-- `409` if the upload states a binding the bytes do not carry yet while this flock's catalog
-  already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's
-  Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete
-  it and upload again), another flock's
-  catalog holds them
-  unbound, or another pigeon or a flock's config targets them. These messages never name the
-  other pigeon or flock: identical bytes can sit in another account's flock.
-- `413 Payload Too Large` if the body exceeds ~2 MiB (`capsules::MAX_FIRMWARE_BYTES`).
-- `500` if the catalog rows and the R2 metadata disagree on the binding (nothing is written), or
-  storage failed; the message says when a retry is safe.
-- `503` "this image is being changed; try again" when another write of the same image held its
-  catalog lock past a two-second wait; nothing is written.
+The checks run in the order of this table. The first eight rows are decided without reading the
+body, though a client may see the refusal only once it has sent the body (a local `wrangler dev`
+delivers it then); the last seven can be decided only after the whole image is uploaded.
+
+| Status | When | Body read |
+|---|---|---|
+| `401` | No session. | no |
+| `400` | `version` or `board` is missing or empty. | no |
+| `400` | `bound_pigeon_id` is empty. | no |
+| `411` | There is no `Content-Length` header. | no |
+| `400` | `Content-Length` is not a plain decimal number, or is `0` (an empty image). | no |
+| `413` | `Content-Length` is over 100 MB (100,000,000 bytes). | no |
+| `403` | The caller does not manage the flock. | no |
+| `400` | `bound_pigeon_id` names no pigeon in this flock. | no |
+| `400` | The request body's stream failed partway. Nothing is stored. A client that drops the connection gets no answer. | in part |
+| `500` | Storing the body failed, or the body ended short of its `Content-Length` with no stream error; nothing is written and a retry is safe. | in part or yes |
+| `403` | The caller no longer manages the flock, or the flock is gone (a change reaches this check about 75 seconds after it is made). | yes |
+| `503` | "this image is being changed; try again": another write of the same image held its catalog lock past a two-second wait. Nothing is written. | yes |
+| `400` | `bound_pigeon_id` names no pigeon in this flock, decided again under the image's lock. | yes |
+| `500` | The catalog rows and the R2 metadata disagree on the binding. Nothing is written. | yes |
+| `409` | The bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata) and the upload states no binding (upload them bound to that pigeon), or another one. | yes |
+| `409` | The upload states a binding the bytes do not carry yet while this flock's catalog already holds them unbound (bind that row: **Bind to this pigeon** on its row in the pigeon's Firmware list, or [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding); or delete it and upload again), another flock's catalog holds them unbound, or another pigeon or a flock's config targets them. These messages never name the other pigeon or flock: identical bytes can sit in another account's flock. | yes |
+| `500` | The copy to the image's own key failed. Nothing is written; a retry is safe. | yes |
+
+A NIDD pigeon is served no image over 2 MiB (2,097,152 bytes, `NIDD_FOTA_MAX_IMAGE_BYTES`): the
+upload and the assignment succeed, and its `FOTA_REQ` draws `STATUS FOTA_NONE`.
 
 Re-uploading identical bytes to the same flock (even under a different `version` label) updates
 the existing catalog row in place rather than creating a duplicate — both the Postgres row and
 the R2 object are content-addressed by `(flock_id, sha256)`/`sha256` respectively; a re-upload's
-`board` overwrites whatever was previously stored for that row. The rules are decided under a
-per-image lock that every catalog write for those bytes takes first, and the bytes are stored
-inside the same transaction as the row, so a failed store writes no row.
+`board` overwrites whatever was previously stored for that row.
+
+The body is first streamed to a staging object (`incoming/<uuid>`) with no lock held, however
+long the upload takes. The rules are then decided under a per-image lock that every catalog
+write for those bytes takes first, and the staged bytes are copied to their content-addressed
+key inside the same transaction as the row, R2 checking them against the sha256, so a failed
+copy writes no row. The copy is skipped when the object is already stored with the same binding
+and size. The staging object's delete is attempted before the response, whatever the outcome,
+and the bucket's one-day lifecycle rule on that prefix removes one a failed delete or a stopped
+request leaves; no device download reads that prefix.
 
 ```sh
 curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1.0+0&board=circuitdojo_feather/nrf9160/ns' \
   -H 'Cookie: ory_kratos_session=<session_token>' \
   --data-binary @https_init.signed.bin
 ```
+
+`--data-binary @file` sends the file's size as `Content-Length`; `-T -` and other streamed
+bodies do not, and are refused `411`.
 
 ```json
 {
@@ -1964,8 +1990,12 @@ curl -s https://api.pidgeiot.com/flocks/<flock_id>/firmware \
 
 Binds an unbound catalog row to one pigeon of this flock, for good. Body:
 `capsules::FirmwareBindingRequest`, `{ "pigeon_id": "<pigeon_id>" }`. Answers the row as
-`capsules::FirmwareImage`. The R2 object is read and put again with the binding as its metadata,
-since R2 has no metadata-only update: for a 2 MiB image, about a second.
+`capsules::FirmwareImage`. The R2 object is copied onto itself with the binding as its metadata,
+since R2 has no metadata-only update. The Workers runtime streams the bytes and R2 checks them
+against the row's sha256, so nothing is read into Worker memory. The copy takes longer the larger
+the image; other writes of the same image wait up to two seconds for it and answer `503` past
+that. Measured on a local `wrangler dev`,
+whose R2 is a simulator on local disk: a 100 MB image binds in about a second and a half.
 
 ```sh
 curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>/binding \
@@ -3797,6 +3827,13 @@ Device report-back: confirms `target_config` was applied. Body:
 back — it's stored as-is, not re-derived, since a newer target may already be waiting by the
 time this lands. Returns the updated shadow (same shape as the `GET` above).
 
+A device that takes `target_config.firmware` and does not yet run that image holds
+`current_version` below `target_version` until it does, so the dashboard reads it as behind
+and not as applied: it sends the stored `current_version`, or `0` when that already equals the
+target. `current_config.firmware` is the image it runs. `pigeond`, the embedded Linux daemon,
+reports this way and sends `fw_version`, `fw_slot`, `update_state` and `update_error` as
+telemetry; its README lists their values.
+
 ```sh
 curl -s -X POST https://api.pidgeiot.com/device/pigeons/<pigeon_id>/shadow \
   -H 'Authorization: Bearer <device_token>' \
@@ -4522,8 +4559,9 @@ to 7 digits, and `<len>` is at least 1. dovecote answers in the tail of that upl
 connection is up, with `min(len, 5120, total - offset)` bytes from `offset` as `FOTA_CHUNK`
 frames of 1280 bytes each, the last one shorter only where that span ends, each with `<total>`
 the target's `size`. A request whose `<sha16>` is not the assigned image's, or that arrives with
-no image assigned, draws `STATUS FOTA_NONE`, as does one for an image the store no longer holds,
-holds at another size than the target's, or holds bound to another pigeon; one whose offset is
+no image assigned, draws `STATUS FOTA_NONE`, as does one for an image over 2 MiB
+(`NIDD_FOTA_MAX_IMAGE_BYTES`), one the store no longer holds, holds at another size than the
+target's, or holds bound to another pigeon; one whose offset is
 not inside the image, or whose body does not parse, is dropped (`rejected`) with no reply, and a
 read of the target or the store that fails, or comes back short, sends nothing, so the device asks
 again. The platform keeps no transfer state, so a device that misses a chunk asks for it again, any

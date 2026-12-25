@@ -1571,11 +1571,13 @@ pub struct LogDictionaryInfo {
 // --- Firmware / FOTA ---
 
 /// Size cap enforced by dovecote's `POST /flocks/:flock_id/firmware` route
-/// -- this fleet's signed MCUboot application images run ~300KB-1MB
-/// (`~/pigeon-examples/build/dfu_application.zip`), so 2MB is generous
-/// headroom, not a tuned limit. Exported so any future device-side or
-/// dashboard-side caller can pre-check without duplicating the number.
-pub const MAX_FIRMWARE_BYTES: usize = 2 * 1024 * 1024;
+/// and pre-checked by the dashboard. 100 MB, counted in decimal so it never
+/// passes Cloudflare's 100 MB request body limit, fits an embedded Linux
+/// update bundle (a compressed root filesystem); MCUboot images run
+/// ~300KB-1MB. dovecote streams the body to storage, so the cap is not bound
+/// by Worker memory. A NIDD device keeps its own smaller cap
+/// (`NIDD_FOTA_MAX_IMAGE_BYTES` in dovecote).
+pub const MAX_FIRMWARE_BYTES: usize = 100 * 1000 * 1000;
 
 /// Shape embedded at `target_config.firmware` in a pigeon's shadow -- the
 /// shadow-driven update signal. A nested object, not a flat key, since
@@ -1636,8 +1638,8 @@ pub struct FirmwareImage {
 
 /// Query params for `POST /flocks/:flock_id/firmware` -- `size`/`sha256`
 /// are deliberately absent: both are computed server-side from the
-/// uploaded bytes, never trusted from the client (see
-/// `helpers/firmware.rs::sha256_hex`). `board` is required, unlike
+/// uploaded bytes as they stream to storage, never trusted from the client
+/// (see `helpers/firmware.rs::stage_upload`). `board` is required, unlike
 /// `FirmwareImage::board` above being `Option` -- every NEW upload must
 /// declare what it was built for; only pre-existing rows from before this
 /// field existed are allowed to stay untagged.
