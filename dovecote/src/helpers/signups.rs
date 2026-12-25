@@ -1,9 +1,9 @@
 //! New-account alerts: the rows Kratos's registration hook leaves and the digest the cron mails
-//! from them. A row lives only until its digest is sent.
+//! from them. A row lives only until a digest has named it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use capsules::signups::{SIGNUP_DIGEST_LIST_CAP, format_signup_digest, signup_flag};
+use capsules::signups::{SIGNUP_DIGEST_LIST_CAP, format_signup_digest};
 use tokio_postgres::{Client, types::Type};
 use uuid::Uuid;
 use worker::{Env, Error, Result, console_error};
@@ -37,7 +37,6 @@ async fn ensure_signup_table(client: &Client) -> Result<()> {
         seq BIGSERIAL PRIMARY KEY,
         identity_id UUID NOT NULL UNIQUE,
         email TEXT NOT NULL,
-        flag SMALLINT NOT NULL DEFAULT 0,
         at TIMESTAMPTZ NOT NULL DEFAULT now()
       );",
     )
@@ -54,16 +53,11 @@ async fn ensure_signup_table(client: &Client) -> Result<()> {
 /// identity is dropped.
 pub async fn record_signup(client: &Client, identity_id: Uuid, email: &str) -> Result<()> {
   ensure_signup_table(client).await?;
-  let flag = signup_flag(email).map_or(0, |f| f.rank());
   client
     .query_typed(
-      "INSERT INTO signup_events (identity_id, email, flag) VALUES ($1, $2, $3)
+      "INSERT INTO signup_events (identity_id, email) VALUES ($1, $2)
        ON CONFLICT (identity_id) DO NOTHING;",
-      &[
-        (&identity_id, Type::UUID),
-        (&email, Type::TEXT),
-        (&flag, Type::INT2),
-      ],
+      &[(&identity_id, Type::UUID), (&email, Type::TEXT)],
     )
     .await
     .map_err(|e| {
@@ -73,8 +67,47 @@ pub async fn record_signup(client: &Client, identity_id: Uuid, email: &str) -> R
   Ok(())
 }
 
-/// Mails ops the accounts registered since the last digest, then deletes their rows. One email
-/// per run however many signed up. A failed send keeps the rows for the next run.
+/// The oldest accounts waiting for a digest and how many wait behind them.
+struct SignupBatch {
+  seqs: Vec<i64>,
+  emails: Vec<String>,
+  queued: usize,
+}
+
+/// Reads the oldest [`SIGNUP_DIGEST_LIST_CAP`] waiting accounts. Oldest first, so a flood of
+/// later signups cannot keep an earlier one from being mailed.
+async fn read_signup_batch(client: &Client) -> Result<SignupBatch> {
+  // `now()` keeps the read out of Hyperdrive's query cache, which would mail a digest twice.
+  let rows = client
+    .query_typed(
+      "SELECT seq, email, count(*) OVER () AS total, now() AS read_at
+       FROM signup_events ORDER BY seq LIMIT $1;",
+      &[(&(SIGNUP_DIGEST_LIST_CAP as i64), Type::INT8)],
+    )
+    .await
+    .map_err(|e| Error::RustError(format!("signup digest read: {e}")))?;
+  let total: i64 = rows.first().map_or(0, |row| row.get("total"));
+  Ok(SignupBatch {
+    seqs: rows.iter().map(|row| row.get("seq")).collect(),
+    emails: rows.iter().map(|row| row.get("email")).collect(),
+    queued: (total as usize).saturating_sub(rows.len()),
+  })
+}
+
+/// Deletes exactly the rows a digest named, so one it did not name is never lost.
+async fn delete_signups(client: &Client, seqs: &[i64]) -> Result<()> {
+  client
+    .query_typed(
+      "DELETE FROM signup_events WHERE seq = ANY($1);",
+      &[(&seqs, Type::INT8_ARRAY)],
+    )
+    .await
+    .map_err(|e| Error::RustError(format!("signup digest delete: {e}")))?;
+  Ok(())
+}
+
+/// Mails ops the oldest waiting accounts, then deletes their rows. One email per run. Accounts
+/// past its cap wait for the next run, and a failed send keeps every row.
 ///
 /// Does nothing where `OPS_ALERT_EMAIL` is unset, like the Kratos probe.
 pub async fn send_signup_digest(env: &Env) -> Result<()> {
@@ -84,34 +117,11 @@ pub async fn send_signup_digest(env: &Env) -> Result<()> {
   let client = get_db_client(env).await?;
   ensure_signup_table(&client).await?;
 
-  // `now()` keeps the read out of Hyperdrive's query cache, which would mail a digest twice.
-  let rows = client
-    .query_typed(
-      "SELECT email, count(*) OVER () AS total,
-              count(*) FILTER (WHERE flag > 0) OVER () AS flagged,
-              max(seq) OVER () AS last, now() AS read_at
-       FROM signup_events ORDER BY flag DESC, seq LIMIT $1;",
-      &[(&(SIGNUP_DIGEST_LIST_CAP as i64), Type::INT8)],
-    )
-    .await
-    .map_err(|e| Error::RustError(format!("signup digest read: {e}")))?;
-  let Some(first) = rows.first() else {
+  let batch = read_signup_batch(&client).await?;
+  if batch.emails.is_empty() {
     return Ok(());
-  };
-  let total: i64 = first.get("total");
-  let flagged: i64 = first.get("flagged");
-  let last: i64 = first.get("last");
-  let emails: Vec<String> = rows.iter().map(|row| row.get("email")).collect();
-
-  let (subject, text) = format_signup_digest(&emails, total as usize, flagged as usize);
+  }
+  let (subject, text) = format_signup_digest(&batch.emails, batch.queued);
   send_text_email(env, &recipient, &subject, &text).await?;
-
-  client
-    .query_typed(
-      "DELETE FROM signup_events WHERE seq <= $1;",
-      &[(&last, Type::INT8)],
-    )
-    .await
-    .map_err(|e| Error::RustError(format!("signup digest delete: {e}")))?;
-  Ok(())
+  delete_signups(&client, &batch.seqs).await
 }

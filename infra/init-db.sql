@@ -603,13 +603,12 @@ CREATE TABLE IF NOT EXISTS ops_health_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Accounts registered since the last new-account digest (dovecote's helpers/signups.rs). The
--- cron mails the rows and deletes them.
+-- Accounts no new-account digest has named yet (dovecote's helpers/signups.rs). The cron mails
+-- the oldest and deletes them.
 CREATE TABLE IF NOT EXISTS signup_events (
   seq BIGSERIAL PRIMARY KEY,
   identity_id UUID NOT NULL UNIQUE,
   email TEXT NOT NULL,
-  flag SMALLINT NOT NULL DEFAULT 0,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
