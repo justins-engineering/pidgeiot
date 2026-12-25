@@ -347,14 +347,15 @@ class Kratos:
           "active and verified would let its creator sign in; do that by hand if it is "
           "acceptable, then run this again")
     # Whoever made the account knows its password, and a session from before a
-    # deactivation comes back with the identity.
-    self.revoke_sessions(identity_id)
+    # deactivation comes back with the identity. The password goes first, so no
+    # sign-in with the old one can land after the sessions are ended.
     locked = {key: identity.get(key) for key in
               ("schema_id", "traits", "state", "metadata_public", "metadata_admin")}
     locked["credentials"] = {"password": {"config": {"password": secrets.token_urlsafe(32)}}}
     status = self.call("PUT", url, json.dumps(locked))[0]
     if status != 200:
       die(f"replacing the password of {identity_id} -> HTTP {status}")
+    self.revoke_sessions(identity_id)
     unlock = json.dumps([
       {"op": "replace", "path": "/state", "value": "active"},
       {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},

@@ -54,8 +54,8 @@ Proving it afterwards would be reporting a problem one step too late to fix.
 4. **Mint a session** — an admin recovery link, spent once against the
    loopback listener. It queues no mail and needs no password. One mint
    covers both API hosts, and a resumed run always mints a fresh one: the
-   token is single-use. The run first ends the identity's sessions, replaces
-   its password with a random one, and marks it active and its address
+   token is single-use. The run first replaces the identity's password with a
+   random one, ends its sessions, and marks it active and its address
    verified. An admin link proves no address, dovecote refuses a session
    without a verified one, and Kratos gives a deactivated identity no
    session. The password goes first so that whoever made the account cannot

@@ -451,13 +451,13 @@ class SessionMint(unittest.TestCase):
     self.assertEqual(cookie, "c")
     self.assertEqual([(m, u) for m, u, _ in seen], [
       ("GET", "http://admin/admin/identities/i1"),
-      ("DELETE", "http://admin/admin/identities/i1/sessions"),
       ("PUT", "http://admin/admin/identities/i1"),
+      ("DELETE", "http://admin/admin/identities/i1/sessions"),
       ("PATCH", "http://admin/admin/identities/i1"),
       ("POST", "http://admin/admin/recovery/link"),
       ("GET", "http://public/self-service/recovery"),
     ])
-    put = json.loads(seen[2][2])
+    put = json.loads(seen[1][2])
     self.assertGreaterEqual(len(put.pop("credentials")["password"]["config"]["password"]), 32)
     self.assertEqual(put, {"schema_id": "user", "traits": {"email": "a@b.co"},
                            "state": "inactive", "metadata_public": None,
