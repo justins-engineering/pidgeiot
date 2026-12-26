@@ -613,7 +613,7 @@ CREATE TABLE IF NOT EXISTS signup_events (
 );
 
 -- Cloudflare Access logins the login alert has already mailed (dovecote's
--- helpers/access_logins.rs), keyed by Ray ID and time.
+-- helpers/access_logins.rs), keyed by Ray ID and time, and the alert's own state.
 CREATE TABLE IF NOT EXISTS access_logins_seen (
   key TEXT PRIMARY KEY,
   at TIMESTAMPTZ NOT NULL DEFAULT now()

@@ -86,10 +86,13 @@ post is an email. No setup beyond the deploy.
 
 Access guards `kratos-admin.pidgeiot.com`, where one login can read every identity and mint a
 recovery link for any account. Cloudflare mails a login code when one is requested but says
-nothing when a login succeeds. The cron reads the last 15 minutes of Access's authentication
-log on every run and mails each login it has not mailed before, allowed or blocked
-(`helpers/access_logins.rs`). `access_logins_seen` holds the Ray ID and time of each mailed
-login for a day.
+nothing when a login succeeds. Every cron run reads Access's authentication log and mails each
+login it has not mailed before, allowed or blocked (`helpers/access_logins.rs`).
+`access_logins_seen` holds the Ray ID and time of each mailed login for a day.
+
+A run reads from 15 minutes before the last read that worked, up to 23 hours back. So after a
+database outage, a dead token, or missed cron runs, the logins made in between are still
+mailed.
 
 The read is not narrowed to one application, so a login to any Access application on the
 account is mailed, staging included. The email names the application. A record with no user
