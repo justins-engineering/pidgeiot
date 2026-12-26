@@ -3215,8 +3215,9 @@ Rejections:
   `category` is an unknown value, or `contact_email`/`page_context` exceed their length caps.
 - `413` if the raw body exceeds `capsules::MAX_FEEDBACK_BODY_BYTES` or `message` exceeds
   `capsules::MAX_FEEDBACK_MESSAGE_BYTES` (see the size-limits table above).
-- `429` past 5 requests a minute from one address. Every accepted post is one email to ops, so
-  the limiter is what bounds the inbox.
+- `429` past 5 requests a minute from one address. Every accepted post is one email to ops. The
+  limiter bounds what one address sends, not the ops inbox: a caller that changes address gets
+  a fresh allowance.
 
 A post that did not come from the site's form is still accepted, and its email says so. The
 form always sends `page_context`, and a browser can only post JSON here from the site's own
