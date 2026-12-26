@@ -2,6 +2,8 @@
 //! dovecote sends for the logins it has not mailed before.
 
 use serde::Deserialize;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::email::inline;
 
@@ -33,6 +35,12 @@ impl AccessLogin {
       return None;
     }
     Some([ray_id, " ", created_at].concat())
+  }
+
+  /// When the event happened. `None` when Cloudflare sent no time, or one that is not
+  /// RFC 3339.
+  pub fn created(&self) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(self.created_at.as_deref()?, &Rfc3339).ok()
   }
 
   /// Whether a person logged in or tried to. A service token or another non-identity event
@@ -191,6 +199,22 @@ mod tests {
       login(true).key().as_deref(),
       Some("8f2c1d 2026-12-25T03:46:10Z")
     );
+  }
+
+  #[test]
+  fn the_time_reads_as_rfc_3339_or_not_at_all() {
+    let at = |created_at: Option<&str>| {
+      let record = AccessLogin {
+        created_at: created_at.map(str::to_string),
+        ..login(true)
+      };
+      record.created().map(OffsetDateTime::unix_timestamp)
+    };
+    assert_eq!(at(Some("2026-12-25T03:46:10Z")), Some(1_798_170_370));
+    assert_eq!(at(Some("2026-12-25T03:46:10.25Z")), Some(1_798_170_370));
+    assert_eq!(at(Some("2026-12-25T05:46:10+02:00")), Some(1_798_170_370));
+    assert_eq!(at(Some("yesterday")), None);
+    assert_eq!(at(None), None);
   }
 
   #[test]

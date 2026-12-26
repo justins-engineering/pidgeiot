@@ -93,7 +93,8 @@ login it has not mailed before, allowed or blocked (`helpers/access_logins.rs`).
 
 A run reads from 15 minutes before the last read that worked, up to 23 hours back. So after a
 database outage, a dead token, or missed cron runs, the logins made in between are still
-mailed.
+mailed. The log comes newest first, and a page of 25 or more records may have left older ones
+out. The run then asks for what is older than that page, up to 10 pages.
 
 The read is not narrowed to one application, so a login to any Access application on the
 account is mailed, staging included. The email names the application. A record with no user
@@ -109,10 +110,11 @@ Two faults are mailed too, each at most once a day while it lasts:
 
 - "Admin login alerts are not working" when the read fails twice in one run, for a dead token
   or a changed API. A read that works again clears it, so the next failure is mailed at once.
-- "Admin login alerts may be missing logins" when a read returns 25 or more records. 25 is the
-  smallest page the API's reference names, and a read that long may have dropped older
-  records. If service tokens or another application fill the log, narrow the read in `PATH`
-  with the filters the check below confirms.
+- "Admin login alerts may be missing logins" when 10 pages do not reach the start of what a
+  run reads. 25 is the smallest page the API's reference names, so that is 250 records or
+  more. The records older than the last page are not read again. If service tokens or another
+  application fill the log, narrow the read in `PATH` with the filters the check below
+  confirms.
 
 ### Setup
 
@@ -124,16 +126,17 @@ Two faults are mailed too, each at most once a day while it lasts:
 
    ```sh
    curl -s -H "Authorization: Bearer $CF_ACCESS_LOG_TOKEN" \
-     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/access/logs/access_requests?direction=desc&limit=100" |
+     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/access/logs/access_requests?direction=desc&limit=100&until=$(date -u +%FT%TZ)" |
      jq '{success, records: (.result | length), apps: ([.result[]?.app_domain] | unique),
           actions: ([.result[]?.action] | unique),
           no_user_email: ([.result[]? | select((.user_email // "") == "")] | length)}'
    ```
 
-   `success` must be `true`. `apps` are the applications the alert will report. More than 25
-   `records` shows `limit=100` is honoured. A large `no_user_email` count means service tokens
-   are filling the log, which is the case for narrowing the read. The alert drops `logout` and
-   mails every other value in `actions` as a login, so an unexpected value there needs a look.
+   `success` must be `true`, which also shows the API takes the `until` the alert pages with.
+   `apps` are the applications the alert will report. More than 25 `records` shows `limit=100`
+   is honoured. A large `no_user_email` count means service tokens are filling the log, which
+   is the case for narrowing the read. The alert drops `logout` and mails every other value in
+   `actions` as a login, so an unexpected value there needs a look.
 3. Store the token as the Worker secret:
 
    ```sh
