@@ -96,7 +96,8 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
       // Our own courier dispatches in about a second; a recipient's mail
       // provider can hold the message for minutes. Say so where the wait
       // happens, so the code-entry form doesn't read as a failure.
-      let email_sent = res.state.as_ref().and_then(|s| s.as_str()) == Some("sent_email");
+      let state = res.state.as_ref().and_then(|s| s.as_str());
+      let email_sent = state == Some("sent_email");
       let code_for = email_sent.then(|| code_address(&res.ui)).flatten();
 
       rsx! {
@@ -108,6 +109,14 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
                 for (variant , msg) in error_messages {
                   Alert { variant, persistent: false, "{msg}" }
                 }
+              }
+            }
+
+            // A code works only in the flow that mailed it, and this one has
+            // mailed none. Changing an address in settings leads here.
+            if state == Some("choose_method") {
+              p { class: "mb-4 text-sm",
+                "If we already emailed you a code, use the button in that email to enter it. Otherwise, ask for a new code here."
               }
             }
 
