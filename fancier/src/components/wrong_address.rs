@@ -1,12 +1,13 @@
-//! The way back for someone signed in on an address that cannot be verified
-//! because it is wrong. dovecote refuses the session, so the settings page is
-//! out of reach, and Kratos sends the code only to the address on file.
+//! The way back for someone whose address cannot be verified because it is
+//! wrong. Kratos sends the code only to the address on file, and the settings
+//! page is out of reach: dovecote refuses an unverified session, and signup
+//! creates none.
 
 use crate::components::{Alert, OryLogOut};
 use crate::config::KRATOS_BROWSER_URL;
 use crate::helpers::{field_message, kratos_return_to};
 use crate::models::AlertVariant;
-use crate::{Configuration, Create};
+use crate::{Configuration, Create, Route};
 use dioxus::prelude::*;
 use ory_kratos_client_wasm::apis::frontend_api::{create_browser_settings_flow, to_session};
 use ory_kratos_client_wasm::models::{SettingsFlow, UiNodeAttributes};
@@ -145,26 +146,60 @@ async fn submit(url: &str, body: &str) -> Option<Outcome> {
   Some(outcome(response.status(), &text))
 }
 
-/// Names the address of a signed-in but unverified account and offers to
-/// change it. Renders nothing for anyone else.
+/// Whose verification page this is.
+#[derive(Clone)]
+enum Viewer {
+  /// Signed in, on this unverified address.
+  Unverified(String),
+  SignedOut,
+  Verified,
+}
+
+async fn viewer() -> Viewer {
+  let Ok(session) = to_session(&Configuration::create(), None, None, None).await else {
+    return Viewer::SignedOut;
+  };
+  let addresses = session
+    .identity
+    .and_then(|identity| identity.verifiable_addresses)
+    .unwrap_or_default();
+  if addresses.iter().any(|address| address.verified) {
+    return Viewer::Verified;
+  }
+  match addresses.into_iter().next() {
+    Some(address) => Viewer::Unverified(address.value),
+    None => Viewer::Verified,
+  }
+}
+
+/// Names the address of an unverified account and says how to correct it.
+/// `code_for` is the address the page's flow made its code for, the only one
+/// known for someone who is not signed in. Renders nothing for a verified account.
 #[component]
-pub fn WrongAddress() -> Element {
-  let address = use_resource(|| async {
-    let session = to_session(&Configuration::create(), None, None, None)
-      .await
-      .ok()?;
-    let addresses = session.identity?.verifiable_addresses?;
-    if addresses.iter().any(|address| address.verified) {
-      return None;
-    }
-    addresses.into_iter().next().map(|address| address.value)
-  });
+pub fn WrongAddress(code_for: Option<String>) -> Element {
+  let viewer = use_resource(viewer);
   let mut email = use_signal(String::new);
   let mut result = use_signal(|| None::<Outcome>);
   let mut busy = use_signal(|| false);
 
-  let Some(Some(address)) = address.read().clone() else {
-    return rsx! {};
+  let address = match (viewer.read().clone(), code_for) {
+    (Some(Viewer::Unverified(address)), _) => address,
+    (Some(Viewer::SignedOut), Some(address)) => {
+      return rsx! {
+        p { id: "verification-code-address", class: "mt-8 text-sm",
+          "The code is for "
+          strong { "{address}" }
+          ". If that address is wrong, "
+          Link {
+            to: Route::RegisterFlow { flow: None },
+            class: "link-primary link-hover",
+            "sign up again"
+          }
+          " with the right one. If you already have devices on this account, write to support@pidgeiot.com and we will correct it."
+        }
+      };
+    }
+    _ => return rsx! {},
   };
 
   rsx! {
