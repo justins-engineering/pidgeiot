@@ -23,7 +23,7 @@ Kratos posts every registration to `POST /internal/signup`. dovecote queues it i
 `signup_events`, and the 5-minute cron mails the oldest 40 as one email and deletes exactly
 those rows (`helpers/signups.rs`). So one signup is one email within 5 minutes.
 
-Every account is named in some email. When more than 40 wait, the email says how many are
+Every queued account is named in some email. When more than 40 wait, the email says how many are
 left and the next runs mail them in the order they registered, so a flood cannot push an
 address out unseen. It can delay one: a thousand signups take about two hours to mail.
 
@@ -35,6 +35,17 @@ subject "Signup burst". The rules are `capsules::signups::signup_flag` and
 
 An account is mailed when it registers, before it verifies its address. That is the point: a
 registration that never verifies is the one worth seeing.
+
+The hook is the only source, and a signup it fails to deliver is lost. Kratos retries twice,
+logs "Webhook request failed" and drops it, and the registration still succeeds. So an account
+made while dovecote or its database is down, or while the hook secret is wrong, is never
+mailed. After such an outage, list the accounts Kratos made in it, with the Kratos connection
+string in your shell as `KRATOS_PSQL_CONNECTION`:
+
+```sh
+psql "$KRATOS_PSQL_CONNECTION" -c "SELECT created_at, traits->>'email' AS email
+  FROM identities WHERE created_at > now() - interval '2 days' ORDER BY created_at"
+```
 
 ### Setup
 
