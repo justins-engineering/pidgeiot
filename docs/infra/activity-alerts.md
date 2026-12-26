@@ -42,11 +42,12 @@ registration that never verifies is the one worth seeing.
    table.
 2. Deploy dovecote.
 3. On the VPS, copy `schemas/kratos/hooks/signup.jsonnet` to `/opt/kratos/hooks/`.
-4. In `/opt/kratos/kratos.yml`, add this hook to `registration.after.hooks` and to
-   `registration.after.password.hooks`, after the consent hook in each. Kratos picks one list
-   per method and does not merge them, so it must be in both. In the password list it goes
-   before `show_verification_ui`, which redirects. `<SECRET>` is the value the consent hook
-   already carries.
+4. In `/opt/kratos/kratos.yml`, add this hook to `registration.after.hooks` and to the list of
+   every method under `registration.after` that has one (`password.hooks`, `passkey.hooks`),
+   after the consent hook in each. Kratos picks one list per method and does not merge them, so
+   a list without the hook raises no alert for that method. In a method's list it goes before
+   `show_verification_ui`, which redirects. `<SECRET>` is the value the consent hook already
+   carries.
 
    ```yaml
    - hook: web_hook
