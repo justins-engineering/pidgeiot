@@ -3219,12 +3219,14 @@ Rejections:
   limiter bounds what one address sends, not the ops inbox: a caller that changes address gets
   a fresh allowance.
 
-A post that did not come from the site's form is still accepted, and its email says so. The
-form always sends `page_context`, and a browser can only post JSON here from the site's own
-origin, so a post with no page path or another `Origin` was sent straight to the API. Its
-subject reads "sent straight to the API" and its body adds the caller's country, network, and
-Cloudflare Ray ID. The address is not mailed or stored: it is logged beside the Ray ID in the
-Worker's logs, which are kept 7 days.
+The site's form always sends `page_context`, and a browser can only post JSON here from the
+site's own origin. A post with no page path or another `Origin` was therefore sent straight to
+the API. It is still accepted. Its email's subject reads "sent straight to the API" and its body
+adds the caller's country and network. A script can send both values, so an email without those
+words does not prove the post came from the form.
+
+Every feedback email carries the Cloudflare Ray ID. The address is not mailed or stored: it is
+logged beside the Ray ID in the Worker's logs, which are kept 7 days.
 
 ### Contact
 
