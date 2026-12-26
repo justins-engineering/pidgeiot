@@ -22,14 +22,15 @@ pub struct AccessLogin {
 }
 
 impl AccessLogin {
-  /// What tells this login from every other: its Ray ID and time.
-  pub fn key(&self) -> String {
-    [
-      self.ray_id.as_deref().unwrap_or(""),
-      " ",
-      self.created_at.as_deref().unwrap_or(""),
-    ]
-    .concat()
+  /// What tells this login from every other: its Ray ID and time. `None` when Cloudflare sent
+  /// neither, so two such records are never taken for one login.
+  pub fn key(&self) -> Option<String> {
+    let ray_id = self.ray_id.as_deref().unwrap_or("");
+    let created_at = self.created_at.as_deref().unwrap_or("");
+    if ray_id.is_empty() && created_at.is_empty() {
+      return None;
+    }
+    Some([ray_id, " ", created_at].concat())
   }
 
   /// Whether a person logged in. A service token or another non-identity event carries no
@@ -143,7 +144,20 @@ mod tests {
     let mut later = login(true);
     later.created_at = Some("2026-12-25T03:46:11Z".to_string());
     assert_ne!(login(true).key(), later.key());
-    assert_eq!(login(true).key(), "8f2c1d 2026-12-25T03:46:10Z");
+    assert_eq!(
+      login(true).key().as_deref(),
+      Some("8f2c1d 2026-12-25T03:46:10Z")
+    );
+  }
+
+  #[test]
+  fn a_record_with_no_ray_id_and_no_time_has_no_key() {
+    let bare = AccessLogin {
+      ray_id: None,
+      created_at: None,
+      ..login(true)
+    };
+    assert_eq!(bare.key(), None);
   }
 
   #[test]
