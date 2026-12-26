@@ -67,14 +67,37 @@ fn field(value: &Option<String>) -> String {
     .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// What precedes each of a login's fields in the body, in the order [`fields`] gives them.
+const LABELS: [&str; 6] = [
+  " to ",
+  "\n  Who:   ",
+  "\n  When:  ",
+  "\n  From:  ",
+  "\n  How:   ",
+  "\n  Ray:   ",
+];
+const LOGIN_END: &str = "\n\n";
 const FOOT: &str = "If a login here was not you, revoke its session in Cloudflare Zero Trust \
                     under Access, then check the Kratos identities for changes.\n";
+
+/// A login's fields as the body prints them, application first.
+fn fields(login: &AccessLogin) -> [String; 6] {
+  [
+    field(&login.app_domain),
+    field(&login.user_email),
+    field(&login.created_at),
+    field(&login.ip_address),
+    field(&login.connection),
+    field(&login.ray_id),
+  ]
+}
 
 /// Formats the ops email for `logins`, as `(subject, plain_text_body)`. The subject names no
 /// person, because the mail sender logs it.
 pub fn format_access_login_email(logins: &[AccessLogin]) -> (String, String) {
-  let subject = match logins {
-    [login] => ["[OPS] ", login.outcome(), " to ", &field(&login.app_domain)].concat(),
+  let printed: Vec<[String; 6]> = logins.iter().map(fields).collect();
+  let subject = match (logins, printed.as_slice()) {
+    ([login], [[app, ..]]) => ["[OPS] ", login.outcome(), " to ", app].concat(),
     _ => [
       "[OPS] ",
       &logins.len().to_string(),
@@ -83,22 +106,22 @@ pub fn format_access_login_email(logins: &[AccessLogin]) -> (String, String) {
     .concat(),
   };
 
-  let mut text = String::new();
-  for login in logins {
+  let labels: usize = LABELS.iter().map(|label| label.len()).sum::<usize>() + LOGIN_END.len();
+  let room: usize = logins
+    .iter()
+    .zip(&printed)
+    .map(|(login, values)| {
+      login.outcome().len() + labels + values.iter().map(String::len).sum::<usize>()
+    })
+    .sum();
+  let mut text = String::with_capacity(room + FOOT.len());
+  for (login, values) in logins.iter().zip(&printed) {
     text.push_str(login.outcome());
-    text.push_str(" to ");
-    text.push_str(&field(&login.app_domain));
-    text.push_str("\n  Who:   ");
-    text.push_str(&field(&login.user_email));
-    text.push_str("\n  When:  ");
-    text.push_str(&field(&login.created_at));
-    text.push_str("\n  From:  ");
-    text.push_str(&field(&login.ip_address));
-    text.push_str("\n  How:   ");
-    text.push_str(&field(&login.connection));
-    text.push_str("\n  Ray:   ");
-    text.push_str(&field(&login.ray_id));
-    text.push_str("\n\n");
+    for (label, value) in LABELS.iter().zip(values) {
+      text.push_str(label);
+      text.push_str(value);
+    }
+    text.push_str(LOGIN_END);
   }
   text.push_str(FOOT);
 

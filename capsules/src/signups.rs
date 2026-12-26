@@ -284,7 +284,11 @@ mod tests {
     ]);
     let (_, body) = format_signup_digest(&batch, 0);
     assert!(body.contains("2 of them use our own domain or a placeholder domain."));
-    let at = |needle: &str| body.find(needle).expect("address missing from the digest");
+    let at = |needle: &str| {
+      body
+        .find(needle)
+        .expect("Failed to find an address in the digest")
+    };
     assert!(at("admin@pidgeiot.com") < at("a@example.com"));
     assert!(at("a@example.com") < at("jane@acme.io"));
     assert!(at("jane@acme.io") < at("sam@acme.io"));

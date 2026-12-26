@@ -119,7 +119,10 @@ async fn fetch_logins(account: &str, token: &str, since: &str) -> Result<Vec<Acc
   let mut resp = Fetch::Request(request).send().await?;
   let status = resp.status_code();
   if status != 200 {
-    return Err(Error::RustError(format!("Access log read: HTTP {status}")));
+    let status = status.to_string();
+    return Err(Error::RustError(
+      ["Access log read: HTTP ", &status].concat(),
+    ));
   }
   let page: AccessLogPage = resp.json().await?;
   Ok(page.result.unwrap_or_default())
