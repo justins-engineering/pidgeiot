@@ -60,8 +60,14 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    without a verified one, and Kratos gives a deactivated identity no
    session. The password goes first so that whoever made the account cannot
    sign in while the run has it open. A passkey cannot be removed through the
-   admin API, so the run refuses to open an account that holds one. A run
-   that stops before step 8 leaves the identity active and verified, so
+   admin API, so the run refuses to open an account that holds one. The run
+   keeps only the address of the stored traits, because Kratos refuses to
+   write one the identity schema has dropped. It also refuses an address the
+   schema no longer accepts, so an account on our own domain that owns
+   anything goes before that schema does. One way in stays open: whoever
+   reads mail at the address can recover the account by code until step 8.
+   Kratos derives the recovery address from the traits, so the run cannot
+   take it away. A run that stops before step 8 leaves the identity active and verified, so
    deactivate it again by hand if it was deactivated on purpose.
 5. **Delete through the product's own routes**, in this order, because each
    step is a precondition of the next: pigeons (the only thing that empties a

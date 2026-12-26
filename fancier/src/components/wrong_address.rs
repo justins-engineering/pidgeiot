@@ -2,9 +2,9 @@
 //! because it is wrong. dovecote refuses the session, so the settings page is
 //! out of reach, and Kratos sends the code only to the address on file.
 
-use crate::components::Alert;
+use crate::components::{Alert, OryLogOut};
 use crate::config::KRATOS_BROWSER_URL;
-use crate::helpers::field_message;
+use crate::helpers::{field_message, kratos_return_to};
 use crate::models::AlertVariant;
 use crate::{Configuration, Create};
 use dioxus::prelude::*;
@@ -29,11 +29,22 @@ enum Outcome {
   Failed,
 }
 
-/// The profile submission that moves the address. Kratos writes the
-/// submitted traits wholesale, so every other trait rides along unchanged.
+/// The profile submission that moves the address. Kratos writes the submitted
+/// traits wholesale, so the others ride along, but only those the identity
+/// schema still names: it refuses the whole change over a retired one.
 fn profile_body(flow: &SettingsFlow, email: &str) -> Value {
-  let mut traits = flow.identity.traits.clone().unwrap_or_else(|| json!({}));
-  traits["email"] = Value::from(email);
+  let stored = flow.identity.traits.clone().unwrap_or_default();
+  let mut traits = json!({ "email": email });
+  for key in ["phone", "marketing_emails"] {
+    if let Some(value) = stored.get(key) {
+      traits[key] = value.clone();
+    }
+  }
+  for key in ["first", "last"] {
+    if let Some(value) = stored["name"].get(key) {
+      traits["name"][key] = value.clone();
+    }
+  }
 
   let csrf_token = flow
     .ui
@@ -92,7 +103,10 @@ fn message_texts(messages: &Value) -> Vec<String> {
 
 /// Moves the signed-in identity's address through Kratos's settings flow.
 async fn change_address(email: &str) -> Outcome {
-  let Ok(flow) = create_browser_settings_flow(&Configuration::create(), None, None).await else {
+  let return_to = kratos_return_to(true);
+  let Ok(flow) =
+    create_browser_settings_flow(&Configuration::create(), return_to.as_deref(), None).await
+  else {
     return Outcome::Failed;
   };
 
@@ -213,6 +227,8 @@ pub fn WrongAddress() -> Element {
             Some(Outcome::Saved(_)) | None => rsx! {},
         }
       }
+      // Every other page sends this session back here.
+      div { class: "mt-4", OryLogOut {} }
     }
   }
 }
@@ -229,7 +245,8 @@ mod tests {
     "request_url": "http://kratos/self-service/settings/browser",
     "identity": {
       "id": "i1", "schema_id": "user", "schema_url": "http://kratos/schemas/user",
-      "traits": { "email": "old@example.com", "name": { "first": "A" }, "marketing_emails": true }
+      "traits": { "email": "old@example.com", "name": { "first": "A", "note": "x" },
+                  "marketing_emails": true, "subscribed": true }
     },
     "ui": {
       "action": "http://kratos/self-service/settings?flow=f1", "method": "POST",
@@ -246,7 +263,7 @@ mod tests {
   }"#;
 
   #[test]
-  fn the_submission_moves_the_address_and_keeps_every_other_trait() {
+  fn the_submission_moves_the_address_and_leaves_retired_traits_behind() {
     let flow: SettingsFlow = serde_json::from_str(FLOW).unwrap();
     assert_eq!(
       profile_body(&flow, "new@example.com"),
@@ -256,6 +273,33 @@ mod tests {
         "traits": { "email": "new@example.com", "name": { "first": "A" }, "marketing_emails": true }
       })
     );
+  }
+
+  // Kratos drops a stored trait the submission leaves out, so one added to the
+  // schema has to be added here too.
+  #[test]
+  fn the_submission_carries_every_trait_the_schema_names() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+      "../../../schemas/kratos/identity.user.schema.json"
+    ))
+    .unwrap();
+    let mut flow: SettingsFlow = serde_json::from_str(FLOW).unwrap();
+    let mut traits = json!({});
+    for (key, rule) in schema["properties"]["traits"]["properties"]
+      .as_object()
+      .unwrap()
+    {
+      match rule["properties"].as_object() {
+        Some(parts) => {
+          for part in parts.keys() {
+            traits[key][part] = json!("x");
+          }
+        }
+        None => traits[key] = json!("x"),
+      }
+    }
+    flow.identity.traits = Some(traits.clone());
+    assert_eq!(profile_body(&flow, "x")["traits"], traits);
   }
 
   #[test]

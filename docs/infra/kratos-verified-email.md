@@ -17,6 +17,8 @@ That page names the account's address and offers to change it, so a typo
 saved in settings does not lock the account. Kratos allows the change only
 within `privileged_session_max_age` of the last sign-in. After that the
 person has to write to support, and the address is corrected in the admin UI.
+The page also carries the sign-out button, since every other page sends that
+person back to it.
 
 The schema change in the same release refuses a signup on `pidgeiot.com` or a
 subdomain of it, except `staging-catch` and its `+tag` forms, which the staging
@@ -49,8 +51,10 @@ curl -s -X PATCH -H 'Content-Type: application/json' \
   http://127.0.0.1:4434/admin/identities/<id>
 ```
 
-The schema applies to stored identities on their next settings save, so list
-the addresses it would refuse:
+The schema applies to a stored identity on its next write: a settings save, or
+any admin `PUT` or `PATCH`, the one above included. Deactivating an account it
+refuses then answers 400 too, and only deleting it still works. List the
+addresses it would refuse, and settle them before copying it:
 
 ```sh
 curl -s 'http://127.0.0.1:4434/admin/identities?page_size=500' |

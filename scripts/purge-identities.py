@@ -272,6 +272,14 @@ def http(method, url, body=None, headers=None, follow=True):
     die(f"{method} {url.split('?')[0]} failed: {e}")
 
 
+def refusal(text):
+  """The reason in a Kratos error body."""
+  try:
+    return json.loads(text)["error"]["reason"]
+  except (ValueError, KeyError, TypeError):
+    return "no reason given"
+
+
 class Kratos:
   """The admin and public APIs, locally or through one multiplexed ssh hop."""
 
@@ -331,9 +339,9 @@ class Kratos:
   def mint_session(self, identity_id):
     """A one-time admin recovery link, spent once. Queues no mail.
 
-    The identity is first made usable, and by this run alone: an admin link proves no
-    address, dovecote refuses a session without a verified one, and Kratos gives a
-    deactivated identity no session at all.
+    The identity is first made usable: an admin link proves no address, dovecote refuses
+    a session without a verified one, and Kratos gives a deactivated identity no session
+    at all. Whoever reads mail at the address can still recover it until it is deleted.
     """
     url = f"{self.admin}/admin/identities/{identity_id}"
     status, _, text = self.call("GET", url)
@@ -350,19 +358,26 @@ class Kratos:
     # deactivation comes back with the identity. The password goes first, so no
     # sign-in with the old one can land after the sessions are ended.
     locked = {key: identity.get(key) for key in
-              ("schema_id", "traits", "state", "metadata_public", "metadata_admin")}
+              ("schema_id", "state", "metadata_public", "metadata_admin")}
+    # Kratos checks stored traits against today's schema on every write, so a
+    # retired one would refuse this. The address is all the run still needs.
+    locked["traits"] = {"email": identity["traits"]["email"]}
     locked["credentials"] = {"password": {"config": {"password": secrets.token_urlsafe(32)}}}
-    status = self.call("PUT", url, json.dumps(locked))[0]
+    status, _, text = self.call("PUT", url, json.dumps(locked))
     if status != 200:
-      die(f"replacing the password of {identity_id} -> HTTP {status}")
-    self.revoke_sessions(identity_id)
+      die(f"replacing the password of {identity_id} -> HTTP {status}: {refusal(text)}")
+    status = self.revoke_sessions(identity_id)
+    # 404 is how Kratos says there were none.
+    if status not in (204, 404):
+      die(f"ending the sessions of {identity_id} -> HTTP {status}; one left open would come "
+          "back with the identity")
     unlock = json.dumps([
       {"op": "replace", "path": "/state", "value": "active"},
       {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
     ])
-    status = self.call("PATCH", url, unlock)[0]
+    status, _, text = self.call("PATCH", url, unlock)
     if status != 200:
-      die(f"marking {identity_id} active and verified -> HTTP {status}")
+      die(f"marking {identity_id} active and verified -> HTTP {status}: {refusal(text)}")
     body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
     status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
     if status != 200:

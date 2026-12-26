@@ -51,6 +51,10 @@ pub fn SetSessionCookie(state: bool) -> Element {
           session.state.set(AuthState::Unauthenticated);
           nav.replace(Route::LoginFlow { flow: None });
         }
+        Adoption::Failed => {
+          session.state.set(AuthState::Unauthenticated);
+          nav.replace(Route::Index {});
+        }
       }
     } else {
       // state = false: Kratos redirect after logout.

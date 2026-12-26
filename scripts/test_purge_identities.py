@@ -6,7 +6,9 @@
 Pure functions only: nothing here opens a socket, a database or a shell.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -428,7 +430,7 @@ class RemoteShell(unittest.TestCase):
 class SessionMint(unittest.TestCase):
   """`Kratos.call` is stubbed; nothing here reaches a Kratos."""
 
-  def mint(self, identity):
+  def mint(self, identity, revoked=204, put=(200, "")):
     kratos = purge.Kratos.__new__(purge.Kratos)
     kratos.public, kratos.admin = "http://public", "http://admin"
     seen = []
@@ -439,13 +441,18 @@ class SessionMint(unittest.TestCase):
         return 200, [], json.dumps(identity)
       if method == "POST":
         return 200, [], json.dumps({"recovery_link": "https://x/self-service/recovery?token=t"})
+      if method == "DELETE":
+        return revoked, [], ""
+      if method == "PUT":
+        return put[0], [], put[1]
       return 200, [("Set-Cookie", "ory_kratos_session=c; Path=/")], ""
 
     kratos.call = stub
     return kratos.mint_session("i1"), seen
 
   def test_the_identity_is_locked_to_this_run_before_it_is_made_usable(self):
-    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive",
+    identity = {"schema_id": "user", "state": "inactive",
+                "traits": {"email": "a@b.co", "subscribed": True, "name": {"note": "x"}},
                 "metadata_admin": {"k": 1}, "credentials": {"password": {}}}
     cookie, seen = self.mint(identity)
     self.assertEqual(cookie, "c")
@@ -474,10 +481,26 @@ class SessionMint(unittest.TestCase):
       self.mint(identity)
 
   def test_a_passkey_on_an_account_already_in_use_changes_nothing(self):
-    identity = {"schema_id": "user", "traits": {}, "state": "active",
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "active",
                 "verifiable_addresses": [{"verified": True}],
                 "credentials": {"passkey": {}}}
     self.assertEqual(self.mint(identity)[0], "c")
+
+  def test_sessions_that_may_still_be_open_stop_the_run(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
+    self.assertEqual(self.mint(identity, revoked=404)[0], "c")
+    with self.assertRaises(SystemExit):
+      self.mint(identity, revoked=500)
+
+  def test_a_refused_write_says_what_kratos_refused(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
+    said = io.StringIO()
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+      self.mint(identity, put=(400, '{"error": {"reason": "not failed"}}'))
+    self.assertIn("HTTP 400: not failed", said.getvalue())
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+      self.mint(identity, put=(502, "<html>"))
+    self.assertIn("HTTP 502: no reason given", said.getvalue())
 
 
 class FailureResolution(unittest.TestCase):

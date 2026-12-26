@@ -3,6 +3,7 @@ use crate::models::AuthState;
 use crate::{Configuration, Create, Route, Session};
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
+use ory_kratos_client_wasm::apis::Error;
 use ory_kratos_client_wasm::apis::frontend_api::to_session;
 use ory_kratos_client_wasm::models::Session as KratosSession;
 
@@ -13,7 +14,11 @@ pub enum Adoption {
   /// A live session on an address nobody has verified. dovecote answers it
   /// 401, so the tab must not call itself signed in on it.
   Unverified,
+  /// Kratos holds no session for this browser, so signing in is what is left.
   NoSession,
+  /// No usable answer. A session may still exist, such as one waiting for its
+  /// second factor, and the login page would hand that one straight back.
+  Failed,
 }
 
 /// Brings this tab into its signed-in state from a session Kratos has
@@ -39,7 +44,7 @@ pub async fn adopt_kratos_session(mut session: Session) -> Adoption {
         // Nothing to write a hint from, and an authenticated shell with no
         // deadline would never notice the session ending.
         error!("Kratos returned a valid session, but missing expiry.");
-        return Adoption::NoSession;
+        return Adoption::Failed;
       };
 
       write_session_hint_cookie(&expires_at);
@@ -49,11 +54,10 @@ pub async fn adopt_kratos_session(mut session: Session) -> Adoption {
       session.state.set(AuthState::Authenticated);
       Adoption::Adopted
     }
+    Err(Error::ResponseError(res)) if res.status == 401 => Adoption::NoSession,
     Err(err) => {
-      // The redirect happened but the cookie was dropped, rejected, or
-      // never set.
       error!("Kratos session validation failed: {err:?}");
-      Adoption::NoSession
+      Adoption::Failed
     }
   }
 }
