@@ -84,6 +84,9 @@ Cloudflare may keep it for only 24 hours.\n";
 
 #[derive(Deserialize)]
 struct AccessLogPage {
+  /// Missing reads as `false`: an answer that does not claim success is not a quiet window.
+  #[serde(default)]
+  success: bool,
   /// Optional in Cloudflare's schema, so a quiet window may leave it out.
   result: Option<Vec<AccessLogin>>,
 }
@@ -156,6 +159,11 @@ async fn fetch_logins(
       ));
     }
     let page: AccessLogPage = resp.json().await?;
+    if !page.success {
+      return Err(Error::RustError(
+        "Access log read: the answer is not a success".into(),
+      ));
+    }
     Ok(page.result.unwrap_or_default())
   };
   let Either::Left((read, _)) = select(pin!(call), pin!(Delay::from(CF_CALL_TIMEOUT))).await else {
