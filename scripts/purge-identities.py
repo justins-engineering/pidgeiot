@@ -280,6 +280,18 @@ def refusal(text):
     return "no reason given"
 
 
+PASSKEY_HOLD = ("it holds a passkey, which the admin API cannot remove, so making it active and "
+                "verified would let its creator sign in; do that by hand if it is acceptable, "
+                "then run this again")
+
+
+def passkey_would_open(identity):
+  """Whether reactivating or verifying this identity hands it back to a passkey."""
+  usable = identity.get("state") == "active" and any(
+    a.get("verified") for a in identity.get("verifiable_addresses") or [])
+  return not usable and "passkey" in (identity.get("credentials") or {})
+
+
 class Kratos:
   """The admin and public APIs, locally or through one multiplexed ssh hop."""
 
@@ -336,6 +348,33 @@ class Kratos:
         headers.append((name.strip(), value.strip()))
     return int(head.strip().splitlines()[-1]), headers, text
 
+  def refuses_address(self, schema_id, email):
+    """Whether the schema Kratos runs today bars this address: ours, and no fixture's."""
+    status, _, text = self.call("GET", f"{self.public}/schemas/{schema_id}")
+    if status != 200:
+      die(f"reading the identity schema {schema_id} -> HTTP {status}")
+    rule = json.loads(text)["properties"]["traits"]["properties"]["email"].get("not")
+    if not rule:
+      return False
+    ours, fixture = rule["allOf"][0]["pattern"], rule["allOf"][1]["not"]["pattern"]
+    return bool(re.search(ours, email)) and not re.search(fixture, email)
+
+  def session_holds(self, identity_id):
+    """What would stop mint_session, asked while planning so one account cannot end a batch."""
+    status, _, text = self.call("GET", f"{self.admin}/admin/identities/{identity_id}")
+    if status == 404:
+      return ["Kratos no longer knows this identity, and its objects need its session"]
+    if status != 200:
+      die(f"reading {identity_id} -> HTTP {status}")
+    identity = json.loads(text)
+    holds = []
+    if passkey_would_open(identity):
+      holds.append(PASSKEY_HOLD)
+    if self.refuses_address(identity["schema_id"], identity["traits"]["email"]):
+      holds.append("the identity schema refuses this address, so Kratos takes no write that "
+                   "would open the account")
+    return holds
+
   def mint_session(self, identity_id):
     """A one-time admin recovery link, spent once. Queues no mail.
 
@@ -348,12 +387,8 @@ class Kratos:
     if status != 200:
       die(f"reading {identity_id} -> HTTP {status}")
     identity = json.loads(text)
-    usable = identity.get("state") == "active" and any(
-      a.get("verified") for a in identity.get("verifiable_addresses") or [])
-    if not usable and "passkey" in (identity.get("credentials") or {}):
-      die(f"{identity_id} holds a passkey, which the admin API cannot remove, so making it "
-          "active and verified would let its creator sign in; do that by hand if it is "
-          "acceptable, then run this again")
+    if passkey_would_open(identity):
+      die(f"{identity_id}: {PASSKEY_HOLD}")
     # Whoever made the account knows its password, and a session from before a
     # deactivation comes back with the identity. The password goes first, so no
     # sign-in with the old one can land after the sessions are ended.
@@ -1224,7 +1259,10 @@ def main(argv=None):
     with open(os.path.join(run_dir, "inventory", identity["id"] + ".json"), "w",
               encoding="utf-8") as fh:
       json.dump({"identity": identity, "inventories": inventories}, fh, indent=2)
-    plans.append(plan_identity(identity, inventories, options))
+    plan = plan_identity(identity, inventories, options)
+    if plan["steps"]:
+      plan["holds"].extend(kratos.session_holds(identity["id"]))
+    plans.append(plan)
 
   ready = [p for p in plans if not p["holds"]]
   held = len(plans) - len(ready)

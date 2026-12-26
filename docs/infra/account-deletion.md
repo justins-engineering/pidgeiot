@@ -64,7 +64,9 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    keeps only the address of the stored traits, because Kratos refuses to
    write one the identity schema has dropped. It also refuses an address the
    schema no longer accepts, so an account on our own domain that owns
-   anything goes before that schema does. One way in stays open: whoever
+   anything goes before that schema is live. The plan holds both kinds of
+   account, a passkey and a refused address, and the rest of the batch runs.
+   One way in stays open: whoever
    reads mail at the address can recover the account by code until step 8.
    Kratos derives the recovery address from the traits, so the run cannot
    take it away. A run that stops before step 8 leaves the identity active and verified, so

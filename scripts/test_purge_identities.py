@@ -486,6 +486,30 @@ class SessionMint(unittest.TestCase):
                 "credentials": {"passkey": {}}}
     self.assertEqual(self.mint(identity)[0], "c")
 
+  def holds(self, status=200, **identity):
+    """session_holds against the schema this repository ships."""
+    kratos = purge.Kratos.__new__(purge.Kratos)
+    kratos.public, kratos.admin = "http://public", "http://admin"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schemas", "kratos",
+                        "identity.user.schema.json")
+    with open(path, encoding="utf-8") as fh:
+      schema = fh.read()
+    full = {"schema_id": "user", "state": "inactive", "traits": {"email": "a@b.co"}, **identity}
+    kratos.call = lambda _method, url: \
+        (200, [], schema) if url == "http://public/schemas/user" else (status, [], json.dumps(full))
+    return kratos.session_holds("i1")
+
+  def test_what_would_stop_a_session_is_held_while_planning(self):
+    self.assertEqual(self.holds(), [])
+    self.assertEqual(self.holds(credentials={"passkey": {}}), [purge.PASSKEY_HOLD])
+    self.assertIn("no longer knows", self.holds(status=404)[0])
+
+  def test_an_address_the_schema_refuses_is_held_and_a_fixture_is_not(self):
+    for email in ("ops@pidgeiot.com", "Ops@Mail.PidgeIoT.com"):
+      self.assertIn("refuses this address", self.holds(traits={"email": email})[0])
+    for email in ("staging-catch+a1@pidgeiot.com", "ops@notpidgeiot.com"):
+      self.assertEqual(self.holds(traits={"email": email}), [])
+
   def test_sessions_that_may_still_be_open_stop_the_run(self):
     identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
     self.assertEqual(self.mint(identity, revoked=404)[0], "c")
