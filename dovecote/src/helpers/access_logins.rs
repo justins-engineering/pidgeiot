@@ -2,12 +2,13 @@
 //! every login it has not mailed before. Access guards the Kratos admin console, where one
 //! login can read or take over every account.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::access_logins::{AccessLogin, format_access_login_email};
 use serde::Deserialize;
 use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime};
+use time::{Duration, OffsetDateTime, UtcOffset};
 use tokio_postgres::{Client, types::Type};
 use worker::{Delay, Env, Error, Fetch, Method, Request, RequestInit, Result, console_error};
 
@@ -35,10 +36,14 @@ const MAX_LOOKBACK: Duration = Duration::hours(23);
 const LAST_READ: &str = "last read";
 
 const PATH: &str = "/access/logs/access_requests?direction=desc&limit=100&since=";
+const UNTIL: &str = "&until=";
 
-/// The smallest page the API's reference names. A read this long may have been cut short,
-/// whatever `limit` asked for.
+/// The smallest page the API's reference names. A page this long may have left older records
+/// out, whatever `limit` asked for.
 const FULL_PAGE: usize = 25;
+
+/// The most pages one run reads, which bounds its subrequests.
+const MAX_READS: usize = 10;
 
 /// Wait before the one retry of a failed read, so a lone network blip is not a notice.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
@@ -62,14 +67,14 @@ failing.\n",
 const CUT_SHORT: Notice = Notice {
   key: "cut short",
   subject: "[OPS] Admin login alerts may be missing logins",
-  text: "Cloudflare's Access log returned 25 or more records in one read. One read may not \
-hold them all, so a login may go unreported.\n\nRead the Access log in Cloudflare Zero \
-Trust. docs/infra/activity-alerts.md says how to narrow the read.\n\nThis notice repeats once \
-a day while reads stay this long.\n",
+  text: "Cloudflare's Access log held more records than one run reads, so a login may go \
+unreported.\n\nRead the Access log in Cloudflare Zero Trust. docs/infra/activity-alerts.md \
+says how to narrow the read.\n\nThis notice repeats once a day while the log stays this \
+busy.\n",
 };
 
-const CUT_SHORT_LINE: &str = "\nThe log returned 25 or more records, so older logins may be \
-missing here. Read the Access log in Cloudflare Zero Trust.\n";
+const CUT_SHORT_LINE: &str = "\nThe log held more records than one run reads, so older logins \
+may be missing here. Read the Access log in Cloudflare Zero Trust.\n";
 
 #[derive(Deserialize)]
 struct AccessLogPage {
@@ -108,9 +113,24 @@ async fn ensure_seen_table(client: &Client) -> Result<()> {
   Ok(())
 }
 
-/// Reads the Access log records newer than `since`.
-async fn fetch_logins(account: &str, token: &str, since: &str) -> Result<Vec<AccessLogin>> {
-  let url = [CF_API_BASE, account, PATH, since].concat();
+/// `at` in UTC to the whole second, the form `since` and `until` are sent in.
+fn log_time(at: OffsetDateTime) -> Result<String> {
+  at.to_offset(UtcOffset::UTC)
+    .replace_nanosecond(0)
+    .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+    .format(&Rfc3339)
+    .map_err(|e| Error::RustError(format!("Access log time: {e}")))
+}
+
+/// Reads one page of the Access log between `since` and `until`, newest first.
+async fn fetch_logins(
+  account: &str,
+  token: &str,
+  since: &str,
+  until: Option<&str>,
+) -> Result<Vec<AccessLogin>> {
+  let (label, until) = until.map_or(("", ""), |until| (UNTIL, until));
+  let url = [CF_API_BASE, account, PATH, since, label, until].concat();
   let bearer = ["Bearer ", token].concat();
   let mut init = RequestInit::default();
   init.with_method(Method::Get);
@@ -126,6 +146,52 @@ async fn fetch_logins(account: &str, token: &str, since: &str) -> Result<Vec<Acc
   }
   let page: AccessLogPage = resp.json().await?;
   Ok(page.result.unwrap_or_default())
+}
+
+/// Reads one page, once more after `RETRY_AFTER` when the read fails.
+async fn read_page(
+  account: &str,
+  token: &str,
+  since: &str,
+  until: Option<&str>,
+) -> Result<Vec<AccessLogin>> {
+  let read = fetch_logins(account, token, since, until).await;
+  if read.is_ok() {
+    return read;
+  }
+  Delay::from(RETRY_AFTER).await;
+  fetch_logins(account, token, since, until).await
+}
+
+/// Reads the log from `since` on. A full page is followed by a read of what is older, up to
+/// `MAX_READS` pages. The flag is set when records older than the last page were left unread.
+async fn read_window(account: &str, token: &str, since: &str) -> Result<(Vec<AccessLogin>, bool)> {
+  let mut logins: Vec<AccessLogin> = Vec::new();
+  let mut keys: HashSet<String> = HashSet::new();
+  let mut until: Option<OffsetDateTime> = None;
+  for _ in 0..MAX_READS {
+    let before = until.map(log_time).transpose()?;
+    let page = read_page(account, token, since, before.as_deref()).await?;
+    let full = page.len() >= FULL_PAGE;
+    let oldest = page.iter().filter_map(AccessLogin::created).min();
+    // Pages share their boundary second, so a record can come back twice.
+    logins.extend(
+      page
+        .into_iter()
+        .filter(|login| login.key().is_none_or(|key| keys.insert(key))),
+    );
+    if !full {
+      return Ok((logins, false));
+    }
+    // Whether `until` takes in its own second is not documented, so ask from a second later.
+    let next = oldest.map(|at| at.replace_nanosecond(0).unwrap_or(at) + Duration::SECOND);
+    let Some(next) = next.filter(|next| until.is_none_or(|until| *next < until)) else {
+      // A page with no time, or one that fills its second, has no older page to ask for.
+      return Ok((logins, true));
+    };
+    until = Some(next);
+  }
+  Ok((logins, true))
 }
 
 /// Frees fault notices' daily slots, so a fault that starts again is mailed at once.
@@ -247,8 +313,8 @@ async fn mail_logins(
 
 /// Mails ops the Access logins no earlier run mailed, allowed or blocked, as one email. Every
 /// Access application on the account is covered. Each run reads on from the last read that
-/// worked, so logins made during an outage are mailed after it. A read that fails, or one long
-/// enough to have been cut short, is mailed too, once a day.
+/// worked, so logins made during an outage are mailed after it. A read that fails, or a log
+/// with more records than one run reads, is mailed too, once a day.
 ///
 /// Does nothing where `OPS_ALERT_EMAIL`, the account var or the token secret is unset.
 pub async fn report_access_logins(env: &Env) -> Result<()> {
@@ -271,20 +337,10 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
   ensure_seen_table(&client).await?;
   let now = OffsetDateTime::now_utc();
   let from = last_read(&client).await?.unwrap_or(now) - LOOKBACK;
-  let since = from
-    .max(now - MAX_LOOKBACK)
-    .replace_nanosecond(0)
-    .unwrap_or(OffsetDateTime::UNIX_EPOCH)
-    .format(&Rfc3339)
-    .map_err(|e| Error::RustError(format!("Access log since: {e}")))?;
+  let since = log_time(from.max(now - MAX_LOOKBACK))?;
 
-  let mut read = fetch_logins(&account, &token, &since).await;
-  if read.is_err() {
-    Delay::from(RETRY_AFTER).await;
-    read = fetch_logins(&account, &token, &since).await;
-  }
-  let mut logins = match read {
-    Ok(logins) => logins,
+  let (mut logins, cut_short) = match read_window(&account, &token, &since).await {
+    Ok(read) => read,
     Err(e) => {
       if let Err(notice) = send_notice(env, &client, &recipient, &READ_FAILED).await {
         console_error!("Access log failure notice failed: {notice}");
@@ -293,7 +349,6 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
     }
   };
 
-  let cut_short = logins.len() >= FULL_PAGE;
   let ended: &[&str] = if cut_short {
     &[READ_FAILED.key]
   } else {
