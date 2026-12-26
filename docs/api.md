@@ -4930,9 +4930,11 @@ Body is `capsules::SignupHookPayload`:
 - `200 ignored` where `OPS_ALERT_EMAIL` is unset (staging and dev), since no digest is sent
   there. Nothing is stored.
 - `400` for a body that is not a valid payload. An odd `email` is not refused: it is stored as
-  one line of at most 320 bytes, so no address is a way to register unseen.
+  one line of at most 320 bytes, so an odd address does not keep an account out of the digest.
 - `403` for a missing, wrong or unconfigured secret. **Never `401`**.
 - `500` if the write fails. The hook ignores the response, so the registration still succeeds.
+  Kratos retries twice, and after that the account is in no digest.
+  `docs/infra/activity-alerts.md` says how to list what an outage missed.
 
 ### ThingSpace NIDD callbacks
 
