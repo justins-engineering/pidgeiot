@@ -285,11 +285,14 @@ PASSKEY_HOLD = ("it holds a passkey, which the admin API cannot remove, so makin
                 "then run this again")
 
 
-def passkey_would_open(identity):
-  """Whether reactivating or verifying this identity hands it back to a passkey."""
-  usable = identity.get("state") == "active" and any(
+def usable(identity):
+  """Active with a verified address: dovecote takes its session as it stands."""
+  return identity.get("state") == "active" and any(
     a.get("verified") for a in identity.get("verifiable_addresses") or [])
-  return not usable and "passkey" in (identity.get("credentials") or {})
+
+
+def holds_passkey(identity):
+  return "passkey" in (identity.get("credentials") or {})
 
 
 class Kratos:
@@ -367,8 +370,10 @@ class Kratos:
     if status != 200:
       die(f"reading {identity_id} -> HTTP {status}")
     identity = json.loads(text)
+    if usable(identity):
+      return []
     holds = []
-    if passkey_would_open(identity):
+    if holds_passkey(identity):
       holds.append(PASSKEY_HOLD)
     if self.refuses_address(identity["schema_id"], identity["traits"]["email"]):
       holds.append("the identity schema refuses this address, so Kratos takes no write that "
@@ -376,19 +381,40 @@ class Kratos:
     return holds
 
   def mint_session(self, identity_id):
-    """A one-time admin recovery link, spent once. Queues no mail.
-
-    The identity is first made usable: an admin link proves no address, dovecote refuses
-    a session without a verified one, and Kratos gives a deactivated identity no session
-    at all. Whoever reads mail at the address can still recover it until it is deleted.
-    """
-    url = f"{self.admin}/admin/identities/{identity_id}"
-    status, _, text = self.call("GET", url)
+    """A one-time admin recovery link, spent once. Queues no mail."""
+    status, _, text = self.call("GET", f"{self.admin}/admin/identities/{identity_id}")
     if status != 200:
       die(f"reading {identity_id} -> HTTP {status}")
     identity = json.loads(text)
-    if passkey_would_open(identity):
+    if not usable(identity):
+      self.open_identity(identity_id, identity)
+    body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
+    status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
+    if status != 200:
+      die(f"recovery link for {identity_id} -> HTTP {status}")
+    link = json.loads(text)["recovery_link"]
+    parts = urllib.parse.urlsplit(link)
+    base = urllib.parse.urlsplit(self.public)
+    # Spend it against the loopback listener: the token then never crosses
+    # the tunnel and never lands in an edge log.
+    spend = urllib.parse.urlunsplit((base.scheme, base.netloc, parts.path,
+                                     parts.query, parts.fragment))
+    status, headers, _ = self.call("GET", spend, follow=False)
+    for name, value in headers:
+      if name.lower() == "set-cookie" and value.startswith("ory_kratos_session="):
+        return value.split(";", 1)[0].split("=", 1)[1]
+    die(f"recovery for {identity_id} answered HTTP {status} with no session cookie")
+
+  def open_identity(self, identity_id, identity):
+    """Make an unusable identity usable, for this run and not for whoever created it.
+
+    An admin link proves no address, dovecote refuses a session without a verified one,
+    and Kratos gives a deactivated identity no session at all. Whoever reads mail at the
+    address can still recover the account until it is deleted.
+    """
+    if holds_passkey(identity):
       die(f"{identity_id}: {PASSKEY_HOLD}")
+    url = f"{self.admin}/admin/identities/{identity_id}"
     # Whoever made the account knows its password, and a session from before a
     # deactivation comes back with the identity. The password goes first, so no
     # sign-in with the old one can land after the sessions are ended.
@@ -413,22 +439,6 @@ class Kratos:
     status, _, text = self.call("PATCH", url, unlock)
     if status != 200:
       die(f"marking {identity_id} active and verified -> HTTP {status}: {refusal(text)}")
-    body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
-    status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
-    if status != 200:
-      die(f"recovery link for {identity_id} -> HTTP {status}")
-    link = json.loads(text)["recovery_link"]
-    parts = urllib.parse.urlsplit(link)
-    base = urllib.parse.urlsplit(self.public)
-    # Spend it against the loopback listener: the token then never crosses
-    # the tunnel and never lands in an edge log.
-    spend = urllib.parse.urlunsplit((base.scheme, base.netloc, parts.path,
-                                     parts.query, parts.fragment))
-    status, headers, _ = self.call("GET", spend, follow=False)
-    for name, value in headers:
-      if name.lower() == "set-cookie" and value.startswith("ory_kratos_session="):
-        return value.split(";", 1)[0].split("=", 1)[1]
-    die(f"recovery for {identity_id} answered HTTP {status} with no session cookie")
 
   def revoke_sessions(self, identity_id):
     return self.call("DELETE", f"{self.admin}/admin/identities/{identity_id}/sessions")[0]

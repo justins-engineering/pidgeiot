@@ -480,11 +480,15 @@ class SessionMint(unittest.TestCase):
     with self.assertRaises(SystemExit):
       self.mint(identity)
 
-  def test_a_passkey_on_an_account_already_in_use_changes_nothing(self):
-    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "active",
+  def test_an_account_already_in_use_is_entered_without_a_write(self):
+    # Kratos refuses any write to this address, so one would end the run.
+    identity = {"schema_id": "user", "traits": {"email": "ops@pidgeiot.com"}, "state": "active",
                 "verifiable_addresses": [{"verified": True}],
                 "credentials": {"passkey": {}}}
-    self.assertEqual(self.mint(identity)[0], "c")
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
+    self.assertEqual([m for m, _, _ in seen], ["GET", "POST", "GET"])
+    self.assertEqual(self.holds(**identity), [])
 
   def holds(self, status=200, **identity):
     """session_holds against the schema this repository ships."""

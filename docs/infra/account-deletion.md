@@ -54,23 +54,28 @@ Proving it afterwards would be reporting a problem one step too late to fix.
 4. **Mint a session** — an admin recovery link, spent once against the
    loopback listener. It queues no mail and needs no password. One mint
    covers both API hosts, and a resumed run always mints a fresh one: the
-   token is single-use. The run first replaces the identity's password with a
-   random one, ends its sessions, and marks it active and its address
-   verified. An admin link proves no address, dovecote refuses a session
-   without a verified one, and Kratos gives a deactivated identity no
-   session. The password goes first so that whoever made the account cannot
-   sign in while the run has it open. A passkey cannot be removed through the
-   admin API, so the run refuses to open an account that holds one. The run
-   keeps only the address of the stored traits, because Kratos refuses to
-   write one the identity schema has dropped. It also refuses an address the
-   schema no longer accepts, so an account on our own domain that owns
-   anything goes before that schema is live. The plan holds both kinds of
-   account, a passkey and a refused address, and the rest of the batch runs.
-   One way in stays open: whoever
-   reads mail at the address can recover the account by code until step 8.
-   Kratos derives the recovery address from the traits, so the run cannot
-   take it away. A run that stops before step 8 leaves the identity active and verified, so
-   deactivate it again by hand if it was deactivated on purpose.
+   token is single-use.
+
+   An identity that is active with a verified address is entered as it
+   stands. Any other is opened first, because an admin link proves no
+   address, dovecote refuses a session without a verified one, and Kratos
+   gives a deactivated identity no session. The run replaces its password
+   with a random one, ends its sessions, and marks it active and verified.
+   The password goes first so that whoever made the account cannot sign in
+   while the run has it open. Of the stored traits only the address is kept,
+   because Kratos refuses to write one the identity schema has dropped.
+
+   The plan holds two kinds of account it cannot open, and the rest of the
+   batch runs. One holds a passkey, which the admin API cannot remove. The
+   other has an address the schema no longer accepts, so a deactivated or
+   unverified account on our own domain that owns anything goes before that
+   schema is live.
+
+   One way in stays open: whoever reads mail at the address can recover the
+   account by code until step 8. Kratos derives the recovery address from the
+   traits, so the run cannot take it away. A run that stops before step 8
+   leaves the identity active and verified, so deactivate it again by hand if
+   it was deactivated on purpose.
 5. **Delete through the product's own routes**, in this order, because each
    step is a precondition of the next: pigeons (the only thing that empties a
    Durable Object) → flocks, which must be empty → alerts → `DELETE /errors`
