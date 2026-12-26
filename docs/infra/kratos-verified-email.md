@@ -63,6 +63,26 @@ curl -s -X PATCH -H 'Content-Type: application/json' \
   http://127.0.0.1:4434/admin/identities/<id>
 ```
 
+Kratos checks every stored trait on an admin write, so this command and the next
+answer 400 for an account that still stores a key the schema dropped, such as
+`subscribed`. List those accounts and the keys in the way:
+
+```sh
+curl -s 'http://127.0.0.1:4434/admin/identities?page_size=500' |
+  jq -r '.[]
+    | [ (.traits | keys[] | select(IN("email", "phone", "name", "marketing_emails") | not)
+          | "/traits/" + .),
+        (.traits.name // {} | keys[] | select(IN("first", "last") | not)
+          | "/traits/name/" + .) ] as $dropped
+    | select($dropped != [])
+    | [.id, .traits.email, ($dropped | join(" "))] | @tsv'
+```
+
+For an account on that list, put `{"op":"remove","path":"<key>"}` first in the
+same patch, once per key. Leave it out for any other account, because removing
+a key that is not there is an error. Verifying by mailed code and
+signing in are not affected by such a key.
+
 Verify these by hand first, because nothing mails them a code:
 
 - A standing fixture the e2e suites re-enter with an admin recovery link. An
