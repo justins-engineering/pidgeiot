@@ -33,10 +33,10 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
             // accepted the flow reaches `passed_challenge`, and its UI is
             // just a success message plus a manual "Continue" anchor to the
             // after-verification return URL (/session/local?state=true).
-            // Follow that transition automatically — the SPA is expected to
-            // consume it, not render it — so verifying lands on the login
-            // form, or on the dashboard for someone already signed in, with
-            // no extra click. The success page still renders momentarily
+            // Follow that transition automatically, because the SPA is
+            // expected to consume it, not render it. Verifying then lands on
+            // the login form, or on the dashboard for someone already signed
+            // in, with no extra click. The success page still renders momentarily
             // below while the browser navigates.
             if res.state.as_ref().and_then(|s| s.as_str()) == Some("passed_challenge")
               && let Some(href) = continue_anchor_href(&res.ui)
