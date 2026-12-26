@@ -490,6 +490,27 @@ class SessionMint(unittest.TestCase):
     self.assertEqual([m for m, _, _ in seen], ["GET", "POST", "GET"])
     self.assertEqual(self.holds(**identity), [])
 
+  def test_a_second_factor_is_removed_before_the_link_is_spent(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co", "subscribed": True},
+                "state": "active", "verifiable_addresses": [{"verified": True}],
+                "credentials": {"password": {}, "passkey": {}, "totp": {}, "lookup_secret": {}}}
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
+    url = "http://admin/admin/identities/i1"
+    self.assertEqual([(m, u) for m, u, _ in seen], [
+      ("GET", url),
+      ("PATCH", url),
+      ("DELETE", url + "/credentials/totp"),
+      ("DELETE", url + "/credentials/lookup_secret"),
+      ("POST", "http://admin/admin/recovery/link"),
+      ("GET", "http://public/self-service/recovery"),
+    ])
+    self.assertEqual(json.loads(seen[1][2]), [
+      {"op": "replace", "path": "/traits", "value": {"email": "a@b.co"}}])
+    self.assertEqual(self.holds(**identity), [])
+    ours = {**identity, "traits": {"email": "ops@pidgeiot.com"}}
+    self.assertIn("refuses this address", self.holds(**ours)[0])
+
   def holds(self, status=200, **identity):
     """session_holds against the schema this repository ships."""
     kratos = purge.Kratos.__new__(purge.Kratos)

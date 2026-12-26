@@ -295,6 +295,11 @@ def holds_passkey(identity):
   return "passkey" in (identity.get("credentials") or {})
 
 
+def second_factors(identity):
+  """What Kratos would ask for on top of a recovery link before whoami answers."""
+  return [kind for kind in ("totp", "lookup_secret") if kind in (identity.get("credentials") or {})]
+
+
 class Kratos:
   """The admin and public APIs, locally or through one multiplexed ssh hop."""
 
@@ -370,10 +375,10 @@ class Kratos:
     if status != 200:
       die(f"reading {identity_id} -> HTTP {status}")
     identity = json.loads(text)
-    if usable(identity):
+    if usable(identity) and not second_factors(identity):
       return []
     holds = []
-    if holds_passkey(identity):
+    if holds_passkey(identity) and not usable(identity):
       holds.append(PASSKEY_HOLD)
     if self.refuses_address(identity["schema_id"], identity["traits"]["email"]):
       holds.append("the identity schema refuses this address, so Kratos takes no write that "
@@ -388,6 +393,8 @@ class Kratos:
     identity = json.loads(text)
     if not usable(identity):
       self.open_identity(identity_id, identity)
+    if second_factors(identity):
+      self.drop_second_factors(identity_id, identity)
     body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
     status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
     if status != 200:
@@ -439,6 +446,20 @@ class Kratos:
     status, _, text = self.call("PATCH", url, unlock)
     if status != 200:
       die(f"marking {identity_id} active and verified -> HTTP {status}: {refusal(text)}")
+
+  def drop_second_factors(self, identity_id, identity):
+    """A recovery link is one factor, and dovecote is refused a session that still owes another."""
+    url = f"{self.admin}/admin/identities/{identity_id}"
+    # Removing a credential checks the stored traits too, so a retired one goes first.
+    traits = {"email": identity["traits"]["email"]}
+    status, _, text = self.call("PATCH", url, json.dumps(
+      [{"op": "replace", "path": "/traits", "value": traits}]))
+    if status != 200:
+      die(f"trimming the traits of {identity_id} -> HTTP {status}: {refusal(text)}")
+    for kind in second_factors(identity):
+      status, _, text = self.call("DELETE", f"{url}/credentials/{kind}")
+      if status not in (204, 404):
+        die(f"removing the {kind} of {identity_id} -> HTTP {status}: {refusal(text)}")
 
   def revoke_sessions(self, identity_id):
     return self.call("DELETE", f"{self.admin}/admin/identities/{identity_id}/sessions")[0]

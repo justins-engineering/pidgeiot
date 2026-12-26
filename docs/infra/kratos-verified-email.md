@@ -130,7 +130,15 @@ global list otherwise. If production has a list under `login.after.password`,
              - *consent_registration_hook_entry
 -            - hook: session
              - hook: show_verification_ui
++        passkey:
++          hooks:
++            - *consent_registration_hook_entry
++            - hook: show_verification_ui
 ```
+
+Without the `passkey` list, someone who signs up with a passkey lands on the
+login page and never sees where to enter the code. Kratos does not accept
+`show_verification_ui` in the global list.
 
 ```diff
      settings:
