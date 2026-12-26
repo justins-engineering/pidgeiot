@@ -10,9 +10,9 @@
 -- dovecote_staging and the staging OWNER TO line instead.
 SET ROLE dovecote;
 
--- `key` is the login's Ray ID and time, nothing about the person, or `read failed` for the
--- daily notice that the log cannot be read. Rows older than a day are swept, since a run only
--- reads the last 15 minutes of the log.
+-- `key` is the login's Ray ID and time, nothing about the person, or the name of a fault
+-- notice (`read failed`, `cut short`) mailed at most once a day. Rows older than a day are
+-- swept, since a run only reads the last 15 minutes of the log.
 CREATE TABLE IF NOT EXISTS access_logins_seen (
   key TEXT PRIMARY KEY,
   at TIMESTAMPTZ NOT NULL DEFAULT now()

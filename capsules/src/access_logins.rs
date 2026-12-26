@@ -32,6 +32,15 @@ impl AccessLogin {
     .concat()
   }
 
+  /// Whether a person logged in. A service token or another non-identity event carries no
+  /// user email.
+  pub fn has_identity(&self) -> bool {
+    self
+      .user_email
+      .as_deref()
+      .is_some_and(|email| !email.trim().is_empty())
+  }
+
   fn outcome(&self) -> &'static str {
     match self.allowed {
       Some(true) => "Login",
@@ -101,6 +110,18 @@ mod tests {
       ip_address: Some("203.0.113.7".to_string()),
       ray_id: Some("8f2c1d".to_string()),
       user_email: Some("owner@example.com".to_string()),
+    }
+  }
+
+  #[test]
+  fn a_record_without_a_user_email_is_not_a_login() {
+    assert!(login(true).has_identity());
+    for user_email in [None, Some("  ".to_string())] {
+      let token = AccessLogin {
+        user_email,
+        ..login(true)
+      };
+      assert!(!token.has_identity());
     }
   }
 

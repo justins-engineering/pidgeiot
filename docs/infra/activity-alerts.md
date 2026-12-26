@@ -13,9 +13,9 @@ everywhere but production.
 None of them mails or stores a visitor's address. The privacy policy keeps addresses in web
 logs for 7 days, and the alerts stay inside that: a feedback alert names the Cloudflare Ray
 ID, which finds the request and its address in the Worker's logs. The Access login alert does
-name an address, the one that logged in to our own admin console. That is ours or an
-intruder's, never a customer's, and Cloudflare keeps it in the Access log for six months
-either way.
+name an address, the one that logged in to one of our own Access applications. That is ours
+or an intruder's, never a customer's, and Cloudflare keeps it in the Access log for six
+months either way.
 
 ## New accounts
 
@@ -91,27 +91,49 @@ log on every run and mails each login it has not mailed before, allowed or block
 (`helpers/access_logins.rs`). `access_logins_seen` holds the Ray ID and time of each mailed
 login for a day.
 
-One read returns at most 100 records. An email built from a full read says older logins may be
-missing, because a run of blocked attempts could otherwise push a real login out of it. When
-the read itself fails, for a dead token or a changed API, ops gets "Admin login alerts are not
-working" once a day until it succeeds.
+The read is not narrowed to one application, so a login to any Access application on the
+account is mailed, staging included. The email names the application. A record with no user
+email is a service token or another non-identity event and is dropped.
 
 A code that is requested and never entered is not a login. Whether Access logs it is
 unconfirmed, so treat the code email itself as the sign of it.
+
+Two faults are mailed too, each at most once a day while it lasts:
+
+- "Admin login alerts are not working" when the read fails twice in one run, for a dead token
+  or a changed API. A read that works again clears it, so the next failure is mailed at once.
+- "Admin login alerts may be missing logins" when a read returns 25 or more records. 25 is the
+  smallest page the API's reference names, and a read that long may have dropped older
+  records. If service tokens or another application fill the log, narrow the read in `PATH`
+  with the filters the check below confirms.
 
 ### Setup
 
 1. In the Cloudflare dashboard, create an API token with the account permission
    "Access: Audit Logs Read" and nothing else.
-2. Store it as the Worker secret:
+2. Read the log once with it. The alert was built from Cloudflare's published schema and has
+   not run against the live API, so this read is the check that it fits. With the token and the
+   account id in your shell as `CF_ACCESS_LOG_TOKEN` and `ACCOUNT_ID`:
+
+   ```sh
+   curl -s -H "Authorization: Bearer $CF_ACCESS_LOG_TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/access/logs/access_requests?direction=desc&limit=100" |
+     jq '{success, records: (.result | length), apps: ([.result[]?.app_domain] | unique),
+          no_user_email: ([.result[]? | select((.user_email // "") == "")] | length)}'
+   ```
+
+   `success` must be `true`. `apps` are the applications the alert will report. More than 25
+   `records` shows `limit=100` is honoured. A large `no_user_email` count means service tokens
+   are filling the log, which is the case for narrowing the read.
+3. Store the token as the Worker secret:
 
    ```sh
    cd dovecote && bunx wrangler secret put CF_ACCESS_LOG_TOKEN
    ```
 
-3. Check that `ACCESS_LOG_ACCOUNT_ID` in `dovecote/wrangler.toml` is the account that holds
+4. Check that `ACCESS_LOG_ACCOUNT_ID` in `dovecote/wrangler.toml` is the account that holds
    the Zero Trust organization.
-4. Apply `infra/migrations/2026-12-25-access-logins-seen.sql`, or let the first run create the
+5. Apply `infra/migrations/2026-12-25-access-logins-seen.sql`, or let the first run create the
    table, and deploy dovecote.
 
 To check it, log in to the admin console. The email arrives after the next cron run. Until
