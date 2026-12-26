@@ -5559,8 +5559,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     .post_async("/feedback", |mut req, ctx: RouteContext<()>| async move {
       let cors = build_cors(&ctx.env, &req);
 
-      // Every accepted post is one email to ops, so the limiter is what keeps a script from
-      // burying the inbox. The key is checked and discarded. Over the limit is 429, never 401,
+      // Every accepted post is one email to ops. The limiter slows one address and does not
+      // bound the inbox. The key is checked and discarded. Over the limit is 429, never 401,
       // which signs the dashboard out. A limiter fault fails open.
       let client_ip = req.headers().get("CF-Connecting-IP").ok().flatten();
       match ctx.env.rate_limiter("FEEDBACK_LIMITER") {

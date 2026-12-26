@@ -80,7 +80,8 @@ To find the caller's address, search the dovecote Worker's logs for the Ray ID w
 days. The route logs the address on the same line.
 
 The route also takes 5 posts a minute per address (`FEEDBACK_LIMITER`), since each accepted
-post is an email. No setup beyond the deploy.
+post is an email. That slows one address and does not bound the inbox, because a caller that
+changes address gets a fresh allowance. No setup beyond the deploy.
 
 ## Cloudflare Access logins
 
