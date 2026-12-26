@@ -36,9 +36,32 @@ curl -s 'http://127.0.0.1:4434/admin/identities?page_size=500' |
 
 One page holds 500 identities. Past that, follow the `Link` header.
 
-Nobody on the list is locked out. At the next sign-in Kratos mails a code and
-shows the verification page, and a session that is already open is sent there
-by the dashboard. Password recovery by mail also verifies the address.
+Anyone on the list who reads mail at their address gets back in alone. At the
+next sign-in Kratos mails a code and shows the verification page, and a session
+that is already open is sent there by the dashboard. Password recovery by mail
+also verifies the address.
+
+Someone whose stored address is wrong is locked out, because the code goes to
+another mailbox. Read the list for typos, and check anyone in a paying or
+comped org first. In the production dovecote database, with the ids from the
+list:
+
+```sql
+SELECT m.user_id, m.role, o.name, o.subscription_status, o.comp_plan
+  FROM organization_members m JOIN organizations o ON o.id = m.org_id
+ WHERE m.user_id IN ('<id>', '<id>')
+   AND (o.stripe_customer_id IS NOT NULL OR o.comp_plan IS NOT NULL);
+```
+
+Confirm the right address with the person, then correct it before the change
+goes live. They sign in with the new address from then on, and the next sign-in
+mails its code there.
+
+```sh
+curl -s -X PATCH -H 'Content-Type: application/json' \
+  -d '[{"op":"replace","path":"/traits/email","value":"<address>"}]' \
+  http://127.0.0.1:4434/admin/identities/<id>
+```
 
 Verify these by hand first, because nothing mails them a code:
 
