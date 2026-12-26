@@ -794,6 +794,25 @@ fn kratos_hook_authorized(req: &Request, env: &Env) -> bool {
   true
 }
 
+/// Whether `key` has spent its `FEEDBACK_LIMITER` allowance. A limiter fault is logged and
+/// counts as under the limit, so it never refuses feedback.
+async fn feedback_over_limit(env: &Env, key: String) -> bool {
+  let Ok(limiter) = env
+    .rate_limiter("FEEDBACK_LIMITER")
+    .inspect_err(|e| console_error!("feedback: rate limiter binding unavailable: {e}"))
+  else {
+    return false;
+  };
+  let Ok(outcome) = limiter
+    .limit(key)
+    .await
+    .inspect_err(|e| console_error!("feedback: rate limiter check failed: {e}"))
+  else {
+    return false;
+  };
+  !outcome.success
+}
+
 /// Kratos's after-registration hook: queues the new account for the next signup digest.
 /// Refuses with 403, never 401, which signs the dashboard out.
 async fn internal_signup_record(
@@ -5549,17 +5568,10 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       // bound the inbox. The key is checked and discarded. Over the limit is 429, never 401,
       // which signs the dashboard out. A limiter fault fails open.
       let client_ip = req.headers().get("CF-Connecting-IP").ok().flatten();
-      match ctx.env.rate_limiter("FEEDBACK_LIMITER") {
-        Ok(limiter) => match limiter.limit(client_ip.clone().unwrap_or_default()).await {
-          Ok(outcome) if !outcome.success => {
-            return Response::error("Too Many Requests", 429)
-              .unwrap()
-              .with_cors(&cors);
-          }
-          Ok(_) => {}
-          Err(e) => console_error!("feedback: rate limiter check failed (failing open): {e}"),
-        },
-        Err(e) => console_error!("feedback: rate limiter binding unavailable (failing open): {e}"),
+      if feedback_over_limit(&ctx.env, client_ip.clone().unwrap_or_default()).await {
+        return Response::error("Too Many Requests", 429)
+          .unwrap()
+          .with_cors(&cors);
       }
 
       let is_json = req
