@@ -10,6 +10,8 @@ use crate::email::inline;
 /// optional, and the timestamp stays the string it sent.
 #[derive(Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct AccessLogin {
+  /// The event, `login` or `logout`.
+  pub action: Option<String>,
   pub allowed: Option<bool>,
   /// The Access application's hostname.
   pub app_domain: Option<String>,
@@ -33,13 +35,18 @@ impl AccessLogin {
     Some([ray_id, " ", created_at].concat())
   }
 
-  /// Whether a person logged in. A service token or another non-identity event carries no
-  /// user email.
-  pub fn has_identity(&self) -> bool {
-    self
+  /// Whether a person logged in or tried to. A service token or another non-identity event
+  /// carries no user email, and a logout is not a login.
+  pub fn is_login(&self) -> bool {
+    let logout = self
+      .action
+      .as_deref()
+      .is_some_and(|action| action.eq_ignore_ascii_case("logout"));
+    let identity = self
       .user_email
       .as_deref()
-      .is_some_and(|email| !email.trim().is_empty())
+      .is_some_and(|email| !email.trim().is_empty());
+    identity && !logout
   }
 
   fn outcome(&self) -> &'static str {
@@ -104,6 +111,7 @@ mod tests {
 
   fn login(allowed: bool) -> AccessLogin {
     AccessLogin {
+      action: Some("login".to_string()),
       allowed: Some(allowed),
       app_domain: Some("kratos-admin.pidgeiot.com".to_string()),
       connection: Some("onetimepin".to_string()),
@@ -116,14 +124,26 @@ mod tests {
 
   #[test]
   fn a_record_without_a_user_email_is_not_a_login() {
-    assert!(login(true).has_identity());
+    assert!(login(true).is_login());
     for user_email in [None, Some("  ".to_string())] {
       let token = AccessLogin {
         user_email,
         ..login(true)
       };
-      assert!(!token.has_identity());
+      assert!(!token.is_login());
     }
+  }
+
+  #[test]
+  fn a_logout_is_not_a_login_and_any_other_action_is_reported() {
+    let with = |action: Option<&str>| AccessLogin {
+      action: action.map(str::to_string),
+      ..login(true)
+    };
+    assert!(!with(Some("logout")).is_login());
+    assert!(!with(Some("Logout")).is_login());
+    assert!(with(None).is_login());
+    assert!(with(Some("something new")).is_login());
   }
 
   #[test]

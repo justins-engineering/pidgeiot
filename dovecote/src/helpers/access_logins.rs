@@ -188,32 +188,32 @@ async fn mark_read(client: &Client, at: OffsetDateTime) -> Result<()> {
   Ok(())
 }
 
-/// Keeps the logins no earlier run mailed and records them as mailed. One statement decides,
-/// so two overlapping runs cannot both mail one. A login with no key is always kept.
-async fn claim_fresh(client: &Client, logins: Vec<AccessLogin>) -> Result<Vec<AccessLogin>> {
+/// Keeps the logins no earlier run recorded as mailed. A login with no key is always kept.
+async fn unmailed(client: &Client, logins: Vec<AccessLogin>) -> Result<Vec<AccessLogin>> {
   let keys: Vec<String> = logins.iter().filter_map(AccessLogin::key).collect();
-  let mut fresh = Vec::new();
-  if !keys.is_empty() {
-    let rows = client
-      .query_typed(
-        "INSERT INTO access_logins_seen (key) SELECT DISTINCT unnest($1::text[])
-         ON CONFLICT (key) DO NOTHING RETURNING key;",
-        &[(&keys, Type::TEXT_ARRAY)],
-      )
-      .await
-      .map_err(|e| Error::RustError(format!("Access login claim: {e}")))?;
-    fresh = rows.iter().map(|row| row.get::<_, String>("key")).collect();
+  if keys.is_empty() {
+    return Ok(logins);
   }
+  // `now()` keeps the read out of Hyperdrive's query cache, which would mail a login twice.
+  let rows = client
+    .query_typed(
+      "SELECT key, now() AS read_at FROM access_logins_seen WHERE key = ANY($1);",
+      &[(&keys, Type::TEXT_ARRAY)],
+    )
+    .await
+    .map_err(|e| Error::RustError(format!("Access login seen read: {e}")))?;
+  let seen: Vec<String> = rows.iter().map(|row| row.get("key")).collect();
   Ok(
     logins
       .into_iter()
-      .filter(|login| login.key().is_none_or(|key| fresh.contains(&key)))
+      .filter(|login| login.key().is_none_or(|key| !seen.contains(&key)))
       .collect(),
   )
 }
 
-/// Mails ops the logins in `fresh`. A failed send forgets their claim, so the next run mails
-/// them again.
+/// Mails ops the logins in `fresh`, then records them as mailed. Recorded only after the
+/// send, so a run that stops in between mails them again and never loses one. Two
+/// overlapping runs can mail a login twice.
 async fn mail_logins(
   env: &Env,
   client: &Client,
@@ -225,20 +225,21 @@ async fn mail_logins(
   if cut_short {
     text.push_str(CUT_SHORT_LINE);
   }
-  let sent = send_text_email(env, recipient, &subject, &text).await;
-  if sent.is_err() {
-    let keys: Vec<String> = fresh.iter().filter_map(AccessLogin::key).collect();
-    if let Err(e) = client
-      .query_typed(
-        "DELETE FROM access_logins_seen WHERE key = ANY($1);",
-        &[(&keys, Type::TEXT_ARRAY)],
-      )
-      .await
-    {
-      console_error!("Access login unclaim failed: {e}");
-    }
+  send_text_email(env, recipient, &subject, &text).await?;
+
+  let keys: Vec<String> = fresh.iter().filter_map(AccessLogin::key).collect();
+  if keys.is_empty() {
+    return Ok(());
   }
-  sent
+  client
+    .query_typed(
+      "INSERT INTO access_logins_seen (key) SELECT DISTINCT unnest($1::text[])
+       ON CONFLICT (key) DO NOTHING;",
+      &[(&keys, Type::TEXT_ARRAY)],
+    )
+    .await
+    .map_err(|e| Error::RustError(format!("Access login record: {e}")))?;
+  Ok(())
 }
 
 /// Mails ops the Access logins no earlier run mailed, allowed or blocked, as one email. Every
@@ -299,9 +300,8 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
     console_error!("{e}");
   }
 
-  // A service token or another non-identity event is not a login.
-  logins.retain(AccessLogin::has_identity);
-  let fresh = claim_fresh(&client, logins).await?;
+  logins.retain(AccessLogin::is_login);
+  let fresh = unmailed(&client, logins).await?;
   if !fresh.is_empty() {
     mail_logins(env, &client, &recipient, &fresh, cut_short).await?;
   } else if cut_short {
