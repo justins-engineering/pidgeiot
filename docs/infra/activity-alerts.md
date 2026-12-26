@@ -74,10 +74,11 @@ To check it, register a throwaway account. The email arrives after the next cron
 The site's form always sends the page path, and a browser can only post JSON to the API from
 the site's own origin. A `POST /feedback` with no page path or another `Origin` therefore did
 not come from the form. Its email's subject ends "sent straight to the API" and its body adds
-the caller's country, network, and Ray ID.
+the caller's country and network. A script can send both values, so an email without those
+words does not prove the post came from the form.
 
-To find the caller's address, search the dovecote Worker's logs for the Ray ID within 7
-days. The route logs the address on the same line.
+Every feedback email carries the Ray ID. To find the caller's address, search the dovecote
+Worker's logs for it within 7 days. The route logs the address on the same line.
 
 The route also takes 5 posts a minute per address (`FEEDBACK_LIMITER`), since each accepted
 post is an email. That slows one address and does not bound the inbox, because a caller that

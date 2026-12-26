@@ -5673,16 +5673,17 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       }
 
       // The site's form always sends the page path, and a browser can only post JSON here
-      // from the site's own origin. Anything else was sent straight to the API.
+      // from the site's own origin. Anything else was sent straight to the API. A script can
+      // send both, so this is a hint and every post is logged.
       let from_site = payload
         .page_context
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
         && req.headers().get("Origin").ok().flatten() == Some(root_url(&ctx.env));
+      let ray_id = req.headers().get("CF-Ray").ok().flatten();
+      // The address stays in the Worker's logs, where the Ray ID in the email finds it.
+      console_log!("feedback: from site {from_site}, ray {ray_id:?}, address {client_ip:?}");
       let origin = (!from_site).then(|| {
-        let ray_id = req.headers().get("CF-Ray").ok().flatten();
-        // The address stays in the Worker's logs, where the Ray ID finds it.
-        console_log!("feedback: sent straight to the API, ray {ray_id:?}, address {client_ip:?}");
         let cf = req.cf();
         capsules::FeedbackOrigin {
           country: cf.and_then(|cf| cf.country()),
@@ -5691,7 +5692,6 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             let asn = cf.asn()?.to_string();
             Some(["AS", &asn, " ", &name].concat())
           }),
-          ray_id,
         }
       });
 
@@ -5699,6 +5699,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         &payload,
         submitter.as_ref(),
         origin.as_ref(),
+        ray_id.as_deref(),
         time::OffsetDateTime::now_utc(),
       );
 
