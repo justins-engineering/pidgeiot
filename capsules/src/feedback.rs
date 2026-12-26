@@ -131,8 +131,8 @@ pub fn format_feedback_email(
   // `[FEEDBACK]` prefix matches the `[OPS]`/`[SEVERITY]` subject convention
   // the other ops senders use, so inbox filters can key on one shape.
   let subject = match origin {
-    Some(_) => format!("[FEEDBACK] {category_label} sent straight to the API"),
-    None => format!("[FEEDBACK] {category_label} via the PidgeIoT dashboard"),
+    Some(_) => ["[FEEDBACK] ", category_label, " sent straight to the API"].concat(),
+    None => ["[FEEDBACK] ", category_label, " via the PidgeIoT dashboard"].concat(),
   };
 
   let submitted_at_str = submitted_at
@@ -180,14 +180,16 @@ pub fn format_feedback_email(
   let (intro, origin_block) = match origin {
     Some(origin) => (
       "New feedback sent straight to the API, not through the site's feedback form.",
-      format!(
-        "Country:       {}\n\
-         Network:       {}\n\
-         Ray ID:        {}\n",
+      [
+        "Country:       ",
         origin.country.as_deref().unwrap_or("unknown"),
+        "\nNetwork:       ",
         origin.network.as_deref().unwrap_or("unknown"),
+        "\nRay ID:        ",
         origin.ray_id.as_deref().unwrap_or("unknown"),
-      ),
+        "\n",
+      ]
+      .concat(),
     ),
     None => (
       "New feedback submitted via the PidgeIoT dashboard feedback form.",
