@@ -14,8 +14,8 @@ None of them mails or stores a visitor's address. The privacy policy keeps addre
 logs for 7 days, and the alerts stay inside that: a feedback alert names the Cloudflare Ray
 ID, which finds the request and its address in the Worker's logs. The Access login alert does
 name an address, the one that logged in to one of our own Access applications. That is ours
-or an intruder's, never a customer's, and Cloudflare keeps it in the Access log for six
-months either way.
+or an intruder's, never a customer's, and Cloudflare keeps it in the Access log either way,
+for as long as the plan sets.
 
 ## New accounts
 
@@ -104,6 +104,12 @@ email is a service token or another non-identity event and is dropped, and so is
 
 A login is recorded as mailed only after its email is sent. A run that stops in between mails
 it again on the next run, so a login can arrive twice but is never lost.
+
+The Access log is where to look when the alert misses a login, and
+[how long Cloudflare keeps it](https://developers.cloudflare.com/cloudflare-one/insights/logs/#log-retention)
+depends on the Zero Trust plan: 24 hours on Free, 30 days on Standard, 180 days on Enterprise.
+Which plan the account is on is not recorded here, so both fault emails below say to read the
+log within a day. On Free, logins made while the alert was down for longer are gone.
 
 A code that is requested and never entered is not a login. Whether Access logs it is
 unconfirmed, so treat the code email itself as the sign of it.

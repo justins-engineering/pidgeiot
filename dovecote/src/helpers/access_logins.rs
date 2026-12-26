@@ -64,21 +64,23 @@ const READ_FAILED: Notice = Notice {
   subject: "[OPS] Admin login alerts are not working",
   text: "PidgeIoT could not read Cloudflare's Access log, so logins to the admin console are \
 not being reported.\n\nCheck the CF_ACCESS_LOG_TOKEN secret and the ACCESS_LOG_ACCOUNT_ID var. \
-The Worker's log has the error.\n\nThis notice repeats once a day while the read keeps \
-failing.\n",
+The Worker's log has the error.\n\nUntil it is fixed, read the Access log in Cloudflare Zero \
+Trust every day. Cloudflare may keep it for only 24 hours.\n\nThis notice repeats once a day \
+while the read keeps failing.\n",
 };
 
 const CUT_SHORT: Notice = Notice {
   key: "cut short",
   subject: "[OPS] Admin login alerts may be missing logins",
   text: "Cloudflare's Access log held more records than one run reads, so a login may go \
-unreported.\n\nRead the Access log in Cloudflare Zero Trust. docs/infra/activity-alerts.md \
-says how to narrow the read.\n\nThis notice repeats once a day while the log stays this \
-busy.\n",
+unreported.\n\nRead the Access log in Cloudflare Zero Trust within a day, because Cloudflare \
+may keep it for only 24 hours. docs/infra/activity-alerts.md says how to narrow the \
+read.\n\nThis notice repeats once a day while the log stays this busy.\n",
 };
 
 const CUT_SHORT_LINE: &str = "\nThe log held more records than one run reads, so older logins \
-may be missing here. Read the Access log in Cloudflare Zero Trust.\n";
+may be missing here. Read the Access log in Cloudflare Zero Trust within a day, because \
+Cloudflare may keep it for only 24 hours.\n";
 
 #[derive(Deserialize)]
 struct AccessLogPage {
