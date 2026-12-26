@@ -3,20 +3,24 @@
 //! login can read or take over every account.
 
 use std::collections::HashSet;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::access_logins::{AccessLogin, format_access_login_email};
+use futures::future::{Either, select};
 use serde::Deserialize;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime, UtcOffset};
 use tokio_postgres::{Client, types::Type};
-use worker::{Delay, Env, Error, Fetch, Method, Request, RequestInit, Result, console_error};
+use worker::{
+  AbortController, Delay, Env, Error, Fetch, Method, Request, RequestInit, Result, console_error,
+};
 
 use super::alerts::send_text_email;
 use super::hyperdrive::get_db_client;
 use super::missing_schema_objects;
 use super::ops_probe::ops_alert_email;
-use super::rule_namespace::CF_API_BASE;
+use super::rule_namespace::{CF_API_BASE, CF_CALL_TIMEOUT};
 
 /// Var naming the Cloudflare account whose Access log is read. Unset turns the alert off.
 const ACCOUNT_VAR: &str = "ACCESS_LOG_ACCOUNT_ID";
@@ -122,7 +126,9 @@ fn log_time(at: OffsetDateTime) -> Result<String> {
     .map_err(|e| Error::RustError(format!("Access log time: {e}")))
 }
 
-/// Reads one page of the Access log between `since` and `until`, newest first.
+/// Reads one page of the Access log between `since` and `until`, newest first. A call with no
+/// answer by [`CF_CALL_TIMEOUT`] is aborted and fails, so a stall is retried and mailed like
+/// any other fault.
 async fn fetch_logins(
   account: &str,
   token: &str,
@@ -136,16 +142,25 @@ async fn fetch_logins(
   init.with_method(Method::Get);
   init.headers.set("Authorization", &bearer)?;
   let request = Request::new_with_init(&url, &init)?;
-  let mut resp = Fetch::Request(request).send().await?;
-  let status = resp.status_code();
-  if status != 200 {
-    let status = status.to_string();
-    return Err(Error::RustError(
-      ["Access log read: HTTP ", &status].concat(),
-    ));
-  }
-  let page: AccessLogPage = resp.json().await?;
-  Ok(page.result.unwrap_or_default())
+  let controller = AbortController::default();
+  let signal = controller.signal();
+  let call = async {
+    let mut resp = Fetch::Request(request).send_with_signal(&signal).await?;
+    let status = resp.status_code();
+    if status != 200 {
+      let status = status.to_string();
+      return Err(Error::RustError(
+        ["Access log read: HTTP ", &status].concat(),
+      ));
+    }
+    let page: AccessLogPage = resp.json().await?;
+    Ok(page.result.unwrap_or_default())
+  };
+  let Either::Left((read, _)) = select(pin!(call), pin!(Delay::from(CF_CALL_TIMEOUT))).await else {
+    controller.abort();
+    return Err(Error::RustError("Access log read: timed out".into()));
+  };
+  read
 }
 
 /// Reads one page, once more after `RETRY_AFTER` when the read fails.

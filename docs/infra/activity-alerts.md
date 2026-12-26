@@ -110,8 +110,9 @@ unconfirmed, so treat the code email itself as the sign of it.
 
 Two faults are mailed too, each at most once a day while it lasts:
 
-- "Admin login alerts are not working" when the read fails twice in one run, for a dead token
-  or a changed API. A read that works again clears it, so the next failure is mailed at once.
+- "Admin login alerts are not working" when the read fails twice in one run, for a dead token,
+  a changed API, or one that does not answer within 30 seconds. A read that works again clears
+  it, so the next failure is mailed at once.
 - "Admin login alerts may be missing logins" when 10 pages do not reach the start of what a
   run reads. 25 is the smallest page the API's reference names, so that is 250 records or
   more. The records older than the last page are not read again. If service tokens or another
