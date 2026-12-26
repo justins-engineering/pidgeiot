@@ -96,7 +96,10 @@ mailed.
 
 The read is not narrowed to one application, so a login to any Access application on the
 account is mailed, staging included. The email names the application. A record with no user
-email is a service token or another non-identity event and is dropped.
+email is a service token or another non-identity event and is dropped, and so is a logout.
+
+A login is recorded as mailed only after its email is sent. A run that stops in between mails
+it again on the next run, so a login can arrive twice but is never lost.
 
 A code that is requested and never entered is not a login. Whether Access logs it is
 unconfirmed, so treat the code email itself as the sign of it.
@@ -122,12 +125,14 @@ Two faults are mailed too, each at most once a day while it lasts:
    curl -s -H "Authorization: Bearer $CF_ACCESS_LOG_TOKEN" \
      "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/access/logs/access_requests?direction=desc&limit=100" |
      jq '{success, records: (.result | length), apps: ([.result[]?.app_domain] | unique),
+          actions: ([.result[]?.action] | unique),
           no_user_email: ([.result[]? | select((.user_email // "") == "")] | length)}'
    ```
 
    `success` must be `true`. `apps` are the applications the alert will report. More than 25
    `records` shows `limit=100` is honoured. A large `no_user_email` count means service tokens
-   are filling the log, which is the case for narrowing the read.
+   are filling the log, which is the case for narrowing the read. The alert drops `logout` and
+   mails every other value in `actions` as a login, so an unexpected value there needs a look.
 3. Store the token as the Worker secret:
 
    ```sh
