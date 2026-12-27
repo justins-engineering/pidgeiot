@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -10,9 +11,10 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction, error::SqlState, types::Type};
 use uuid::Uuid;
 use wasm_bindgen_futures::JsFuture;
+use web_sys::StreamPipeOptions;
 use worker::{
-  Bucket, ByteStream, Date, Error, FixedLengthStream, ResponseBody, Result, console_error,
-  console_log,
+  AbortController, AbortSignal, Bucket, ByteStream, Date, Error, FixedLengthStream, ResponseBody,
+  Result, console_error, console_log,
 };
 
 use crate::helpers::missing_schema_objects;
@@ -982,7 +984,11 @@ fn needs_put(stored: Option<(Option<&str>, u64)>, bound: Option<&str>, size: u64
 /// waits the copy out, because the row written before it key-shares both.
 const COPY_LIMIT: Duration = Duration::from_secs(60);
 
-/// Ends the catalog transaction's session if it sits idle past a copy's limit, so a Worker
+/// How long a copy stopped at [`COPY_LIMIT`] gets to settle. Together they stay under
+/// [`COPY_IDLE_SQL`], which leaves time to end the transaction.
+const COPY_STOP_LIMIT: Duration = Duration::from_secs(20);
+
+/// Ends the catalog transaction's session if it sits idle past a copy's limits, so a Worker
 /// stopped mid-copy cannot hold the image's lock and its pooled connection.
 const COPY_IDLE_SQL: &str = "SET LOCAL idle_in_transaction_session_timeout = '90s'";
 
@@ -999,7 +1005,8 @@ async fn limit_copy_idle(tx: &Transaction<'_>) -> Result<()> {
 /// runtime pumps the bytes outside the isolate and R2 refuses a put whose bytes do not hash to
 /// `sha256`, so none of the image enters Worker memory and an altered or short read cannot
 /// replace the stored copy. `from` may equal `to`: R2 has no metadata-only update, so a bind
-/// copies an object onto itself.
+/// copies an object onto itself. Aborting `stop` ends the pipe, which fails a put still short
+/// of its bytes.
 async fn copy_object(
   bucket: &Bucket,
   from: &str,
@@ -1007,6 +1014,7 @@ async fn copy_object(
   sha256: &str,
   size: u64,
   bound: Option<&str>,
+  stop: &AbortSignal,
 ) -> bool {
   let (Some(digest), Ok(length)) = (digest_bytes(sha256), u32::try_from(size)) else {
     console_error!("Firmware copy to {to}: its sha256 or size cannot be stored");
@@ -1036,19 +1044,26 @@ async fn copy_object(
     console_error!("Firmware copy: {from} has no body to read");
     return false;
   };
+  // A pipe given an aborted signal never touches its destination, so the put would wait forever.
+  if stop.aborted() {
+    console_error!("Firmware copy to {to}: stopped before its put");
+    return false;
+  }
   // R2 takes a stream only with a known length, which a fixed-length stream states and enforces.
   let Ok(fixed) = worker::worker_sys::FixedLengthStream::new(length) else {
     console_error!("Firmware copy to {to}: no fixed-length stream");
     return false;
   };
-  let pipe = JsFuture::from(source.pipe_to(&fixed.writable()));
+  let options = StreamPipeOptions::new();
+  options.set_signal(stop);
+  // The put alone decides the outcome: it stores nothing short of every byte, and once it has
+  // them a stop fails only the pipe, a rejection the unawaited future still handles.
+  let _pipe = JsFuture::from(source.pipe_to_with_options(&fixed.writable(), &options));
   let mut put = bucket.put(to, fixed.readable()).sha256(digest);
   if let Some(pigeon) = bound {
     let metadata = HashMap::from([(BOUND_PIGEON_KEY.to_string(), pigeon.to_string())]);
     put = put.custom_metadata(metadata);
   }
-  // The pipe runs whether or not it is awaited, and a failed put may leave it unsettled, so
-  // the put is awaited first and the pipe only once the put has taken every byte.
   let stored = match put.execute().await {
     Ok(Some(stored)) => stored,
     Ok(None) => {
@@ -1060,10 +1075,6 @@ async fn copy_object(
       return false;
     }
   };
-  if let Err(e) = pipe.await {
-    console_error!("Firmware copy to {to}: pipe error: {e:?}");
-    return false;
-  }
   if stored.size() != size || stored.checksum().sha256.as_deref() != Some(&digest[..]) {
     console_error!("Firmware copy to {to}: stored size or sha256 differs from the image's");
     return false;
@@ -1073,8 +1084,9 @@ async fn copy_object(
   true
 }
 
-/// [`copy_object`] under [`COPY_LIMIT`]. A copy stopped at the limit counts as failed, though
-/// its put may still land.
+/// [`copy_object`] under [`COPY_LIMIT`]. A copy that passes the limit is stopped and then waited
+/// for, because a put that already has every byte still lands: that counts as copied, so the
+/// catalog row and the object agree.
 async fn copy_in_time(
   bucket: &Bucket,
   from: &str,
@@ -1083,14 +1095,19 @@ async fn copy_in_time(
   size: u64,
   bound: Option<&str>,
 ) -> bool {
-  let copy = copy_object(bucket, from, to, sha256, size, bound);
-  match within(COPY_LIMIT, copy).await {
-    Some(copied) => copied,
-    None => {
-      console_error!("Firmware copy to {to} passed its time limit");
-      false
-    }
+  let stop = AbortController::default();
+  let signal = stop.signal();
+  let mut copy = pin!(copy_object(bucket, from, to, sha256, size, bound, &signal));
+  if let Some(copied) = within(COPY_LIMIT, copy.as_mut()).await {
+    return copied;
   }
+  console_error!("Firmware copy to {to} passed its time limit and is being stopped");
+  stop.abort();
+  let Some(copied) = within(COPY_STOP_LIMIT, copy).await else {
+    console_error!("Firmware copy to {to} did not stop, so its put may still land");
+    return false;
+  };
+  copied
 }
 
 /// Inserts or updates this flock's row for an image, `None` when the row exists with another
