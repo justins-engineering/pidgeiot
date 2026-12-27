@@ -138,3 +138,119 @@ pub async fn send_signup_digest(env: &Env) -> Result<()> {
   send_text_email(env, &recipient, &subject, &text).await?;
   delete_signups(&client, &batch.seqs).await
 }
+
+#[cfg(test)]
+mod tests {
+  const KRATOS_YML: &str = include_str!("../../../schemas/kratos/kratos.yml");
+
+  /// Kratos runs one hook list per signup method and never merges them, so a list without the
+  /// hook is a way to sign up unseen. It goes ahead of the hook that redirects.
+  #[test]
+  fn every_registration_hook_list_reports_the_signup_before_it_redirects() {
+    let registration: Vec<&str> = KRATOS_YML
+      .lines()
+      .skip_while(|line| *line != "    registration:")
+      .skip(1)
+      .take_while(|line| line.starts_with("      ") || line.trim().is_empty())
+      .map(str::trim)
+      .collect();
+    let lists: Vec<&[&str]> = registration
+      .split(|line| *line == "hooks:")
+      .skip(1)
+      .collect();
+    assert!(lists.len() >= 2);
+    for list in lists {
+      let reported = list
+        .iter()
+        .position(|line| ["- &signup_hook_entry", "- *signup_hook_entry"].contains(line))
+        .expect("Failed to find the signup hook in a registration hook list");
+      let redirect = list
+        .iter()
+        .position(|line| *line == "- hook: show_verification_ui");
+      assert!(redirect.is_none_or(|redirect| reported < redirect));
+    }
+  }
+}
+
+/// `cargo test -p dovecote --target x86_64-unknown-linux-gnu -- --ignored signups`
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pg {
+  use super::*;
+  use crate::helpers::rule_store::pg::{Scratch, run};
+
+  async fn queued_ids(client: &Client) -> Vec<Uuid> {
+    let rows = client
+      .query("SELECT identity_id FROM signup_events ORDER BY seq", &[])
+      .await
+      .expect("rows");
+    rows.iter().map(|row| row.get(0)).collect()
+  }
+
+  async fn queue(client: &Client, id: u128, flag: Option<SignupFlag>) {
+    record_signup(client, Uuid::from_u128(id), flag)
+      .await
+      .expect("queued");
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_retried_hook_queues_the_account_once_and_keeps_its_flag() {
+    run(async {
+      let db = Scratch::new("signup_once").await;
+      let client = db.client().await;
+      queue(&client, 1, Some(SignupFlag::OwnDomain)).await;
+      queue(&client, 1, None).await;
+
+      let batch = read_signup_batch(&client).await.expect("batch");
+      let account = NewAccount {
+        identity_id: Uuid::from_u128(1),
+        flag: Some(SignupFlag::OwnDomain),
+      };
+      assert_eq!(batch.accounts, [account]);
+      db.drop().await;
+    });
+  }
+
+  // The padding a burst sends first must not push a later account out of every digest.
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_account_past_the_cap_waits_for_the_next_digest() {
+    run(async {
+      let db = Scratch::new("signup_cap").await;
+      let client = db.client().await;
+      for id in 0..SIGNUP_DIGEST_LIST_CAP {
+        queue(&client, id as u128, Some(SignupFlag::PlaceholderDomain)).await;
+      }
+      let last = Uuid::from_u128(u128::MAX);
+      queue(&client, u128::MAX, None).await;
+
+      let first = read_signup_batch(&client).await.expect("first batch");
+      assert_eq!(first.accounts.len(), SIGNUP_DIGEST_LIST_CAP);
+      assert_eq!(first.queued, 1);
+      assert!(first.accounts.iter().all(|a| a.identity_id != last));
+      delete_signups(&client, &first.seqs).await.expect("delete");
+
+      let second = read_signup_batch(&client).await.expect("second batch");
+      assert_eq!(second.accounts.len(), 1);
+      assert_eq!(second.accounts[0].identity_id, last);
+      assert_eq!(second.queued, 0);
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn an_account_queued_while_a_digest_is_mailed_is_kept() {
+    run(async {
+      let db = Scratch::new("signup_race").await;
+      let client = db.client().await;
+      queue(&client, 1, None).await;
+      let batch = read_signup_batch(&client).await.expect("batch");
+      queue(&client, 2, None).await;
+
+      delete_signups(&client, &batch.seqs).await.expect("delete");
+      assert_eq!(queued_ids(&client).await, [Uuid::from_u128(2)]);
+      db.drop().await;
+    });
+  }
+}

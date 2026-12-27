@@ -230,6 +230,32 @@ mod tests {
   }
 
   #[test]
+  fn an_address_is_judged_by_where_its_mail_goes() {
+    assert_eq!(signup_flag("\"admin@pidgeiot.com\"@acme.io"), None);
+    assert_eq!(signup_flag("\"jane@acme.io\"@pidgeiot.com"), OWN);
+    assert_eq!(signup_flag("jane@acme.io@example.com"), PLACEHOLDER);
+  }
+
+  #[test]
+  fn padding_around_the_domain_does_not_hide_it() {
+    for email in [
+      "x@pidgeiot.com ",
+      "x@ pidgeiot.com",
+      "x@pidgeiot.com\n",
+      "x@PIDGEIOT.COM..",
+    ] {
+      assert_eq!(signup_flag(email), OWN);
+    }
+  }
+
+  #[test]
+  fn an_address_with_no_domain_is_not_flagged() {
+    for email in ["", "@", "pidgeiot.com", "x@", "x@."] {
+      assert_eq!(signup_flag(email), None);
+    }
+  }
+
+  #[test]
   fn own_domain_outranks_placeholder() {
     assert!(SignupFlag::OwnDomain.rank() > SignupFlag::PlaceholderDomain.rank());
   }
