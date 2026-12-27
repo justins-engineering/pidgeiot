@@ -59,15 +59,14 @@ psql "$KRATOS_PSQL_CONNECTION" -c "SELECT created_at, traits->>'email' AS email
    ([account-deletion.md](account-deletion.md)) reads it in both.
 2. Deploy dovecote.
 3. On the VPS, copy `schemas/kratos/hooks/signup.jsonnet` to `/opt/kratos/hooks/`.
-4. In `/opt/kratos/kratos.yml`, add this hook to `registration.after.hooks` and to the list of
-   every method under `registration.after` that has one (`password.hooks`, `passkey.hooks`),
-   after the consent hook in each. Kratos picks one list per method and does not merge them, so
-   a list without the hook raises no alert for that method. In a method's list it goes before
-   `show_verification_ui`, which redirects. `<SECRET>` is the value the consent hook already
-   carries.
+4. Edit `/opt/kratos/kratos.yml`, on top of the edits in
+   [kratos-verified-email.md](kratos-verified-email.md). Add the hook to the global list,
+   `selfservice.flows.registration.after.hooks`, after the consent hook. `<SECRET>` is the value
+   the consent hook already carries.
 
    ```yaml
-   - hook: web_hook
+   - &signup_hook_entry
+     hook: web_hook
      config:
        url: https://api.pidgeiot.com/internal/signup
        method: POST
@@ -80,6 +79,23 @@ psql "$KRATOS_PSQL_CONNECTION" -c "SELECT created_at, traits->>'email' AS email
            name: X-Kratos-Hook-Secret
            value: <SECRET>
            in: header
+   ```
+
+   Then repeat it in both method lists. Kratos picks one list per method and does not merge
+   them, so a list without the hook raises no alert for that method. It goes before
+   `show_verification_ui`, which redirects.
+
+   ```diff
+            password:
+              hooks:
+                - *consent_registration_hook_entry
+   +            - *signup_hook_entry
+                - hook: show_verification_ui
+            passkey:
+              hooks:
+                - *consent_registration_hook_entry
+   +            - *signup_hook_entry
+                - hook: show_verification_ui
    ```
 
 5. `sudo systemctl restart kratos`, then confirm `http://127.0.0.1:4433/health/ready`
