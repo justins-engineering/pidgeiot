@@ -31,6 +31,9 @@ pub async fn send(req: &FeedbackRequest) -> Result<(), String> {
           "The server rejected the submission. Make sure the message isn't empty and try again."
             .to_string()
         }
+        // The limit is per address, so another person on the same network can use it up.
+        429 => "A lot of feedback just came from your network. Please wait a minute and try again."
+          .to_string(),
         _ => format!(
           "Something went wrong on our end (HTTP {status}). Please try again in a few minutes."
         ),
