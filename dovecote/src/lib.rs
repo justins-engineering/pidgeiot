@@ -837,7 +837,8 @@ async fn internal_signup_record(
 
   get_db!(ctx.env, client, &cors);
 
-  if let Err(e) = record_signup(&client, payload.identity_id, &payload.email_line()).await {
+  let flag = capsules::signup_flag(&payload.email);
+  if let Err(e) = record_signup(&client, payload.identity_id, flag).await {
     console_error!("Signup hook failed to record: {e}");
     return Response::error("Internal Server Error", 500)
       .unwrap()
@@ -5667,24 +5668,21 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         .is_some_and(|p| !p.trim().is_empty())
         && req.headers().get("Origin").ok().flatten() == Some(root_url(&ctx.env));
       let ray_id = req.headers().get("CF-Ray").ok().flatten();
-      // The address stays in the Worker's logs, where the Ray ID in the email finds it.
+      // Where a post came from stays in the Worker's logs. The Ray ID in the email finds it.
       console_log!("feedback: from site {from_site}, ray {ray_id:?}, address {client_ip:?}");
-      let origin = (!from_site).then(|| {
-        let cf = req.cf();
-        capsules::FeedbackOrigin {
-          country: cf.and_then(|cf| cf.country()),
-          network: cf.and_then(|cf| {
-            let name = cf.as_organization()?;
-            let asn = cf.asn()?.to_string();
-            Some(["AS", &asn, " ", &name].concat())
-          }),
-        }
-      });
+      if !from_site && let Some(cf) = req.cf() {
+        console_log!(
+          "feedback: ray {ray_id:?}, country {:?}, asn {:?}, network {:?}",
+          cf.country(),
+          cf.asn(),
+          cf.as_organization()
+        );
+      }
 
       let (subject, text) = capsules::format_feedback_email(
         &payload,
         submitter.as_ref(),
-        origin.as_ref(),
+        from_site,
         ray_id.as_deref(),
         time::OffsetDateTime::now_utc(),
       );

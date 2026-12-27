@@ -100,27 +100,18 @@ pub struct FeedbackSubmitter {
   pub email: Option<String>,
 }
 
-/// Where a submission that did not look like the site's form was sent from, as Cloudflare saw
-/// it. Never the address.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FeedbackOrigin {
-  pub country: Option<String>,
-  /// The sending network's AS number and name.
-  pub network: Option<String>,
-}
-
 /// Formats the ops notification email for one feedback submission.
 /// Returns `(subject, plain_text_body)` for the platform's plain-text
 /// senders. Pure function of its inputs so the exact output is
 /// unit-testable below.
 ///
-/// `origin` is `Some` only for a submission sent straight to the API. The subject and body then
-/// say so. `None` proves nothing, because a script can send what the form sends. `ray_id` finds
-/// the request and its address in the Worker's logs while they are kept.
+/// `from_site` is false for a submission sent straight to the API. The subject and body then say
+/// so. True proves nothing, because a script can send what the form sends. `ray_id` finds the
+/// request and where it came from in the Worker's logs while they are kept.
 pub fn format_feedback_email(
   req: &FeedbackRequest,
   submitter: Option<&FeedbackSubmitter>,
-  origin: Option<&FeedbackOrigin>,
+  from_site: bool,
   ray_id: Option<&str>,
   submitted_at: OffsetDateTime,
 ) -> (String, String) {
@@ -131,10 +122,18 @@ pub fn format_feedback_email(
 
   // `[FEEDBACK]` prefix matches the `[OPS]`/`[SEVERITY]` subject convention
   // the other ops senders use, so inbox filters can key on one shape.
-  let subject = match origin {
-    Some(_) => ["[FEEDBACK] ", category_label, " sent straight to the API"].concat(),
-    None => ["[FEEDBACK] ", category_label, " via the PidgeIoT dashboard"].concat(),
+  let (route, intro) = if from_site {
+    (
+      " via the PidgeIoT dashboard",
+      "New feedback submitted via the PidgeIoT dashboard feedback form.",
+    )
+  } else {
+    (
+      " sent straight to the API",
+      "New feedback sent straight to the API, not through the site's feedback form.",
+    )
   };
+  let subject = ["[FEEDBACK] ", category_label, route].concat();
 
   let submitted_at_str = submitted_at
     .format(&Rfc3339)
@@ -178,24 +177,6 @@ pub fn format_feedback_email(
     })
     .unwrap_or_default();
 
-  let (intro, origin_block) = match origin {
-    Some(origin) => (
-      "New feedback sent straight to the API, not through the site's feedback form.",
-      [
-        "Country:       ",
-        origin.country.as_deref().unwrap_or("unknown"),
-        "\nNetwork:       ",
-        origin.network.as_deref().unwrap_or("unknown"),
-        "\n",
-      ]
-      .concat(),
-    ),
-    None => (
-      "New feedback submitted via the PidgeIoT dashboard feedback form.",
-      String::new(),
-    ),
-  };
-
   let ray_str = ray_id.unwrap_or("unknown");
 
   let text = format!(
@@ -206,7 +187,6 @@ pub fn format_feedback_email(
      Submitter:     {submitter_str}\n\
      Contact email: {contact_str}\n\
      Page:          {page_str}\n\
-     {origin_block}\
      Ray ID:        {ray_str}\n\
      \n\
      Message:\n\
@@ -240,7 +220,7 @@ mod tests {
     let (subject, _) = format_feedback_email(
       &base_request(),
       None,
-      None,
+      true,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
@@ -252,7 +232,7 @@ mod tests {
     let mut req = base_request();
     req.category = None;
     let (subject, body) =
-      format_feedback_email(&req, None, None, None, datetime!(2026-08-08 15:04:05 UTC));
+      format_feedback_email(&req, None, true, None, datetime!(2026-08-08 15:04:05 UTC));
     assert_eq!(
       subject,
       "[FEEDBACK] General feedback via the PidgeIoT dashboard"
@@ -265,7 +245,7 @@ mod tests {
     let (_, body) = format_feedback_email(
       &base_request(),
       None,
-      None,
+      true,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
@@ -280,7 +260,7 @@ mod tests {
     let (_, body) = format_feedback_email(
       &base_request(),
       None,
-      None,
+      true,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
@@ -296,7 +276,7 @@ mod tests {
     let (_, body) = format_feedback_email(
       &base_request(),
       Some(&submitter),
-      None,
+      true,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
@@ -311,7 +291,7 @@ mod tests {
     req.contact_email = Some("   ".to_string());
     req.page_context = None;
     let (_, body) =
-      format_feedback_email(&req, None, None, None, datetime!(2026-08-08 15:04:05 UTC));
+      format_feedback_email(&req, None, true, None, datetime!(2026-08-08 15:04:05 UTC));
     assert!(body.contains("Contact email: not provided"));
     assert!(body.contains("Page:          not provided"));
   }
@@ -321,7 +301,7 @@ mod tests {
     let (_, without) = format_feedback_email(
       &base_request(),
       None,
-      None,
+      true,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
@@ -332,7 +312,7 @@ mod tests {
     req.diagnostics =
       Some("build: dxh7a1e5a63c0523eb1\n-1200ms api GET /flocks -> 500".to_string());
     let (subject, with) =
-      format_feedback_email(&req, None, None, None, datetime!(2026-08-08 15:04:05 UTC));
+      format_feedback_email(&req, None, true, None, datetime!(2026-08-08 15:04:05 UTC));
     assert_eq!(
       subject,
       "[FEEDBACK] Problem report via the PidgeIoT dashboard"
@@ -342,59 +322,51 @@ mod tests {
   }
 
   #[test]
-  fn a_submission_sent_straight_to_the_api_says_so_and_names_its_origin() {
-    let origin = FeedbackOrigin {
-      country: Some("US".to_string()),
-      network: Some("AS64500 Example Net".to_string()),
-    };
+  fn a_submission_sent_straight_to_the_api_says_so() {
     let (subject, body) = format_feedback_email(
       &base_request(),
       None,
-      Some(&origin),
+      false,
       None,
       datetime!(2026-08-08 15:04:05 UTC),
     );
     assert_eq!(subject, "[FEEDBACK] Bug report sent straight to the API");
     assert!(body.starts_with("New feedback sent straight to the API"));
-    assert!(body.contains("Country:       US\nNetwork:       AS64500 Example Net\n"));
     assert!(body.contains("Ray ID:        unknown\n\nMessage:"));
   }
 
   #[test]
-  fn a_form_submission_carries_its_ray_id_and_no_origin_lines() {
-    let (_, body) = format_feedback_email(
-      &base_request(),
-      None,
-      None,
-      Some("8f2c1d0000000001"),
-      datetime!(2026-08-08 15:04:05 UTC),
-    );
-    assert!(!body.contains("Country:"));
-    assert!(body.contains(
-      "Page:          /flocks/abc/pigeons/def\nRay ID:        8f2c1d0000000001\n\nMessage:"
-    ));
+  fn a_submission_carries_its_ray_id() {
+    for from_site in [true, false] {
+      let (_, body) = format_feedback_email(
+        &base_request(),
+        None,
+        from_site,
+        Some("8f2c1d0000000001"),
+        datetime!(2026-08-08 15:04:05 UTC),
+      );
+      assert!(body.contains(
+        "Page:          /flocks/abc/pigeons/def\nRay ID:        8f2c1d0000000001\n\nMessage:"
+      ));
+    }
   }
 
   #[test]
-  fn a_line_break_in_a_field_cannot_forge_origin_lines() {
+  fn a_line_break_in_a_field_cannot_forge_a_fact_line() {
     let mut req = base_request();
-    req.contact_email = Some("a@b.co\nCountry:       XX\nRay ID:        forged".to_string());
-    req.page_context = Some("/x\r\nNetwork:       AS1 Forged".to_string());
-    let origin = FeedbackOrigin {
-      country: Some("US".to_string()),
-      network: Some("AS64500 Example Net".to_string()),
-    };
+    req.contact_email = Some("a@b.co\nRay ID:        forged".to_string());
+    req.page_context = Some("/x\r\nSubmitter:     forged".to_string());
     let (_, body) = format_feedback_email(
       &req,
       None,
-      Some(&origin),
+      false,
       Some("8f2c1d0000000001"),
       datetime!(2026-08-08 15:04:05 UTC),
     );
-    for label in ["Country:", "Network:", "Ray ID:"] {
+    for label in ["Submitter:", "Ray ID:"] {
       assert_eq!(body.lines().filter(|l| l.starts_with(label)).count(), 1);
     }
-    assert!(body.contains("Contact email: a@b.co Country: XX Ray ID: forged\n"));
+    assert!(body.contains("Contact email: a@b.co Ray ID: forged\n"));
   }
 
   #[test]

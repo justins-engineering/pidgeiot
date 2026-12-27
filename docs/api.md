@@ -3221,12 +3221,12 @@ Rejections:
 
 The site's form always sends `page_context`, and a browser can only post JSON here from the
 site's own origin. A post with no page path or another `Origin` was therefore sent straight to
-the API. It is still accepted. Its email's subject reads "sent straight to the API" and its body
-adds the caller's country and network. A script can send both values, so an email without those
-words does not prove the post came from the form.
+the API. It is still accepted. Its email's subject reads "sent straight to the API". A script can
+send both values, so an email without those words does not prove the post came from the form.
 
-Every feedback email carries the Cloudflare Ray ID. The address is not mailed or stored: it is
-logged beside the Ray ID in the Worker's logs, which are kept 7 days.
+Every feedback email carries the Cloudflare Ray ID. The caller's IP address is not mailed or
+stored, and neither are the country and network of a post sent straight to the API: they are
+logged with the Ray ID in the Worker's logs, which are kept 7 days.
 
 ### Contact
 
@@ -4928,8 +4928,9 @@ Body is `capsules::SignupHookPayload`:
 - `200 recorded` when the account was queued. The same identity posted twice is queued once.
 - `200 ignored` where `OPS_ALERT_EMAIL` is unset (staging and dev), since no digest is sent
   there. Nothing is stored.
-- `400` for a body that is not a valid payload. An odd `email` is not refused: it is stored as
-  one line of at most 320 bytes, so an odd address does not keep an account out of the digest.
+- `400` for a body that is not a valid payload. An odd `email` is not refused, so an odd address
+  does not keep an account out of the digest. The address is read for its domain and never stored
+  or mailed: the digest names the account by its id.
 - `403` for a missing, wrong or unconfigured secret. **Never `401`**.
 - `500` if the write fails. The hook ignores the response, so the registration still succeeds.
   Kratos retries twice, and after that the account is in no digest.

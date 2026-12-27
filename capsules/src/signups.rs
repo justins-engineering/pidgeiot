@@ -3,11 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-use crate::email::inline;
-
-/// The longest address stored: 64 bytes of local part, the `@` and 255 of domain.
-pub const MAX_SIGNUP_EMAIL_BYTES: usize = 320;
+use uuid::fmt::Hyphenated;
 
 /// Accounts one digest names. The rest wait for the next one, so none goes unnamed.
 pub const SIGNUP_DIGEST_LIST_CAP: usize = 40;
@@ -33,24 +29,8 @@ const PLACEHOLDER_DOMAINS: [&str; 7] = [
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SignupHookPayload {
   pub identity_id: Uuid,
-  /// The identity's `email` trait.
+  /// The identity's `email` trait. Read for [`signup_flag`], never stored or mailed.
   pub email: String,
-}
-
-impl SignupHookPayload {
-  /// `email` as one line of at most [`MAX_SIGNUP_EMAIL_BYTES`], safe in an ops email.
-  ///
-  /// Cleaned, never refused: an account Kratos accepted is reported whatever its address looks
-  /// like, or an odd address would be a way to register unseen.
-  pub fn email_line(&self) -> String {
-    let mut line = inline(&self.email);
-    let mut end = line.len().min(MAX_SIGNUP_EMAIL_BYTES);
-    while !line.is_char_boundary(end) {
-      end -= 1;
-    }
-    line.truncate(end);
-    line
-  }
 }
 
 /// Why a new account's address stands out.
@@ -69,12 +49,27 @@ impl SignupFlag {
     }
   }
 
-  fn label(self) -> &'static str {
+  /// The words a digest shows, also how a waiting account's flag is stored.
+  pub fn label(self) -> &'static str {
     match self {
       SignupFlag::PlaceholderDomain => "placeholder domain",
       SignupFlag::OwnDomain => "our own domain",
     }
   }
+
+  /// The flag [`SignupFlag::label`] names.
+  pub fn from_label(label: &str) -> Option<Self> {
+    [SignupFlag::PlaceholderDomain, SignupFlag::OwnDomain]
+      .into_iter()
+      .find(|flag| flag.label() == label)
+  }
+}
+
+/// A new account as a digest names it: by its Kratos identity id, never its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewAccount {
+  pub identity_id: Uuid,
+  pub flag: Option<SignupFlag>,
 }
 
 /// Whether `domain` is one of `list` or a subdomain of one.
@@ -110,35 +105,31 @@ const HEAD_MANY: &str = " new accounts were registered on PidgeIoT.\n";
 const FLAGGED_ONE: &str = "1 of them uses our own domain or a placeholder domain.\n";
 const FLAGGED: &str = " of them use our own domain or a placeholder domain.\n";
 const QUEUED: &str = " more are waiting for the next email.\n";
-const FOOT: &str =
-  "\nChecks run every 5 minutes. An account here may not have verified its address yet.\n";
-/// The most a listed address adds to its line: the longest label, bracketed, and the newline.
-const LINE_EXTRA: usize = "  (placeholder domain)\n".len();
+const FOOT: &str = "\nChecks run every 5 minutes. An account here may not have verified its address yet. Look \
+an id up in the Kratos admin console.\n";
+/// The longest line an account takes: its id, the longest label, bracketed, and the newline.
+const LINE_LEN: usize = Hyphenated::LENGTH + "  (placeholder domain)\n".len();
 /// Room for the three counts a digest can print, 20 digits each, and the blank lines.
 const SMALL_PARTS: usize = 3 * 20 + 2;
 
 /// Formats the ops email for one batch of new accounts, as `(subject, plain_text_body)`.
 ///
-/// `emails` are the batch, at most [`SIGNUP_DIGEST_LIST_CAP`], and every one is named, flagged
-/// addresses first. `queued` counts the accounts waiting for a later digest. The subject names
-/// no address, because the mail sender logs it.
-pub fn format_signup_digest(emails: &[String], queued: usize) -> (String, String) {
-  let mut lines: Vec<(&str, Option<SignupFlag>)> = emails
-    .iter()
-    .map(|e| (e.as_str(), signup_flag(e)))
-    .collect();
+/// `accounts` are the batch, at most [`SIGNUP_DIGEST_LIST_CAP`], and every one is named, flagged
+/// ones first. `queued` counts the accounts waiting for a later digest.
+pub fn format_signup_digest(accounts: &[NewAccount], queued: usize) -> (String, String) {
+  let mut lines = accounts.to_vec();
   // Stable, so each group stays oldest first.
-  lines.sort_by_key(|(_, flag)| std::cmp::Reverse(flag.map_or(0, SignupFlag::rank)));
-  let flagged = lines.iter().filter(|(_, flag)| flag.is_some()).count();
+  lines.sort_by_key(|a| std::cmp::Reverse(a.flag.map_or(0, SignupFlag::rank)));
+  let flagged = lines.iter().filter(|a| a.flag.is_some()).count();
 
-  let count = emails.len().to_string();
+  let count = accounts.len().to_string();
   let waiting = queued.to_string();
   let mut subject = match lines.as_slice() {
-    [(_, flag)] if queued == 0 => match flag {
+    [account] if queued == 0 => match account.flag {
       Some(flag) => ["[OPS] New account at ", flag.label()].concat(),
       None => "[OPS] New account".to_string(),
     },
-    _ if emails.len() + queued >= SIGNUP_BURST => {
+    _ if accounts.len() + queued >= SIGNUP_BURST => {
       ["[OPS] Signup burst: ", &count, " new accounts"].concat()
     }
     _ => ["[OPS] ", &count, " new accounts"].concat(),
@@ -149,27 +140,28 @@ pub fn format_signup_digest(emails: &[String], queued: usize) -> (String, String
     subject.push_str(" more waiting");
   }
 
-  let listed: usize = emails.iter().map(|e| e.len() + LINE_EXTRA).sum();
+  let listed = accounts.len() * LINE_LEN;
   let mut text = String::with_capacity(
     HEAD_MANY.len() + FLAGGED.len() + QUEUED.len() + FOOT.len() + SMALL_PARTS + listed,
   );
-  if emails.len() == 1 {
+  if accounts.len() == 1 {
     text.push_str(HEAD_ONE);
   } else {
     text.push_str(&count);
     text.push_str(HEAD_MANY);
   }
   // A lone account's own line already says it.
-  if flagged == 1 && emails.len() > 1 {
+  if flagged == 1 && accounts.len() > 1 {
     text.push_str(FLAGGED_ONE);
   } else if flagged > 1 {
     text.push_str(&flagged.to_string());
     text.push_str(FLAGGED);
   }
   text.push('\n');
-  for (email, flag) in lines {
-    text.push_str(email);
-    if let Some(flag) = flag {
+  let mut id = Uuid::encode_buffer();
+  for account in lines {
+    text.push_str(account.identity_id.hyphenated().encode_lower(&mut id));
+    if let Some(flag) = account.flag {
       text.push_str("  (");
       text.push_str(flag.label());
       text.push(')');
@@ -190,8 +182,18 @@ pub fn format_signup_digest(emails: &[String], queued: usize) -> (String, String
 mod tests {
   use super::*;
 
-  fn emails(list: &[&str]) -> Vec<String> {
-    list.iter().map(|e| e.to_string()).collect()
+  const OWN: Option<SignupFlag> = Some(SignupFlag::OwnDomain);
+  const PLACEHOLDER: Option<SignupFlag> = Some(SignupFlag::PlaceholderDomain);
+
+  /// Accounts with ids counted from 1, one per flag.
+  fn accounts(flags: &[Option<SignupFlag>]) -> Vec<NewAccount> {
+    (1..)
+      .zip(flags)
+      .map(|(n, flag)| NewAccount {
+        identity_id: Uuid::from_u128(n),
+        flag: *flag,
+      })
+      .collect()
   }
 
   #[test]
@@ -233,39 +235,46 @@ mod tests {
   }
 
   #[test]
-  fn a_single_signup_names_the_address_in_the_body_only() {
-    let (subject, body) = format_signup_digest(&emails(&["jane@acme.io"]), 0);
+  fn a_flag_survives_being_stored_as_its_label() {
+    for flag in [SignupFlag::PlaceholderDomain, SignupFlag::OwnDomain] {
+      assert_eq!(SignupFlag::from_label(flag.label()), Some(flag));
+    }
+    assert_eq!(SignupFlag::from_label("other"), None);
+  }
+
+  #[test]
+  fn a_single_signup_is_named_by_its_id() {
+    let (subject, body) = format_signup_digest(&accounts(&[None]), 0);
     assert_eq!(subject, "[OPS] New account");
     assert!(body.starts_with("One new account was registered"));
-    assert!(body.contains("\njane@acme.io\n"));
+    assert!(body.contains("\n00000000-0000-0000-0000-000000000001\n"));
   }
 
   #[test]
   fn a_single_flagged_signup_says_why_in_the_subject() {
-    let (subject, body) = format_signup_digest(&emails(&["admin@pidgeiot.com"]), 0);
+    let (subject, body) = format_signup_digest(&accounts(&[OWN]), 0);
     assert_eq!(subject, "[OPS] New account at our own domain");
-    assert!(body.contains("admin@pidgeiot.com  (our own domain)"));
+    assert!(body.contains("000000000001  (our own domain)\n"));
     assert!(!body.contains("of them"));
   }
 
   #[test]
   fn a_few_signups_are_counted_and_a_burst_is_named() {
-    let (few, _) = format_signup_digest(&emails(&["a@b.io", "c@d.io"]), 0);
+    let (few, _) = format_signup_digest(&accounts(&[None; 2]), 0);
     assert_eq!(few, "[OPS] 2 new accounts");
-    let five = emails(&["a@b.io", "c@d.io", "e@f.io", "g@h.io", "i@j.io"]);
-    let (burst, _) = format_signup_digest(&five, 0);
+    let (burst, _) = format_signup_digest(&accounts(&[None; 5]), 0);
     assert_eq!(burst, "[OPS] Signup burst: 5 new accounts");
   }
 
   #[test]
-  fn one_flagged_address_among_several_is_counted_in_the_singular() {
-    let (_, body) = format_signup_digest(&emails(&["jane@acme.io", "admin@pidgeiot.com"]), 0);
+  fn one_flagged_account_among_several_is_counted_in_the_singular() {
+    let (_, body) = format_signup_digest(&accounts(&[None, OWN]), 0);
     assert!(body.contains("\n1 of them uses our own domain or a placeholder domain.\n"));
   }
 
   #[test]
   fn accounts_left_waiting_are_counted_and_make_a_burst() {
-    let batch = vec!["a@b.io".to_string(); SIGNUP_DIGEST_LIST_CAP];
+    let batch = accounts(&[None; SIGNUP_DIGEST_LIST_CAP]);
     let (subject, body) = format_signup_digest(&batch, 7);
     assert_eq!(
       subject,
@@ -275,40 +284,14 @@ mod tests {
   }
 
   #[test]
-  fn every_address_is_named_with_flagged_ones_first() {
-    let batch = emails(&[
-      "jane@acme.io",
-      "a@example.com",
-      "sam@acme.io",
-      "admin@pidgeiot.com",
-    ]);
-    let (_, body) = format_signup_digest(&batch, 0);
+  fn every_account_is_named_with_flagged_ones_first() {
+    let (_, body) = format_signup_digest(&accounts(&[None, PLACEHOLDER, None, OWN]), 0);
     assert!(body.contains("2 of them use our own domain or a placeholder domain."));
-    let at = |needle: &str| {
-      body
-        .find(needle)
-        .expect("Failed to find an address in the digest")
-    };
-    assert!(at("admin@pidgeiot.com") < at("a@example.com"));
-    assert!(at("a@example.com") < at("jane@acme.io"));
-    assert!(at("jane@acme.io") < at("sam@acme.io"));
-  }
-
-  #[test]
-  fn an_odd_address_is_cleaned_to_one_bounded_line() {
-    let line = |email: &str| {
-      SignupHookPayload {
-        identity_id: Uuid::nil(),
-        email: email.to_string(),
-      }
-      .email_line()
-    };
-    assert_eq!(line("jane@acme.io"), "jane@acme.io");
-    assert_eq!(
-      line("jane@acme.io\nadmin@pidgeiot.com"),
-      "jane@acme.io admin@pidgeiot.com"
-    );
-    let long = line(&["é".repeat(400).as_str(), "@acme.io"].concat());
-    assert_eq!(long.len(), MAX_SIGNUP_EMAIL_BYTES);
+    let named: Vec<&str> = body
+      .lines()
+      .filter(|line| line.starts_with("00000000-"))
+      .map(|line| &line[35..36])
+      .collect();
+    assert_eq!(named, ["4", "2", "1", "3"]);
   }
 }

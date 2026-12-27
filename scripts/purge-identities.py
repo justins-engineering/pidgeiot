@@ -670,7 +670,7 @@ def sweep_sql(mode, rules=False):
     consent += f" AND purpose <> '{TERMS_PURPOSE}'"
   return [
     ("consent_events", consent),
-    # A waiting row would mail the address to ops after the account is gone.
+    # A waiting row would mail the account id to ops after the account is gone.
     ("signup_events", "DELETE FROM signup_events WHERE identity_id = :'id'::uuid"),
     # Correspondence the sender addressed to us: detach, never delete.
     ("contact_submissions", "UPDATE contact_submissions SET user_id = NULL"
