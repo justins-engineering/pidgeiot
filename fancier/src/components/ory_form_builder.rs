@@ -130,6 +130,24 @@ fn InputFieldNode(
   }
 }
 
+/// Whether a button asks for a new code. Kratos puts it in the code's own form,
+/// named `email` with the address as its value.
+fn resends_code(attrs: &ory_kratos_client_wasm::models::UiNodeInputAttributes) -> bool {
+  attrs.r#type == ory_kratos_client_wasm::models::ui_node_input_attributes::TypeEnum::Submit
+    && attrs.name == "email"
+}
+
+/// Empties the code field. Kratos checks a code posted with a resend instead
+/// of mailing a new one.
+fn clear_code_field() {
+  let field = web_sys::window()
+    .and_then(|window| window.document())
+    .and_then(|document| document.query_selector("input[name=code]").ok().flatten());
+  if let Some(field) = field {
+    let _ = js_sys::Reflect::set(&field, &"value".into(), &"".into());
+  }
+}
+
 #[component]
 fn InputButtonNode(
   meta: Option<Box<ory_kratos_client_wasm::models::UiText>>,
@@ -145,6 +163,7 @@ fn InputButtonNode(
   // submission; the deprecated stringly `onclick` field is ignored because
   // honoring it would mean eval().
   let trigger = attrs.onclick_trigger;
+  let resends = resends_code(&attrs);
 
   rsx! {
     button {
@@ -154,9 +173,17 @@ fn InputButtonNode(
       name: attrs.name,
       r#type: input_type_token(attrs.r#type),
       value: parse_json_string(&attrs.value),
-      onclick: move |_| async move {
-        if let Some(trigger) = trigger {
-          invoke_webauthn_trigger(onclick_trigger_fn(trigger)).await;
+      // The code field is required, and asking for a new code leaves it empty.
+      formnovalidate: resends,
+      onclick: move |_| {
+        // Before the await, so the field is empty when the form is posted.
+        if resends {
+          clear_code_field();
+        }
+        async move {
+          if let Some(trigger) = trigger {
+            invoke_webauthn_trigger(onclick_trigger_fn(trigger)).await;
+          }
         }
       },
       if let Some(ref label) = meta {
@@ -849,7 +876,41 @@ pub fn FormBuilder(
 
 #[cfg(test)]
 mod tests {
-  use super::{TEL_REGEX, checkbox_helper, is_retired_node, strip_separators};
+  use super::{FormBuilder, TEL_REGEX, checkbox_helper, is_retired_node, strip_separators};
+  use dioxus::prelude::*;
+  use ory_kratos_client_wasm::models::UiContainer;
+
+  /// The code step of Kratos's verification and recovery flows.
+  const CODE_STEP: &str = r#"{ "action": "http://kratos/v?flow=f1", "method": "POST", "nodes": [
+    { "type": "input", "group": "default", "messages": [], "meta": {}, "attributes": {
+      "node_type": "input", "name": "csrf_token", "type": "hidden", "disabled": false } },
+    { "type": "input", "group": "code", "messages": [], "meta": {}, "attributes": {
+      "node_type": "input", "name": "code", "type": "text", "required": true, "disabled": false } },
+    { "type": "input", "group": "code", "messages": [], "meta": {}, "attributes": {
+      "node_type": "input", "name": "method", "type": "submit", "value": "code",
+      "disabled": false } },
+    { "type": "input", "group": "code", "messages": [], "meta": {}, "attributes": {
+      "node_type": "input", "name": "email", "type": "submit", "value": "a@b.co",
+      "disabled": false } }]}"#;
+
+  #[test]
+  fn a_new_code_can_be_asked_for_with_the_code_field_empty() {
+    let html = dioxus_ssr::render_element(rsx! {
+      FormBuilder { ui: serde_json::from_str::<UiContainer>(CODE_STEP).unwrap() }
+    });
+    let button = |name: &str| {
+      let named = html.split("<button").find(|tag| tag.contains(name));
+      named.and_then(|tag| tag.split('>').next()).unwrap()
+    };
+    assert!(
+      button("name=\"email\"").contains("formnovalidate"),
+      "{html}"
+    );
+    assert!(
+      !button("name=\"method\"").contains("formnovalidate"),
+      "{html}"
+    );
+  }
 
   /// The number that was refused at registration, in the shapes people
   /// actually type it, all landing on the same digits.
