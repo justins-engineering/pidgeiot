@@ -3,8 +3,9 @@
 
   python3 -m unittest scripts/test_signup_alerts.py
 
-Skips without the dev dovecote on loopback. Each run queues one signup alert and sends up to five
-feedback mails there.
+Skips without the dev dovecote on loopback. The secret checks need `KRATOS_HOOK_SECRET` in
+`dovecote/.dev.vars`. With `OPS_ALERT_EMAIL` there too, each run queues one signup alert and sends
+up to five feedback mails.
 """
 
 import json
@@ -69,12 +70,14 @@ class SignupHook(unittest.TestCase):
                     {"Cookie": "X-Kratos-Hook-Secret=" + secret}):
       self.assertEqual(call("POST", "/internal/signup", signup(), headers)[0], 403)
 
-  def test_the_secret_records_a_signup_and_a_bad_body_is_refused(self):
+  def test_the_secret_is_accepted_and_a_bad_body_is_refused(self):
     secret = dev_var("KRATOS_HOOK_SECRET")
     if not secret:
       self.skipTest("dovecote/.dev.vars holds no KRATOS_HOOK_SECRET")
     headers = {"X-Kratos-Hook-Secret": secret}
-    self.assertEqual(call("POST", "/internal/signup", signup(), headers), (200, "recorded"))
+    # With no recipient no digest is mailed, so the route stores nothing.
+    answer = "recorded" if dev_var("OPS_ALERT_EMAIL") else "ignored"
+    self.assertEqual(call("POST", "/internal/signup", signup(), headers), (200, answer))
     for body in ({"email": "a@b.io"}, {"identity_id": "x", "email": "a@b.io"}, []):
       self.assertEqual(call("POST", "/internal/signup", body, headers)[0], 400)
 
