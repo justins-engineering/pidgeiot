@@ -527,6 +527,7 @@ INVENTORY_QUERIES = {
              " WHERE created_by = :'id'::uuid OR lower(email) = :'email' ORDER BY id",
   "consent": "SELECT seq::text, purpose, source, notice_version FROM consent_events"
              " WHERE identity_id = :'id'::uuid ORDER BY seq",
+  "signups": "SELECT count(*)::text FROM signup_events WHERE identity_id = :'id'::uuid",
   "errors": "SELECT count(*)::text FROM error_events WHERE user_id = :'id'::uuid",
   "contact": "SELECT count(*)::text FROM contact_submissions WHERE user_id = :'id'::uuid",
   "usage": "SELECT count(*)::text FROM billing_usage_periods"
@@ -588,6 +589,8 @@ VERIFY_QUERIES = {
                                 " WHERE lower(email) = :'email'",
   "consent_events.identity_id": "SELECT count(*) FROM consent_events"
                                 " WHERE identity_id = :'id'::uuid",
+  "signup_events.identity_id": "SELECT count(*) FROM signup_events"
+                               " WHERE identity_id = :'id'::uuid",
   "dashboard_state.user_id": "SELECT count(*) FROM dashboard_state WHERE user_id = :'id'::uuid",
   "dashboards.user_id": "SELECT count(*) FROM dashboards WHERE user_id = :'id'::uuid",
   "dashboards.created_by": "SELECT count(*) FROM dashboards WHERE created_by = :'id'::uuid",
@@ -633,8 +636,8 @@ def inventory(db, identity):
     out.update({key: 0 if key == "rule_usage" else [] for key in RULE_INVENTORY_QUERIES})
   for key, sql in queries.items():
     rows = db.rows(sql, id=identity["id"], email=identity["email"] or NO_EMAIL)
-    out[key] = int(rows[0][0]) if key in ("errors", "contact", "usage", "owner_email",
-                                          "org_identity", "rule_usage") else rows
+    out[key] = int(rows[0][0]) if key in ("signups", "errors", "contact", "usage",
+                                          "owner_email", "org_identity", "rule_usage") else rows
   return out
 
 
@@ -785,6 +788,8 @@ def sweep_sql(mode, rules=False):
     consent += f" AND purpose <> '{TERMS_PURPOSE}'"
   return [
     ("consent_events", consent),
+    # A waiting row would mail the address to ops after the account is gone.
+    ("signup_events", "DELETE FROM signup_events WHERE identity_id = :'id'::uuid"),
     # Correspondence the sender addressed to us: detach, never delete.
     ("contact_submissions", "UPDATE contact_submissions SET user_id = NULL"
                             " WHERE user_id = :'id'::uuid"),
@@ -1062,7 +1067,8 @@ def orphan_report(databases, known_ids):
   columns = [
     ("flocks", "user_id"), ("pigeon_acl", "entity_id"), ("alert_definitions", "user_id"),
     ("organization_members", "user_id"), ("organization_invites", "created_by"),
-    ("consent_events", "identity_id"), ("dashboard_state", "user_id"),
+    ("consent_events", "identity_id"), ("signup_events", "identity_id"),
+    ("dashboard_state", "user_id"),
     ("dashboards", "user_id"), ("dashboards", "created_by"),
     ("error_events", "user_id"), ("contact_submissions", "user_id"),
   ]
