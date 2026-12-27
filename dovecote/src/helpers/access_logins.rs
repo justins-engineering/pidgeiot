@@ -36,7 +36,8 @@ const LOOKBACK: Duration = Duration::minutes(15);
 /// the wider read cannot mail a login twice.
 const MAX_LOOKBACK: Duration = Duration::hours(23);
 
-/// Key in `access_logins_seen` whose `at` is when the last read that worked was made.
+/// Key in `access_logins_seen` whose `at` is when the last read that worked was made, or the
+/// first run while none has.
 const LAST_READ: &str = "last read";
 
 const PATH: &str = "/access/logs/access_requests?direction=desc&limit=100&since=";
@@ -256,7 +257,7 @@ async fn send_notice(env: &Env, client: &Client, recipient: &str, notice: &Notic
   sent
 }
 
-/// When the last read that worked was made, `None` before the first.
+/// The recorded time to read on from, `None` on the first run.
 async fn last_read(client: &Client) -> Result<Option<OffsetDateTime>> {
   // `now()` keeps the read out of Hyperdrive's query cache.
   let rows = client
@@ -269,7 +270,7 @@ async fn last_read(client: &Client) -> Result<Option<OffsetDateTime>> {
   Ok(rows.first().map(|row| row.get("at")))
 }
 
-/// Records that the read made at `at` was handled, so the next run reads on from it.
+/// Sets the time the next run reads on from.
 async fn mark_read(client: &Client, at: OffsetDateTime) -> Result<()> {
   client
     .query_typed(
@@ -338,8 +339,9 @@ async fn mail_logins(
 
 /// Mails ops the Access logins no earlier run mailed, allowed or blocked, as one email. Every
 /// Access application on the account is covered. Each run reads on from the last read that
-/// worked, so logins made during an outage are mailed after it. A read that fails, or a log
-/// with more records than one run reads, is mailed too, once a day.
+/// worked, or from the first run while none has, so logins made during an outage are mailed
+/// after it. A read that fails, or a log with more records than one run reads, is mailed too,
+/// once a day.
 ///
 /// Does nothing where `OPS_ALERT_EMAIL`, the account var or the token secret is unset.
 pub async fn report_access_logins(env: &Env) -> Result<()> {
@@ -361,8 +363,15 @@ pub async fn report_access_logins(env: &Env) -> Result<()> {
   let client = get_db_client(env).await?;
   ensure_seen_table(&client).await?;
   let now = OffsetDateTime::now_utc();
-  let from = last_read(&client).await?.unwrap_or(now) - LOOKBACK;
-  let since = log_time(from.max(now - MAX_LOOKBACK))?;
+  let from = match last_read(&client).await? {
+    Some(at) => at,
+    // Recorded before the read, so logins made until the first one that works are mailed too.
+    None => {
+      mark_read(&client, now).await?;
+      now
+    }
+  };
+  let since = log_time((from - LOOKBACK).max(now - MAX_LOOKBACK))?;
 
   let (mut logins, cut_short) = match read_window(&account, &token, &since).await {
     Ok(read) => read,
