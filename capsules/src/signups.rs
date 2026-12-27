@@ -105,8 +105,8 @@ const HEAD_MANY: &str = " new accounts were registered on PidgeIoT.\n";
 const FLAGGED_ONE: &str = "1 of them uses our own domain or a placeholder domain.\n";
 const FLAGGED: &str = " of them use our own domain or a placeholder domain.\n";
 const QUEUED: &str = " more are waiting for the next email.\n";
-const FOOT: &str = "\nChecks run every 5 minutes. An account here may not have verified its address yet. Look \
-an id up in the Kratos admin console.\n";
+const FOOT: &str = "\nChecks run every 5 minutes. An account here may not have verified its address \
+yet. Look an id up in the Kratos admin console.\n";
 /// The longest line an account takes: its id, the longest label, bracketed, and the newline.
 const LINE_LEN: usize = Hyphenated::LENGTH + "  (placeholder domain)\n".len();
 /// Room for the three counts a digest can print, 20 digits each, and the blank lines.
