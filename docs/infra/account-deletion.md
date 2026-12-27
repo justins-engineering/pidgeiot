@@ -97,8 +97,8 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    and needs its own owner before the org can go.
 6. **Sweep what no route reaches**, one transaction per database:
    `consent_events`; `signup_events`, where a row still waiting would mail the
-   address to ops after the account is gone; `contact_submissions.user_id` set
-   to NULL, because the row is correspondence the sender addressed to us;
+   account id to ops after the account is gone; `contact_submissions.user_id`
+   set to NULL, because the row is correspondence the sender addressed to us;
    `billing_usage_periods`
    and `billing_meter_reports`; residual `organization_members` and
    `organization_invites` rows on `user_id`/`email`/`invited_by`/`created_by`
@@ -175,7 +175,9 @@ confers. The run holds any id that turns out to name an `organizations` row.
 
 ## What the procedure does not reach
 
-Nine things survive it. Each needs a deliberate decision rather than a flag.
+Eight things survive it. Each needs a deliberate decision rather than a flag.
+A new-account notice already in the ops inbox is not among them: it holds only the account id,
+which names nobody once the identity is gone, except through the DSAR log of an erasure.
 
 - **Stripe.** Deleting an organization does not touch its customer or
   subscription; the script never calls Stripe and refuses an org carrying
@@ -199,10 +201,6 @@ Nine things survive it. Each needs a deliberate decision rather than a flag.
   on an identity, so every verification and recovery mail ever queued for the
   address survives the identity. Removing those is a direct write against the
   Kratos DSN.
-- **A new-account notice already mailed.** Every signup's address is mailed to
-  the ops inbox within minutes ([activity-alerts.md](activity-alerts.md)), and
-  the sweep reaches only a notice still waiting. Search the inbox for the
-  address and delete what it finds, from the trash too.
 - **An address inside somebody else's alert.** `alert_definitions.channel`
   carries the recipient list (`{"Email":{"to":[…]}}`), so an alert belonging
   to an account that stays can name an address that has just been deleted.

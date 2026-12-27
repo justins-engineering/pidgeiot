@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use capsules::signups::{SIGNUP_DIGEST_LIST_CAP, format_signup_digest};
+use capsules::signups::{NewAccount, SIGNUP_DIGEST_LIST_CAP, SignupFlag, format_signup_digest};
 use tokio_postgres::{Client, types::Type};
 use uuid::Uuid;
 use worker::{Env, Error, Result, console_error};
@@ -36,7 +36,7 @@ async fn ensure_signup_table(client: &Client) -> Result<()> {
       "CREATE TABLE IF NOT EXISTS signup_events (
         seq BIGSERIAL PRIMARY KEY,
         identity_id UUID NOT NULL UNIQUE,
-        email TEXT NOT NULL,
+        flag TEXT,
         at TIMESTAMPTZ NOT NULL DEFAULT now()
       );",
     )
@@ -49,15 +49,20 @@ async fn ensure_signup_table(client: &Client) -> Result<()> {
   Ok(())
 }
 
-/// Queues a new account for the next digest. Kratos retries a hook, so a second row for the same
-/// identity is dropped.
-pub async fn record_signup(client: &Client, identity_id: Uuid, email: &str) -> Result<()> {
+/// Queues a new account for the next digest, without its address. Kratos retries a hook, so a
+/// second row for the same identity is dropped.
+pub async fn record_signup(
+  client: &Client,
+  identity_id: Uuid,
+  flag: Option<SignupFlag>,
+) -> Result<()> {
   ensure_signup_table(client).await?;
+  let flag = flag.map(SignupFlag::label);
   client
     .query_typed(
-      "INSERT INTO signup_events (identity_id, email) VALUES ($1, $2)
+      "INSERT INTO signup_events (identity_id, flag) VALUES ($1, $2)
        ON CONFLICT (identity_id) DO NOTHING;",
-      &[(&identity_id, Type::UUID), (&email, Type::TEXT)],
+      &[(&identity_id, Type::UUID), (&flag, Type::TEXT)],
     )
     .await
     .map_err(|e| {
@@ -70,7 +75,7 @@ pub async fn record_signup(client: &Client, identity_id: Uuid, email: &str) -> R
 /// The oldest accounts waiting for a digest and how many wait behind them.
 struct SignupBatch {
   seqs: Vec<i64>,
-  emails: Vec<String>,
+  accounts: Vec<NewAccount>,
   queued: usize,
 }
 
@@ -80,7 +85,7 @@ async fn read_signup_batch(client: &Client) -> Result<SignupBatch> {
   // `now()` keeps the read out of Hyperdrive's query cache, which would mail a digest twice.
   let rows = client
     .query_typed(
-      "SELECT seq, email, count(*) OVER () AS total, now() AS read_at
+      "SELECT seq, identity_id, flag, count(*) OVER () AS total, now() AS read_at
        FROM signup_events ORDER BY seq LIMIT $1;",
       &[(&(SIGNUP_DIGEST_LIST_CAP as i64), Type::INT8)],
     )
@@ -89,7 +94,15 @@ async fn read_signup_batch(client: &Client) -> Result<SignupBatch> {
   let total: i64 = rows.first().map_or(0, |row| row.get("total"));
   Ok(SignupBatch {
     seqs: rows.iter().map(|row| row.get("seq")).collect(),
-    emails: rows.iter().map(|row| row.get("email")).collect(),
+    accounts: rows
+      .iter()
+      .map(|row| NewAccount {
+        identity_id: row.get("identity_id"),
+        flag: row
+          .get::<_, Option<&str>>("flag")
+          .and_then(SignupFlag::from_label),
+      })
+      .collect(),
     queued: (total as usize).saturating_sub(rows.len()),
   })
 }
@@ -118,10 +131,10 @@ pub async fn send_signup_digest(env: &Env) -> Result<()> {
   ensure_signup_table(&client).await?;
 
   let batch = read_signup_batch(&client).await?;
-  if batch.emails.is_empty() {
+  if batch.accounts.is_empty() {
     return Ok(());
   }
-  let (subject, text) = format_signup_digest(&batch.emails, batch.queued);
+  let (subject, text) = format_signup_digest(&batch.accounts, batch.queued);
   send_text_email(env, &recipient, &subject, &text).await?;
   delete_signups(&client, &batch.seqs).await
 }

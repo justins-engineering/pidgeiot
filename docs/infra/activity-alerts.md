@@ -10,10 +10,11 @@ everywhere but production.
 | Feedback sent straight to the API | `POST /feedback` | With the feedback email itself |
 | Cloudflare Access logins | Access's authentication log | At most one email per 5 minutes |
 
-None of them mails or stores a visitor's address. The privacy policy keeps addresses in web
-logs for 7 days, and the alerts stay inside that: a feedback alert names the Cloudflare Ray
-ID, which finds the request and its address in the Worker's logs. The Access login alert does
-name an address, the one that logged in to one of our own Access applications. That is ours
+None of them mails or stores a visitor's IP address. The privacy policy keeps those in web logs
+for 7 days, and the alerts stay inside that: a feedback alert names the Cloudflare Ray ID,
+which finds the request and where it came from in the Worker's logs. A new-account alert names
+the account by its id, not its email address. The Access login alert does name an IP address,
+the one that logged in to one of our own Access applications. That is ours
 or an intruder's, never a customer's, and Cloudflare keeps it in the Access log either way,
 for as long as the plan sets.
 
@@ -25,11 +26,15 @@ those rows (`helpers/signups.rs`). So one signup is one email within 5 minutes.
 
 Every queued account is named in some email. When more than 40 wait, the email says how many are
 left and the next runs mail them in the order they registered, so a flood cannot push an
-address out unseen. It can delay one: a thousand signups take about two hours to mail.
+account out unseen. It can delay one: a thousand signups take about two hours to mail.
 
-An address at one of our own domains or at a placeholder domain (`example.com`, `.test`, and
+The email names an account by its Kratos identity id. Look the id up in the admin console
+([kratos-admin-ui.md](kratos-admin-ui.md)) to see the address. dovecote never stores or mails
+the address the hook sends. It only checks the domain.
+
+An account at one of our own domains or at a placeholder domain (`example.com`, `.test`, and
 the other names RFC 2606 reserves) is marked and listed before the others in its email,
-because nobody outside can verify an account there. Five or more accounts waiting make the
+because nobody outside can verify an address there. Five or more accounts waiting make the
 subject "Signup burst". The rules are `capsules::signups::signup_flag` and
 `format_signup_digest`.
 
@@ -86,12 +91,12 @@ To check it, register a throwaway account. The email arrives after the next cron
 
 The site's form always sends the page path, and a browser can only post JSON to the API from
 the site's own origin. A `POST /feedback` with no page path or another `Origin` therefore did
-not come from the form. Its email's subject ends "sent straight to the API" and its body adds
-the caller's country and network. A script can send both values, so an email without those
-words does not prove the post came from the form.
+not come from the form, and its email's subject ends "sent straight to the API". A script can
+send both values, so an email without those words does not prove the post came from the form.
 
-Every feedback email carries the Ray ID. To find the caller's address, search the dovecote
-Worker's logs for it within 7 days. The route logs the address on the same line.
+Every feedback email carries the Ray ID. To find where the post came from, search the dovecote
+Worker's logs for it within 7 days. The route logs the caller's IP address beside it and, for a
+post sent straight to the API, the country and network on the next line.
 
 The route also takes 5 posts a minute per address (`FEEDBACK_LIMITER`), since each accepted
 post is an email. That slows one address and does not bound the inbox, because a caller that
