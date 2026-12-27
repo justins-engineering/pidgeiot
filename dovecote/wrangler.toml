@@ -417,8 +417,9 @@ new_sqlite_classes = ["ThingSpaceSession"]
 [triggers]
 crons = ["*/5 * * * *"]
 
+# worker-build 0.10 refuses the worker 0.9 in Cargo.toml. Move the two together.
 [build]
-command = "cargo install -q worker-build && worker-build --release"
+command = "cargo install -q worker-build@^0.9 && worker-build --release"
 watch_dir = ["./src"]
 
 # Staging: a SEPARATE script named `dovecote-staging` (wrangler's default
