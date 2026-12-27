@@ -142,6 +142,7 @@ pub async fn send_signup_digest(env: &Env) -> Result<()> {
 #[cfg(test)]
 mod tests {
   const KRATOS_YML: &str = include_str!("../../../schemas/kratos/kratos.yml");
+  const HOOK_BODY: &str = include_str!("../../../schemas/kratos/hooks/signup.jsonnet");
 
   /// Kratos runs one hook list per signup method and never merges them, so a list without the
   /// hook is a way to sign up unseen. It goes ahead of the hook that redirects.
@@ -170,6 +171,30 @@ mod tests {
       assert!(redirect.is_none_or(|redirect| reported < redirect));
     }
   }
+
+  /// Kratos ignores the hook's answer, so a wrong address or field name loses signups silently.
+  #[test]
+  fn the_signup_hook_posts_the_account_to_the_signup_route() {
+    let entry: Vec<&str> = KRATOS_YML
+      .lines()
+      .map(str::trim)
+      .skip_while(|line| *line != "- &signup_hook_entry")
+      .take_while(|line| *line != "password:")
+      .collect();
+    for line in [
+      "hook: web_hook",
+      "url: http://host.docker.internal:8787/internal/signup",
+      "method: POST",
+      "body: file:///opt/kratos/hooks/signup.jsonnet",
+      "name: X-Kratos-Hook-Secret",
+      "in: header",
+    ] {
+      assert!(entry.contains(&line), "{line}");
+    }
+    let fields: Vec<&str> = HOOK_BODY.lines().map(str::trim).collect();
+    assert!(fields.contains(&"identity_id: ctx.identity.id,"));
+    assert!(fields.contains(&"email: ctx.identity.traits.email,"));
+  }
 }
 
 /// `cargo test -p dovecote --target x86_64-unknown-linux-gnu -- --ignored signups`
@@ -178,18 +203,29 @@ mod pg {
   use super::*;
   use crate::helpers::rule_store::pg::{Scratch, run};
 
-  async fn queued_ids(client: &Client) -> Vec<Uuid> {
+  /// What waits, read without the code under test.
+  async fn queued(client: &Client) -> Vec<(Uuid, Option<String>)> {
     let rows = client
-      .query("SELECT identity_id FROM signup_events ORDER BY seq", &[])
+      .query(
+        "SELECT identity_id, flag FROM signup_events ORDER BY seq",
+        &[],
+      )
       .await
-      .expect("rows");
-    rows.iter().map(|row| row.get(0)).collect()
+      .expect("Failed to read signup_events");
+    rows.iter().map(|row| (row.get(0), row.get(1))).collect()
   }
 
-  async fn queue(client: &Client, id: u128, flag: Option<SignupFlag>) {
-    record_signup(client, Uuid::from_u128(id), flag)
-      .await
-      .expect("queued");
+  /// Queues accounts `ids` in the order given, without the code under test.
+  async fn queue(client: &Client, ids: &[u128]) {
+    for id in ids {
+      client
+        .execute(
+          "INSERT INTO signup_events (identity_id) VALUES ($1)",
+          &[&Uuid::from_u128(*id)],
+        )
+        .await
+        .expect("Failed to queue an account");
+    }
   }
 
   #[test]
@@ -198,58 +234,55 @@ mod pg {
     run(async {
       let db = Scratch::new("signup_once").await;
       let client = db.client().await;
-      queue(&client, 1, Some(SignupFlag::OwnDomain)).await;
-      queue(&client, 1, None).await;
-
-      let batch = read_signup_batch(&client).await.expect("batch");
-      let account = NewAccount {
-        identity_id: Uuid::from_u128(1),
-        flag: Some(SignupFlag::OwnDomain),
-      };
-      assert_eq!(batch.accounts, [account]);
+      let id = Uuid::from_u128(1);
+      for flag in [Some(SignupFlag::OwnDomain), None] {
+        record_signup(&client, id, flag)
+          .await
+          .expect("Failed to record a signup");
+      }
+      assert_eq!(queued(&client).await, [(id, Some("our own domain".into()))]);
       db.drop().await;
     });
   }
 
-  // The padding a burst sends first must not push a later account out of every digest.
+  // The padding a burst sends first must not push a later account out of every digest. The ids
+  // fall as the queue grows, so only arrival order gives this answer.
   #[test]
   #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
-  fn an_account_past_the_cap_waits_for_the_next_digest() {
+  fn a_digest_names_the_forty_oldest_and_leaves_the_rest_waiting() {
     run(async {
       let db = Scratch::new("signup_cap").await;
       let client = db.client().await;
-      for id in 0..SIGNUP_DIGEST_LIST_CAP {
-        queue(&client, id as u128, Some(SignupFlag::PlaceholderDomain)).await;
-      }
-      let last = Uuid::from_u128(u128::MAX);
-      queue(&client, u128::MAX, None).await;
+      let ids: Vec<u128> = (1..=41).rev().collect();
+      queue(&client, &ids).await;
 
       let first = read_signup_batch(&client).await.expect("first batch");
-      assert_eq!(first.accounts.len(), SIGNUP_DIGEST_LIST_CAP);
+      let named: Vec<u128> = first
+        .accounts
+        .iter()
+        .map(|account| account.identity_id.as_u128())
+        .collect();
+      assert_eq!(named, ids[..40]);
       assert_eq!(first.queued, 1);
-      assert!(first.accounts.iter().all(|a| a.identity_id != last));
-      delete_signups(&client, &first.seqs).await.expect("delete");
 
-      let second = read_signup_batch(&client).await.expect("second batch");
-      assert_eq!(second.accounts.len(), 1);
-      assert_eq!(second.accounts[0].identity_id, last);
-      assert_eq!(second.queued, 0);
+      delete_signups(&client, &first.seqs).await.expect("delete");
+      assert_eq!(queued(&client).await, [(Uuid::from_u128(1), None)]);
       db.drop().await;
     });
   }
 
   #[test]
   #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
-  fn an_account_queued_while_a_digest_is_mailed_is_kept() {
+  fn deleting_a_read_batch_keeps_an_account_queued_since() {
     run(async {
       let db = Scratch::new("signup_race").await;
       let client = db.client().await;
-      queue(&client, 1, None).await;
+      queue(&client, &[1]).await;
       let batch = read_signup_batch(&client).await.expect("batch");
-      queue(&client, 2, None).await;
+      queue(&client, &[2]).await;
 
       delete_signups(&client, &batch.seqs).await.expect("delete");
-      assert_eq!(queued_ids(&client).await, [Uuid::from_u128(2)]);
+      assert_eq!(queued(&client).await, [(Uuid::from_u128(2), None)]);
       db.drop().await;
     });
   }

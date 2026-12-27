@@ -4,12 +4,15 @@
   python3 -m unittest scripts/test_signup_alerts.py
 
 Skips without the dev dovecote on loopback. The secret checks need `KRATOS_HOOK_SECRET` in
-`dovecote/.dev.vars`. With `OPS_ALERT_EMAIL` there too, each run queues one signup alert and sends
-up to five feedback mails.
+`dovecote/.dev.vars`. With `OPS_ALERT_EMAIL` there too, each run queues two signup alerts, reads
+them back from the dev Postgres container and sends six feedback mails. A second run within a
+minute waits for the feedback limit to reset.
 """
 
 import json
 import os
+import subprocess
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -42,8 +45,19 @@ def dev_var(name):
     return ""
 
 
-def signup():
-  return {"identity_id": str(uuid.uuid4()), "email": "alert-check@example.com"}
+def signup(email="alert-check@example.com"):
+  return {"identity_id": str(uuid.uuid4()), "email": email}
+
+
+def queued_flag(identity_id):
+  """The flag `signup_events` holds for an account, read from the dev Postgres itself."""
+  service = "label=com.docker.compose.service=postgresd"
+  found = subprocess.run(["docker", "ps", "-qf", service],
+                         capture_output=True, check=True, text=True)
+  query = f"SELECT coalesce(flag, 'none') FROM signup_events WHERE identity_id = '{identity_id}'"
+  psql = ["docker", "exec", found.stdout.split()[0], "psql", "-U", "kratos", "-d", "dovecote",
+          "-Atc", query]
+  return subprocess.run(psql, capture_output=True, check=True, text=True).stdout.strip()
 
 
 def setUpModule():
@@ -54,6 +68,16 @@ def setUpModule():
 
 
 class SignupHook(unittest.TestCase):
+  def setUp(self):
+    self.secret = dev_var("KRATOS_HOOK_SECRET")
+    if not self.secret:
+      self.skipTest("dovecote/.dev.vars holds no KRATOS_HOOK_SECRET")
+    # A 400 is past the secret check. Without it every 403 below could be a server with no secret.
+    self.assertEqual(self.post([], self.secret)[0], 400)
+
+  def post(self, body, secret):
+    return call("POST", "/internal/signup", body, {"X-Kratos-Hook-Secret": secret})
+
   def test_a_caller_without_the_secret_is_refused(self):
     for secret in (None, "", "wrong"):
       headers = {} if secret is None else {"X-Kratos-Hook-Secret": secret}
@@ -61,33 +85,42 @@ class SignupHook(unittest.TestCase):
       self.assertEqual(call("POST", "/internal/signup", signup(), headers)[0], 403)
 
   def test_the_secret_counts_only_in_its_header_and_whole(self):
-    secret = dev_var("KRATOS_HOOK_SECRET")
-    if not secret:
-      self.skipTest("dovecote/.dev.vars holds no KRATOS_HOOK_SECRET")
+    secret = self.secret
     for headers in ({"X-Kratos-Hook-Secret": secret[:-1]},
+                    {"X-Kratos-Hook-Secret": secret + "x"},
                     {"X-Kratos-Hook-Secret": secret.swapcase()},
                     {"Authorization": "Bearer " + secret},
                     {"Cookie": "X-Kratos-Hook-Secret=" + secret}):
       self.assertEqual(call("POST", "/internal/signup", signup(), headers)[0], 403)
 
-  def test_the_secret_is_accepted_and_a_bad_body_is_refused(self):
-    secret = dev_var("KRATOS_HOOK_SECRET")
-    if not secret:
-      self.skipTest("dovecote/.dev.vars holds no KRATOS_HOOK_SECRET")
-    headers = {"X-Kratos-Hook-Secret": secret}
-    # With no recipient no digest is mailed, so the route stores nothing.
-    answer = "recorded" if dev_var("OPS_ALERT_EMAIL") else "ignored"
-    self.assertEqual(call("POST", "/internal/signup", signup(), headers), (200, answer))
+  def test_a_bad_body_is_refused(self):
     for body in ({"email": "a@b.io"}, {"identity_id": "x", "email": "a@b.io"}, []):
-      self.assertEqual(call("POST", "/internal/signup", body, headers)[0], 400)
+      self.assertEqual(self.post(body, self.secret)[0], 400)
+
+  def test_a_signup_is_queued_with_its_flag(self):
+    if not dev_var("OPS_ALERT_EMAIL"):
+      # With no recipient no digest is mailed, so the route stores nothing.
+      self.assertEqual(self.post(signup(), self.secret), (200, "ignored"))
+      self.skipTest("dovecote/.dev.vars holds no OPS_ALERT_EMAIL, so nothing is queued")
+    for email, flag in (("a@example.com", "placeholder domain"), ("jane@acme.io", "none")):
+      account = signup(email)
+      self.assertEqual(self.post(account, self.secret), (200, "recorded"))
+      self.assertEqual(queued_flag(account["identity_id"]), flag)
 
 
 class Feedback(unittest.TestCase):
   def test_one_address_is_limited(self):
     post = {"message": "limit check", "page_context": "/"}
-    answers = [call("POST", "/feedback", post)[0] for _ in range(7)]
-    self.assertIn(429, answers)
-    self.assertLessEqual(set(answers), {202, 429})
+    answers = [call("POST", "/feedback", post)[0]]
+    if answers == [429]:
+      # An earlier run spent this minute. The dev limiter's windows start on the minute.
+      time.sleep(61 - time.time() % 60)
+      answers = [call("POST", "/feedback", post)[0]]
+    answers += [call("POST", "/feedback", post)[0] for _ in range(6)]
+    self.assertEqual(answers, [202] * 5 + [429] * 2)
+    # `wrangler dev` believes this header, which Cloudflare sets itself in production.
+    other = {"CF-Connecting-IP": f"2001:db8::{uuid.uuid4().hex[:4]}"}
+    self.assertEqual(call("POST", "/feedback", post, other)[0], 202)
 
 
 if __name__ == "__main__":

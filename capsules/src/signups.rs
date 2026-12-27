@@ -207,6 +207,7 @@ mod tests {
       Some(SignupFlag::OwnDomain)
     );
     assert_eq!(signup_flag("x@jes.contact"), Some(SignupFlag::OwnDomain));
+    assert_eq!(signup_flag("x@justinsengineering.com"), OWN);
     assert_eq!(signup_flag("x@pidgeiot.com."), Some(SignupFlag::OwnDomain));
   }
 
