@@ -8228,6 +8228,24 @@ mod kratos_config_tests {
     assert_eq!(entries.filter(|line| *line == "- hook: session").count(), 0);
   }
 
+  /// A method without its own list falls back to the global one, which has no redirect, and its
+  /// signup ends on the login page with nowhere to enter the code.
+  #[test]
+  fn password_and_passkey_signups_record_consent_first_and_redirect_last() {
+    let registration = flow("registration");
+    for method in ["password:", "passkey:"] {
+      let list: Vec<&str> = registration
+        .iter()
+        .copied()
+        .skip_while(|line| *line != method)
+        .skip(2)
+        .take_while(|line| line.starts_with("- "))
+        .collect();
+      assert_eq!(list.first(), Some(&"- *consent_registration_hook_entry"));
+      assert_eq!(list.last(), Some(&"- hook: show_verification_ui"));
+    }
+  }
+
   #[test]
   fn verification_is_on_and_mails_a_code() {
     let verification = flow("verification");
