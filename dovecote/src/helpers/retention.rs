@@ -81,6 +81,10 @@ async fn org_retention_rungs(client: &Client) -> Result<(Vec<Uuid>, Vec<&'static
     let status: String = row.get("subscription_status");
     let comp_plan: Option<String> = row.get("comp_plan");
     ids.push(row.get::<_, Uuid>("id"));
+    // An organization still being provisioned has no plan yet
+    if plan.is_empty() {
+      continue;
+    }
     rungs.push(retention_rung(
       Some(&plan),
       Some(&status),

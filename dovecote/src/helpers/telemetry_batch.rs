@@ -133,6 +133,8 @@ pub fn resolve_batch(
     .collect();
 
   resolved.sort_by_key(|reading| reading.at_secs);
+  // History keeps one row per second, so one reading per second is enough
+  resolved.dedup_by_key(|reading| reading.at_secs);
   Ok(resolved)
 }
 
@@ -159,6 +161,11 @@ pub fn merge_batch(blob: &mut TelemetryBlob, readings: &mut [ResolvedReading]) {
     let mut previous = HashMap::new();
 
     for (key, value) in &reading.metrics {
+      assert!(
+        !value.contains('\0'),
+        "telemetry value for {key} holds a NUL: {value}"
+      );
+
       if let Some(entry) = blob.get(key) {
         previous.insert(key.clone(), entry.clone());
 

@@ -1,15 +1,12 @@
 /// Constant-time byte comparison for secret material -- a plain `==`
 /// short-circuits on the first differing byte, which leaks prefix-match
-/// timing to a caller probing the secret. Length still leaks (unavoidable
-/// without padding) but reveals nothing useful on its own.
+/// timing to a caller probing the secret. Both inputs are walked together, so
+/// there is no early return for a caller to time.
 ///
 /// Used by the internal service-secret gate (`GET
 /// /internal/coap-psk/:pigeon_id`, `lib.rs`) and by Stripe webhook
 /// signature comparison (`helpers/stripe.rs`).
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-  if a.len() != b.len() {
-    return false;
-  }
   a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
