@@ -1,5 +1,6 @@
 ---
 config:
+  layout: elk
   theme: null
   themeVariables:
     fontFamily: "Courier New"
@@ -67,45 +68,51 @@ flowchart TB
   classDef subTitle font-size:18px,font-weight: 500;
 
   subgraph Endpoints ["Endpoints"]
-    User(["User (WASM Dashboard)"]):::endpoint
-    IoT(["IoT Device(s)"]):::endpoint
+    User("User (WASM Dashboard)"):::endpoint
+    IoT("IoT Device(s)"):::endpoint
+  end
+
+  subgraph SelfHosted ["Off-Edge Services"]
+    Kratos["Ory Kratos\n(Dashboard sessions, VPS via Cloudflare Tunnel)"]:::selfhosted
+    Postgres[("Managed PostgreSQL\n(Cross-device mirror, telemetry history, identities)")]:::storage
   end
 
   subgraph Cloudflare ["Cloudflare Edge Compute"]
     Fancier["fancier Worker\n(Static WASM Dashboard Assets)"]:::cloudflare
     Router["dovecote Edge Router\n(HTTPS / WebSocket Ingestion)"]:::cloudflare
+    R2[("R2 Bucket\n(Content-addressed firmware)")]:::cloudflare
     DO_Pigeon["Pigeon Durable Object\n(1:1 per device, SQLite, source of truth)"]:::cloudflare
     Queue["Cloudflare Queue\n(Telemetry buffer)"]:::cloudflare
-    R2[("R2 Bucket\n(Content-addressed firmware)")]:::cloudflare
     Hyperdrive[("Hyperdrive")]:::cloudflare
   end
 
-  subgraph SelfHosted ["Off-Edge Services"]
-    Kratos["Ory Kratos\n(Dashboard sessions, VPS via Cloudflare Tunnel)"]:::selfhosted
-    Loft["loft\n(CoAP terminator, DTLS/UDP + TLS/TCP :5684, VPS)"]:::selfhosted
-    Pigeonhole["pigeonhole\n(MQTT broker, TLS :8883, same VPS)"]:::selfhosted
-    Postgres[("Managed PostgreSQL\n(Cross-device mirror, telemetry history, identities)")]:::storage
+  subgraph Terminators ["Transport Terminators (VPS)"]
+    Loft["loft\n(CoAP terminator, DTLS/UDP + TLS/TCP :5684)"]:::selfhosted
+    Pigeonhole["pigeonhole\n(MQTT broker, TLS :8883)"]:::selfhosted
   end
 
   subgraph BYO ["Bring Your Own (optional)"]
     LineProto[("InfluxDB-line-protocol endpoint\n(per device)")]:::byo
   end
 
-  class Endpoints,Cloudflare,SelfHosted,BYO subTitle;
+  class Endpoints,Cloudflare,SelfHosted,Terminators,BYO subTitle;
 
   %% Routing
-  User <--> Fancier
   User -- "Kratos session cookie" --> Kratos
+  User <--> Fancier
+  User -- "dashboard API" --> Router
   IoT -- "HTTPS / WebSocket, Ed25519-signed 69-byte token" --> Router
   IoT -- "CoAP over DTLS/UDP or TLS/TCP" --> Loft
   IoT -- "MQTT over TLS" --> Pigeonhole
   Loft -- "device routes over HTTPS" --> Router
   Pigeonhole -- "device routes over HTTPS" --> Router
-  Router -- "proxy_to_pigeon_do" --> DO_Pigeon
   Router -- "session check" --> Kratos
   Router -- "firmware upload / Range download" --> R2
-  DO_Pigeon -- "best-effort sync" --> Hyperdrive
-  Hyperdrive --> Postgres
+  Router -- "proxy_to_pigeon_do" --> DO_Pigeon
+  Router -- "relational reads / writes" --> Hyperdrive
   Router -- "enqueue telemetry" --> Queue
-  Queue -- "consumer write (history)" --> Postgres
+  Kratos -- "identities" --> Postgres
+  DO_Pigeon -- "best-effort sync" --> Hyperdrive
+  Queue -- "consumer write (history)" --> Hyperdrive
+  Hyperdrive --> Postgres
   Queue -. "optional, per device" .-> LineProto

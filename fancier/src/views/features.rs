@@ -209,7 +209,7 @@ pub fn FeaturesPage() -> Element {
         div { class: "lg:col-span-5 flex flex-wrap gap-3",
           span { class: "badge badge-ghost font-mono", "rule engine · planned" }
           span { class: "badge badge-ghost font-mono", "per-flock storage · planned" }
-          span { class: "badge badge-ghost font-mono", "beta · pre-revenue" }
+          span { class: "badge badge-ghost font-mono", "pre-revenue" }
         }
       }
     }
@@ -220,9 +220,9 @@ pub fn FeaturesPage() -> Element {
           h2 { class: "text-3xl md:text-4xl font-extrabold tracking-tight mb-2",
             "Easier to see than to read about."
           }
-          // The public demo is one real allowlisted device, not a flock.
+          // The public demo is one pigeon fed simulated readings, not a flock.
           p { class: "text-lg md:text-xl text-base-content/70",
-            "A real device is reporting into the demo page right now: live, no signup."
+            "Every 30 seconds a program posts simulated readings to a real account through the device API, and the demo page shows them with no signup."
           }
         }
         div { class: "md:ml-auto flex flex-col sm:flex-row gap-3 shrink-0",

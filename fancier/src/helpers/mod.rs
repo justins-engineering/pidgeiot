@@ -2,6 +2,7 @@ mod ory_ui;
 pub use ory_ui::autocomplete_token;
 pub use ory_ui::continue_anchor_href;
 pub use ory_ui::extract_ui_messages;
+pub use ory_ui::field_message;
 pub use ory_ui::input_type_token;
 pub use ory_ui::onclick_trigger_fn;
 pub use ory_ui::onload_trigger_fn;
@@ -33,7 +34,8 @@ pub use session_end::{session_lost, watch_session_expiry};
 
 mod session_start;
 pub use session_start::{
-  adopt_kratos_session, kratos_return_to, kratos_settings_handoff, session_already_available,
+  Adoption, adopt_kratos_session, kratos_return_to, kratos_settings_handoff,
+  session_already_available,
 };
 
 mod return_to;

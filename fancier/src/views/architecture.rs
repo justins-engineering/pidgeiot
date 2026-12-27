@@ -18,8 +18,7 @@ pub fn Architecture() -> Element {
 
       // 3. Diagram
       div {
-        // Constrains the max width so it fits nicely on desktop monitors without blowing up
-        class: "w-full max-h-screen flex grow justify-center",
+        class: "w-full flex grow justify-center",
         dangerous_inner_html: "{ARCHITECTURE_SVG}",
       }
     }

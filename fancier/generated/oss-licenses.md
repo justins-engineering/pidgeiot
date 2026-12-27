@@ -1,6 +1,6 @@
 Jump to a license:
 
-- [MIT License (MIT)](#license-fancier-MIT) — 223 package(s)
+- [MIT License (MIT)](#license-fancier-MIT) — 225 package(s)
 - [Unicode License v3 (Unicode-3.0)](#license-fancier-Unicode-3.0) — 19 package(s)
 - [Apache License 2.0 (Apache-2.0)](#license-fancier-Apache-2.0) — 8 package(s)
 - [zlib License (Zlib)](#license-fancier-Zlib) — 5 package(s)
@@ -840,7 +840,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [uuid 1.29.3](https://github.com/uuid-rs/uuid)
+**Used by:** [uuid 1.30.0](https://github.com/uuid-rs/uuid)
 
 
 ````text
@@ -1573,7 +1573,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [smallvec 1.16.6](https://github.com/smallvec/smallvec)
+**Used by:** [smallvec 1.16.7](https://github.com/smallvec/smallvec)
 
 
 ````text
@@ -1606,6 +1606,39 @@ DEALINGS IN THE SOFTWARE.
 ````
 
 **Used by:** [block-buffer 0.10.4](https://github.com/RustCrypto/utils)
+
+
+````text
+Copyright (c) 2018-2026 The rust-random Project Developers
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+````
+
+**Used by:** [getrandom 0.4.4](https://github.com/rust-random/getrandom)
 
 
 ````text
@@ -2463,7 +2496,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [async-stream-impl 0.3.6](https://github.com/tokio-rs/async-stream), [async-stream 0.3.6](https://github.com/tokio-rs/async-stream), [const-serialize-macro 0.7.2](https://github.com/dioxuslabs/dioxus), [const-serialize-macro 0.8.0-alpha.4](https://github.com/dioxuslabs/dioxus), [const-serialize 0.7.2](https://github.com/dioxuslabs/dioxus), [const-serialize 0.8.0-alpha.0](https://github.com/dioxuslabs/dioxus), [content_disposition 0.4.0](https://github.com/y0zong/content-disposition), [dioxus-asset-resolver 0.7.12](https://github.com/DioxusLabs/dioxus/), [dioxus-cli-config 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-config-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-config-macros 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core-types 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-devtools-types 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-devtools 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-document 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-free-icons 0.10.0](https://github.com/dioxus-community/dioxus-free-icons), [dioxus-fullstack-core 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-fullstack-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-fullstack 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-history 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-hooks 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-html-internal-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-html 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-interpreter-js 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-logger 0.7.10](https://github.com/dioxuslabs/dioxus), [dioxus-router-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-router 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-rsx 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-signals 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-ssr 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-stores-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-stores 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-web 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus 0.7.10](https://github.com/DioxusLabs/dioxus/), [fluent-langneg 0.13.1](https://github.com/projectfluent/fluent-langneg-rs), [generational-box 0.7.10](https://github.com/DioxusLabs/dioxus/), [gloo-net 0.6.0](https://github.com/rustwasm/gloo), [gloo-timers 0.3.0](https://github.com/rustwasm/gloo/tree/master/crates/timers), [gloo-utils 0.2.0](https://github.com/rustwasm/gloo/tree/master/crates/utils), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [intl_pluralrules 7.0.2](https://github.com/zbraniecki/pluralrules), [lazy-js-bundle 0.7.10](https://github.com/DioxusLabs/dioxus/), [manganis-core 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis-core), [manganis-macro 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis-macro), [manganis 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis), [sledgehammer_bindgen 0.6.0](https://github.com/demonthos/sledgehammer_bindgen/), [sledgehammer_bindgen_macro 0.6.5](https://github.com/demonthos/sledgehammer_bindgen/), [sledgehammer_utils 0.3.1](https://github.com/demonthos/sledgehammer_utils/), [subsecond-types 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/subsecond), [subsecond 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/subsecond), [type-map 0.5.1](https://github.com/kardeiz/type-map), [warnings-macro 0.2.0](https://github.com/dioxuslabs/warnings), [warnings 0.2.1](https://github.com/dioxuslabs/warnings)
+**Used by:** [async-stream-impl 0.3.6](https://github.com/tokio-rs/async-stream), [async-stream 0.3.6](https://github.com/tokio-rs/async-stream), [const-serialize-macro 0.7.2](https://github.com/dioxuslabs/dioxus), [const-serialize-macro 0.8.0-alpha.4](https://github.com/dioxuslabs/dioxus), [const-serialize 0.7.2](https://github.com/dioxuslabs/dioxus), [const-serialize 0.8.0-alpha.0](https://github.com/dioxuslabs/dioxus), [content_disposition 0.4.0](https://github.com/y0zong/content-disposition), [dioxus-asset-resolver 0.7.12](https://github.com/DioxusLabs/dioxus/), [dioxus-cli-config 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-config-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-config-macros 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core-types 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-core 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-devtools-types 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-devtools 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-document 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-free-icons 0.10.0](https://github.com/dioxus-community/dioxus-free-icons), [dioxus-fullstack-core 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-fullstack-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-fullstack 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-history 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-hooks 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-html-internal-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-html 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-interpreter-js 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-logger 0.7.10](https://github.com/dioxuslabs/dioxus), [dioxus-router-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-router 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-rsx 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-signals 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-ssr 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-stores-macro 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-stores 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus-web 0.7.10](https://github.com/DioxusLabs/dioxus/), [dioxus 0.7.10](https://github.com/DioxusLabs/dioxus/), [fluent-langneg 0.13.1](https://github.com/projectfluent/fluent-langneg-rs), [generational-box 0.7.10](https://github.com/DioxusLabs/dioxus/), [gloo-net 0.6.0](https://github.com/rustwasm/gloo), [gloo-timers 0.3.0](https://github.com/rustwasm/gloo/tree/master/crates/timers), [gloo-utils 0.2.0](https://github.com/rustwasm/gloo/tree/master/crates/utils), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [intl_pluralrules 7.0.2](https://github.com/zbraniecki/pluralrules), [lazy-js-bundle 0.7.10](https://github.com/DioxusLabs/dioxus/), [manganis-core 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis-core), [manganis-macro 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis-macro), [manganis 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/manganis/manganis), [sledgehammer_bindgen 0.6.0](https://github.com/demonthos/sledgehammer_bindgen/), [sledgehammer_bindgen_macro 0.6.5](https://github.com/demonthos/sledgehammer_bindgen/), [sledgehammer_utils 0.3.1](https://github.com/demonthos/sledgehammer_utils/), [subsecond-types 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/subsecond), [subsecond 0.7.10](https://github.com/DioxusLabs/dioxus/tree/main/packages/subsecond), [type-map 0.5.1](https://github.com/kardeiz/type-map), [uuid-rng-internal 1.30.0](https://github.com/uuid-rs/uuid), [warnings-macro 0.2.0](https://github.com/dioxuslabs/warnings), [warnings 0.2.1](https://github.com/dioxuslabs/warnings)
 
 
 ````text
@@ -2491,7 +2524,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [tokio 1.54.2](https://github.com/tokio-rs/tokio)
+**Used by:** [tokio 1.55.0](https://github.com/tokio-rs/tokio)
 
 
 ````text
@@ -2631,7 +2664,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [anyhow 1.0.105](https://github.com/dtolnay/anyhow), [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [inventory 0.3.27](https://github.com/dtolnay/inventory), [itoa 1.0.19](https://github.com/dtolnay/itoa), [lazy_static 1.5.1](https://github.com/rust-lang-nursery/lazy-static.rs), [macro-string 0.1.4](https://github.com/dtolnay/macro-string), [once_cell 1.21.4](https://github.com/matklad/once_cell), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustc-hash 1.1.0](https://github.com/rust-lang-nursery/rustc-hash), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [send_wrapper 0.6.0](https://github.com/thk1/send_wrapper), [serde 1.0.230](https://github.com/serde-rs/serde), [serde_core 1.0.230](https://github.com/serde-rs/serde), [serde_derive 1.0.230](https://github.com/serde-rs/serde), [serde_json 1.0.157](https://github.com/serde-rs/json), [serde_path_to_error 0.1.20](https://github.com/dtolnay/path-to-error), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror-impl 2.0.21](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 2.0.21](https://github.com/dtolnay/thiserror), [unic-langid-impl 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid-macros-impl 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid-macros 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid 0.9.6](https://github.com/zbraniecki/unic-locale), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.4.2](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
+**Used by:** [anyhow 1.0.105](https://github.com/dtolnay/anyhow), [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [inventory 0.3.27](https://github.com/dtolnay/inventory), [itoa 1.0.19](https://github.com/dtolnay/itoa), [lazy_static 1.5.1](https://github.com/rust-lang-nursery/lazy-static.rs), [macro-string 0.1.4](https://github.com/dtolnay/macro-string), [once_cell 1.21.4](https://github.com/matklad/once_cell), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustc-hash 1.1.0](https://github.com/rust-lang-nursery/rustc-hash), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [send_wrapper 0.6.0](https://github.com/thk1/send_wrapper), [serde 1.0.230](https://github.com/serde-rs/serde), [serde_core 1.0.230](https://github.com/serde-rs/serde), [serde_derive 1.0.230](https://github.com/serde-rs/serde), [serde_json 1.0.157](https://github.com/serde-rs/json), [serde_path_to_error 0.1.20](https://github.com/dtolnay/path-to-error), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror-impl 2.0.24](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 2.0.24](https://github.com/dtolnay/thiserror), [unic-langid-impl 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid-macros-impl 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid-macros 0.9.6](https://github.com/zbraniecki/unic-locale), [unic-langid 0.9.6](https://github.com/zbraniecki/unic-locale), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.4.2](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
 
 
 ````text

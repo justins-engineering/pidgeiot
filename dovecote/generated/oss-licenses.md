@@ -1,6 +1,6 @@
 Jump to a license:
 
-- [MIT License (MIT)](#license-dovecote-MIT) — 139 package(s)
+- [MIT License (MIT)](#license-dovecote-MIT) — 140 package(s)
 - [Unicode License v3 (Unicode-3.0)](#license-dovecote-Unicode-3.0) — 21 package(s)
 - [Apache License 2.0 (Apache-2.0)](#license-dovecote-Apache-2.0) — 5 package(s)
 - [BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)](#license-dovecote-BSD-3-Clause) — 5 package(s)
@@ -951,7 +951,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [uuid 1.29.3](https://github.com/uuid-rs/uuid)
+**Used by:** [uuid 1.30.0](https://github.com/uuid-rs/uuid)
 
 
 ````text
@@ -1509,7 +1509,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [smallvec 1.16.6](https://github.com/smallvec/smallvec)
+**Used by:** [smallvec 1.16.7](https://github.com/smallvec/smallvec)
 
 
 ````text
@@ -2347,7 +2347,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [chrono 0.4.46](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [whoami 2.1.3](https://github.com/ardaku/whoami)
+**Used by:** [chrono 0.4.46](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [uuid-rng-internal 1.30.0](https://github.com/uuid-rs/uuid), [whoami 2.1.3](https://github.com/ardaku/whoami)
 
 
 ````text
@@ -2375,7 +2375,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.54.2](https://github.com/tokio-rs/tokio)
+**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.55.0](https://github.com/tokio-rs/tokio)
 
 
 ````text

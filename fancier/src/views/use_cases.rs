@@ -11,7 +11,7 @@ pub fn UseCasesPage() -> Element {
           "If it reports numbers over a network, it fits."
         }
         p { class: "mt-6 text-xl md:text-2xl leading-relaxed max-w-2xl text-base-content/80 text-pretty",
-          "Five shapes we designed for, written as example builds. We're in beta; when these become customer stories, we'll say whose."
+          "Five shapes we designed for, written as example builds. When these become customer stories, we'll say whose."
         }
       }
     }

@@ -30,7 +30,7 @@ pub fn Footer() -> Element {
                 }
               }
               p { class: "text-base mb-8 leading-relaxed",
-                "An open-source IoT platform built in Rust. Security, performance, and reliability by design. Join our community of builders creating the future of connected devices."
+                "Open-source device management for companies that make hardware running embedded Linux or an RTOS. Built in Rust by Justin's Engineering Services LLC."
               }
               div { class: "flex space-x-4",
                 a {

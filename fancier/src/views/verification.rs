@@ -1,13 +1,27 @@
-use crate::components::{Alert, FormBuilder};
+use crate::components::{Alert, FormBuilder, WrongAddress};
 use crate::helpers::{
-  DisplayError, continue_anchor_href, extract_ui_messages, kratos_return_to, url_query_param,
-  view_network_error,
+  DisplayError, continue_anchor_href, extract_ui_messages, kratos_return_to, parse_json_string,
+  url_query_param, view_network_error,
 };
 use crate::{Configuration, Create};
 use dioxus::prelude::*;
 use ory_kratos_client_wasm::apis::frontend_api::{
   create_browser_verification_flow, get_verification_flow,
 };
+use ory_kratos_client_wasm::models::{UiContainer, UiNodeAttributes};
+
+/// The address the flow's code is for. Kratos keeps it as the value of the
+/// resend button.
+fn code_address(ui: &UiContainer) -> Option<String> {
+  ui.nodes
+    .iter()
+    .find_map(|node| match node.attributes.as_ref() {
+      UiNodeAttributes::Input(input) if input.name == "email" => {
+        Some(parse_json_string(&input.value)).filter(|address| !address.is_empty())
+      }
+      _ => None,
+    })
+}
 
 #[component]
 pub fn VerificationFlow(flow: Option<String>) -> Element {
@@ -33,10 +47,11 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
             // accepted the flow reaches `passed_challenge`, and its UI is
             // just a success message plus a manual "Continue" anchor to the
             // after-verification return URL (/session/local?state=true).
-            // Follow that transition automatically — the SPA is expected to
-            // consume it, not render it — so register → verify → signed-in
-            // completes with zero extra clicks. The success page still
-            // renders momentarily below while the browser navigates.
+            // Follow that transition automatically, because the SPA is
+            // expected to consume it, not render it. Verifying then lands on
+            // the login form, or on the dashboard for someone already signed
+            // in, with no extra click. The success page still renders momentarily
+            // below while the browser navigates.
             if res.state.as_ref().and_then(|s| s.as_str()) == Some("passed_challenge")
               && let Some(href) = continue_anchor_href(&res.ui)
               && let Some(window) = web_sys::window()
@@ -81,7 +96,9 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
       // Our own courier dispatches in about a second; a recipient's mail
       // provider can hold the message for minutes. Say so where the wait
       // happens, so the code-entry form doesn't read as a failure.
-      let email_sent = res.state.as_ref().and_then(|s| s.as_str()) == Some("sent_email");
+      let state = res.state.as_ref().and_then(|s| s.as_str());
+      let email_sent = state == Some("sent_email");
+      let code_for = email_sent.then(|| code_address(&res.ui)).flatten();
 
       rsx! {
         h1 { class: "text-center text-2xl mt-10", "Account Verification" }
@@ -95,8 +112,18 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
               }
             }
 
+            // A code works only in the flow that mailed it, and this one has
+            // mailed none. Changing an address in settings leads here.
+            if state == Some("choose_method") {
+              p { class: "mb-4 text-sm",
+                "If we already emailed you a code, use the button in that email to enter it. Otherwise, ask for a new code here."
+              }
+            }
+
             // Pure HTML submission.
             FormBuilder { ui: *res.ui.to_owned() }
+
+            WrongAddress { code_for }
 
             if email_sent {
               p { class: "mt-4 text-center text-sm text-base-content/60",
@@ -115,5 +142,29 @@ pub fn VerificationFlow(flow: Option<String>) -> Element {
         p { class: "animate-pulse", "Loading verification flow..." }
       }
     },
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::code_address;
+  use ory_kratos_client_wasm::models::UiContainer;
+
+  fn ui(email: &str) -> UiContainer {
+    let json = r#"{"action": "http://kratos/v?flow=f1", "method": "POST", "nodes": [
+      { "type": "input", "group": "code", "messages": [], "meta": {},
+        "attributes": { "node_type": "input", "name": "code", "type": "text", "value": "123456",
+                        "disabled": false } },
+      { "type": "input", "group": "code", "messages": [], "meta": {}, "attributes": EMAIL }]}"#;
+    serde_json::from_str(&json.replace("EMAIL", email)).unwrap()
+  }
+
+  #[test]
+  fn the_address_a_code_is_for_is_read_off_the_resend_button() {
+    let resend = r#"{ "node_type": "input", "name": "email", "type": "submit",
+                      "value": "a@b.co", "disabled": false }"#;
+    assert_eq!(code_address(&ui(resend)), Some("a@b.co".into()));
+    let blank = r#"{ "node_type": "input", "name": "email", "type": "email", "disabled": false }"#;
+    assert_eq!(code_address(&ui(blank)), None);
   }
 }

@@ -39,6 +39,17 @@ pub fn continue_anchor_href(ui: &UiContainer) -> Option<String> {
     })
 }
 
+/// A field message in words a person can act on. Kratos passes the schema
+/// validator's text through, and the email trait's rule against our own
+/// domain is a JSON Schema `not`, which reports only "not failed".
+pub fn field_message(text: &str) -> &str {
+  if text == "not failed" {
+    "This address cannot be used for an account."
+  } else {
+    text
+  }
+}
+
 /// The HTML `type` token for a Kratos input node.
 ///
 /// The variant's Rust name is not the HTML token: `DatetimeLocal` is

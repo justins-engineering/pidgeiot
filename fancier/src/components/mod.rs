@@ -21,6 +21,9 @@ pub use alert::Alert;
 mod session_cookie;
 pub use session_cookie::SetSessionCookie;
 
+mod wrong_address;
+pub use wrong_address::WrongAddress;
+
 mod json_view;
 pub use json_view::JsonViewer;
 

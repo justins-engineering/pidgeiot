@@ -115,6 +115,9 @@ selfservice:
                     # production hold their own value; see docs/consent.md.
                     value: dev-only-consent-hook-secret
                     in: header
+            # Puts the verification flow for a changed address into the
+            # reply, which the dashboard's address form follows.
+            - hook: show_verification_ui
 
     recovery:
       enabled: true
@@ -137,6 +140,12 @@ selfservice:
       lifespan: 10m
       after:
         default_browser_return_url: http://localhost:4455/session/local?state=true
+        # No session for an address nobody has proven. Kratos sends a fresh
+        # code and redirects to the verification UI instead. The global
+        # list, so every method runs it: Kratos does not merge it with a
+        # method's own list, so a method given one must repeat this hook.
+        hooks:
+          - hook: require_verified_address
 
     registration:
       lifespan: 10m
@@ -152,12 +161,13 @@ selfservice:
       # re-add enable_legacy_one_step on that false alarm.
       after:
         default_browser_return_url: http://localhost:4455/session/local?state=true
-        # Listed twice on purpose, and it does not double-fire. Kratos
+        # Repeated below on purpose, and it does not double-fire. Kratos
         # picks ONE list per registration method: the method's own if it
         # has one, this global list otherwise -- verified by watching the
         # executor chain, where a web hook configured only here was
-        # silently absent from a password registration. So the global copy
-        # covers passkey and code, and `password` below needs its own.
+        # silently absent from a password registration. So `password` and
+        # `passkey` below each need their own copy, and need a list at all
+        # because Kratos refuses `show_verification_ui` in this one.
         hooks:
           - &consent_registration_hook_entry
             hook: web_hook
@@ -186,9 +196,14 @@ selfservice:
         password:
           # First, not last: `show_verification_ui` redirects, and a hook
           # that runs after a redirecting one is a hook that may not run.
+          # No `session` hook: it would sign in an address nobody has
+          # proven, which is what the login hook above refuses.
           hooks:
             - *consent_registration_hook_entry
-            - hook: session
+            - hook: show_verification_ui
+        passkey:
+          hooks:
+            - *consent_registration_hook_entry
             - hook: show_verification_ui
 
 log:

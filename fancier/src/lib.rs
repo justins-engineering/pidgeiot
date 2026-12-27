@@ -322,7 +322,7 @@ pub fn App() -> Element {
     // user back to the login page. Only that one hand-off asks -- see
     // helpers::kratos_settings_handoff.
     if crate::helpers::kratos_settings_handoff()
-      && crate::helpers::adopt_kratos_session(session).await
+      && crate::helpers::adopt_kratos_session(session).await == crate::helpers::Adoption::Adopted
     {
       return;
     }
@@ -369,7 +369,7 @@ pub fn App() -> Element {
   rsx! {
     document::Meta {
       name: "description",
-      content: "Open-source IoT device management: config push, OTA updates, telemetry graphs, GPS tracks, and email alerts for ESP32 and nRF91 fleets. Ten devices free.",
+      content: "Open-source IoT device management for companies that make hardware running embedded Linux or an RTOS. Ten devices are free, with no card.",
     }
     // Release builds get main.css from a static <link> in index.html instead
     // (Dioxus.toml's [web.resource], populated by scripts/build-release.sh) —

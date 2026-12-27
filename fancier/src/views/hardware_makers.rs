@@ -36,7 +36,7 @@ pub fn HardwareMakersPage() -> Element {
           }
         }
         p { class: PROSE,
-          "After the integration you pick a plan, and each unit you ship is one device on it. A unit counts only in a month it reports in, so units still in your warehouse don't count. Plans and prices are on "
+          "After the integration, each unit you ship is one device on a plan. You choose who holds it. You can hold one plan for every unit, or each of your customers can hold their own. A unit counts only in a month it reports in, so units still in your warehouse don't count. Plans and prices are on "
           Link { class: "link link-secondary", to: Route::PricingPage {}, "the pricing page" }
           "."
         }
@@ -57,7 +57,7 @@ pub fn HardwareMakersPage() -> Element {
             "Change a setting remotely and see what the unit applied. On Linux, connecting the daemon to your own software's settings is part of the integration."
           }
           li {
-            "Each of your customers can have their own login and see only their own units. Each customer gets an organization of their own, with its own plan, and you join each one so you see them all."
+            "If your customers hold their own plans, from the Builder plan up, each one gets an organization and a login of their own and sees only their own units, and you belong to each one so you see them all. If you hold one plan for every unit, the units are in your organization and only you and your staff sign in. Logins for your customers under your own plan are under development."
           }
         }
       }
@@ -68,7 +68,7 @@ pub fn HardwareMakersPage() -> Element {
         h2 { class: H2, "Remote firmware updates" }
         p { class: PROSE, "On Zephyr, PidgeIoT sends firmware updates over the air today." }
         p { class: PROSE,
-          "On Linux, I'm building updates with rollback into the daemon now. It isn't finished. I'll put a recording here when it runs."
+          "On Linux, I built updates with rollback into the daemon, and they run on a test image. They aren't released yet, and the code is in the pigeond repo's pull requests on GitHub."
         }
       }
     }
@@ -86,7 +86,7 @@ pub fn HardwareMakersPage() -> Element {
           " in western Massachusetts on PidgeIoT today, and I'm working on the same thing with another sign maker."
         }
         p { class: PROSE,
-          "PidgeIoT is in beta. The platform and the Zephyr library are open source under AGPL-3.0, so you can "
+          "The platform, the Zephyr library and the Linux daemon are open source under AGPL-3.0, so you can "
           a {
             class: "link link-secondary",
             href: "https://github.com/justins-engineering",
@@ -94,7 +94,15 @@ pub fn HardwareMakersPage() -> Element {
             rel: "noopener noreferrer",
             "read the code"
           }
-          " before you write to me."
+          " before you write to me. I also offer commercial licenses to hardware makers."
+        }
+        p { class: PROSE,
+          "The architecture page has a diagram of how your device reaches the platform and where the data is stored."
+        }
+        Link {
+          class: "btn btn-outline font-bold",
+          to: Route::Architecture {},
+          "See the architecture"
         }
       }
     }

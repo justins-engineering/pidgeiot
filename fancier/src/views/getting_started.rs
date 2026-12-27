@@ -81,7 +81,7 @@ pub fn GettingStartedPage() -> Element {
           GsStep {
             number: "1",
             title: "Create your account",
-            body: "Register a dashboard account and verify your email. Once it's confirmed you land signed in.",
+            body: "Register a dashboard account and verify your email, then sign in.",
           }
           GsStep {
             number: "2",

@@ -1,5 +1,5 @@
-// Section order follows the chosen homepage design: hook, then the product
-// itself, then how it gets there, then who it's for, then the licence. The
+// Section order: the hook for hardware makers, then the product itself,
+// then how it gets there, then who it's for, then the licence. The
 // `why` block is the quieter investors/incubators section and must stay
 // below all of the user-facing sections, just above the closing CTA.
 //
@@ -15,7 +15,8 @@ use capsules::{CoapConfig, Connector};
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
 use dioxus_free_icons::icons::ld_icons::{
-  LdBird, LdKeyRound, LdLayoutGrid, LdMail, LdScrollText, LdServer, LdTriangleAlert, LdWifi,
+  LdBird, LdCloud, LdCpu, LdKeyRound, LdLayoutGrid, LdMail, LdScrollText, LdServer,
+  LdTriangleAlert, LdWifi,
 };
 
 // The heading over this depiction claims the picture is the product, so it
@@ -380,6 +381,79 @@ fn Stop(number: &'static str, title: &'static str, body: &'static str, mock: Ele
   }
 }
 
+/// Each device transport and the stop it makes before the edge, if any. The `route-*`
+/// animation delays in `tailwind.css` follow this order.
+const TRANSPORTS: [(&str, Option<&str>); 3] = [
+  ("HTTPS", None),
+  ("CoAP", Some("CoAP terminator")),
+  ("MQTT", Some("MQTT broker")),
+];
+
+/// The trip as a line over the `Stop` cards. CSS alone animates it, so it runs before
+/// hydration, and reduced motion gets a still of the longer trip.
+#[component]
+fn TripRoute() -> Element {
+  rsx! {
+    figure { class: "mt-10",
+      div { aria_hidden: "true",
+        ul { class: "flex justify-center gap-2 font-mono text-xs",
+          for (name, _) in TRANSPORTS.iter() {
+            li {
+              key: "{name}",
+              class: "route-chip rounded-full border border-base-300 px-3 py-1",
+              "{name}"
+            }
+          }
+        }
+        div { class: "route-track relative h-28 text-xs",
+          div { class: "route-line absolute top-1/2 h-0.5 -translate-y-1/2 bg-base-300" }
+          div {
+            class: "route-marker route-at-device absolute top-1/2 size-6 -translate-1/2 rounded-full bg-primary flex items-center justify-center",
+            style: "color:var(--color-primary-content)",
+            Icon { icon: LdBird, class: "size-4" }
+          }
+          RouteStop { at: "route-at-device", label: "Device",
+            Icon { icon: LdCpu, class: "size-5" }
+          }
+          div { class: "route-via route-at-via absolute top-1/2 -translate-1/2",
+            div { class: "route-stop size-8 rounded-full bg-base-100 border-2 border-base-content/40 flex items-center justify-center",
+              Icon { icon: LdServer, class: "size-4" }
+            }
+            div { class: "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 font-mono whitespace-nowrap grid justify-items-center",
+              for via in TRANSPORTS.iter().filter_map(|(_, via)| *via) {
+                span { key: "{via}", class: "route-via-label col-start-1 row-start-1", "{via}" }
+              }
+              span { class: "route-via-still col-start-1 row-start-1", "CoAP, MQTT" }
+            }
+          }
+          RouteStop { at: "route-at-edge", label: "Edge",
+            Icon { icon: LdCloud, class: "size-5" }
+          }
+          RouteStop { at: "route-at-you", label: "You",
+            Icon { icon: LdLayoutGrid, class: "size-5" }
+          }
+        }
+      }
+      figcaption { class: "text-center text-sm text-base-content/70 text-pretty",
+        "HTTPS goes straight to the edge. CoAP stops at our terminator on the way, and MQTT at our broker."
+      }
+    }
+  }
+}
+
+/// A stop on `TripRoute`'s line. `at` is the CSS class that places it.
+#[component]
+fn RouteStop(at: &'static str, label: &'static str, children: Element) -> Element {
+  rsx! {
+    div { class: "{at} absolute top-1/2 -translate-1/2",
+      div { class: "route-stop size-10 rounded-full bg-base-100 border-2 border-base-content/40 flex items-center justify-center",
+        {children}
+      }
+      p { class: "absolute top-full left-1/2 -translate-x-1/2 mt-2 font-semibold", "{label}" }
+    }
+  }
+}
+
 struct Card {
   eyebrow: &'static str,
   title: &'static str,
@@ -420,7 +494,7 @@ const CARDS: [Card; 5] = [
 
 /// The investors/incubators section — deliberately placed after every
 /// user-facing section and deliberately quieter than them (no gradient
-/// boxes, no animation): the page sells to individual builders first, and
+/// boxes, no animation): the page speaks to hardware makers first, and
 /// this section only states architecture and position that the rest of the
 /// page has already demonstrated. Hard rule: no invented traction,
 /// customers, or numbers here, ever. The roadmap item carries a `Planned`
@@ -429,42 +503,36 @@ const CARDS: [Card; 5] = [
 #[component]
 pub fn Index() -> Element {
   rsx! {
-    p { class: "pt-10 px-4 text-center text-pretty",
-      Link { class: "link link-primary font-semibold", to: Route::HardwareMakersPage {},
-        "For companies that make hardware running embedded Linux or an RTOS."
-      }
-    }
-    section { id: "home-hero", class: "pt-20 pb-14 text-center",
-      div { class: "max-w-5xl mx-auto",
-        h1 { class: "text-5xl md:text-7xl font-extrabold tracking-tight max-w-4xl mx-auto text-pretty",
-          "Carrier pigeons for your sensors."
-          br {}
-          span { class: "text-primary", "Considerably faster." }
+    section { id: "home-hero", class: "py-14 text-center",
+      div { class: "max-w-3xl mx-auto",
+        h1 { class: "text-4xl md:text-6xl font-extrabold tracking-tight text-pretty",
+          "Remote management for the hardware you ship"
         }
-        p { class: "mt-7 text-xl md:text-2xl leading-relaxed max-w-2xl mx-auto text-base-content/80 text-pretty",
-          "An open-source platform that provisions your devices, keeps their config and firmware current, and brings their readings home."
+        p { class: "mt-7 text-xl leading-relaxed text-base-content/80 text-pretty",
+          "PidgeIoT is an open-source platform for companies that make embedded Linux or RTOS hardware. You see every unit your customers run in one place, without a site visit."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-9",
-          Link { class: "btn btn-primary btn-lg font-bold", to: Route::DemoPage {},
-            "Try the live demo"
+          a { class: "btn btn-primary btn-lg font-bold", href: "mailto:ops@jes.contact",
+            "Email me about your product"
           }
           Link {
             class: "btn btn-outline btn-lg font-bold",
-            to: Route::GettingStartedPage {},
-            "Get started"
+            to: Route::HardwareMakersPage {},
+            "What you get"
           }
         }
-        p { class: "mt-5 text-sm",
+        // "no signup" is true of the demo only: getting started needs an account.
+        p { class: "mt-6 text-sm leading-relaxed text-base-content/70 text-pretty",
+          Link { class: "link link-primary font-semibold", to: Route::DemoPage {}, "The live demo" }
+          " shows simulated readings, with no signup. The source is "
           a {
             class: "link link-primary font-semibold",
             href: "https://github.com/justins-engineering",
             target: "_blank",
             rel: "noopener noreferrer",
-            "Read the source on GitHub"
+            "on GitHub"
           }
-        }
-        p { class: "mt-5 text-sm text-base-content/60 font-mono",
-          "no signup · no hardware · AGPL-3.0"
+          " under AGPL-3.0."
         }
       }
     }
@@ -476,7 +544,8 @@ pub fn Index() -> Element {
         h2 { class: "text-3xl md:text-4xl font-extrabold tracking-tight text-center",
           "The whole trip, three stops"
         }
-        div { class: "grid grid-cols-1 md:grid-cols-3 gap-6 mt-10",
+        TripRoute {}
+        div { class: "grid grid-cols-1 md:grid-cols-3 gap-6 mt-6",
 
           // The design had the device mint its own key, via a `pidge`
           // CLI. Neither is real: the keypair is minted server-side when
@@ -484,7 +553,7 @@ pub fn Index() -> Element {
           Stop {
             number: "1",
             title: "Your device",
-            body: "Flash the Zephyr library. Registering the device mints its keypair and hands back a 69-byte token; the private half signs that token and is discarded, so only the public key is ever stored. From there it speaks MQTT over TLS, CoAP over DTLS, or plain HTTPS, whatever the modem can afford.",
+            body: "On embedded Linux, PidgeIoT is a daemon on your device. On Zephyr, it's a library built into your firmware. Registering the device mints its keypair and hands back a 69-byte token. The private half signs that token and is discarded, so only the public key is stored. The library speaks HTTPS, MQTT over TLS or CoAP over DTLS, and the daemon speaks HTTPS.",
             mock: rsx! {
               div { class: "rounded-xl bg-base-200 border border-base-300 p-4 font-mono text-xs leading-relaxed text-base-content/70 overflow-x-auto",
                 p { class: "whitespace-nowrap", "dashboard → Register Pigeon" }
@@ -519,7 +588,7 @@ pub fn Index() -> Element {
           Stop {
             number: "3",
             title: "You",
-            body: "The dashboard above: graphs, GPS tracks, firmware updates, remote logs and alerts by email. Or bypass it: the API the dashboard uses is the API you get.",
+            body: "The dashboard above: graphs, GPS tracks, firmware updates, remote logs and alerts by email. Or build on it: every route the dashboard calls is in the API reference.",
             mock: rsx! {
               div { class: "rounded-xl bg-base-200 border border-base-300 p-4 font-mono text-xs leading-relaxed text-base-content/70 overflow-x-auto",
                 p { class: "whitespace-nowrap", "GET /pigeons/0417/telemetry" }
@@ -541,7 +610,13 @@ pub fn Index() -> Element {
           "Where it earns its keep"
         }
         p { class: "text-lg text-base-content/70 mt-2 mb-9",
-          "Examples, not case studies. We're in beta and we're not going to pretend otherwise."
+          "The five below are example builds. Our own fleet is "
+          Link {
+            class: "link link-primary",
+            to: Route::StoryPage { slug: "departure-board".to_string() },
+            "three solar bus signs"
+          }
+          "."
         }
         div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4",
           for c in CARDS.iter() {
@@ -568,7 +643,7 @@ pub fn Index() -> Element {
         div { class: "flex flex-col gap-3 min-w-0",
           h3 { class: "text-xl md:text-2xl font-bold", "Open, all of it" }
           p { class: "leading-relaxed text-base-content/80",
-            "AGPL-3.0 across the edge router, the dashboard and the device library. No open core with the useful parts behind a sales call."
+            "The platform, the Zephyr library and the Linux daemon are under AGPL-3.0. We offer commercial licenses to hardware makers."
           }
           a {
             class: "link link-primary font-semibold text-sm",
@@ -612,7 +687,7 @@ pub fn Index() -> Element {
         }
         h2 { class: "text-3xl md:text-4xl font-bold mb-6 text-center", "Why This Platform" }
         p { class: "text-lg leading-relaxed mb-12 text-center text-pretty",
-          "Open-source IoT today makes builders choose: assemble a pile of primitives yourself, or pay enterprise prices for the pre-assembled version. PidgeIoT's bet is that one coherent, AGPL-licensed product (identity, config, firmware, telemetry, and alerts designed together in a single codebase) wins the individual developers that the incumbents price out or wear down. Those developers become the small fleets, and the small fleets become the large ones."
+          "PidgeIoT's bet is the hardware maker, a company whose customers have units at many sites. A maker pays for an integration, and each unit they ship is then one device on a plan. The maker holds one plan for every unit or each customer holds their own, and the maker chooses."
         }
         div { class: "space-y-8",
           div { class: "flex items-start gap-5 border-t border-base-content/10 pt-8",
@@ -681,7 +756,13 @@ pub fn Index() -> Element {
         }
         div { class: "mt-12 text-center",
           p { class: "leading-relaxed text-base-content/70 max-w-2xl mx-auto mb-6",
-            "PidgeIoT is in beta and pre-revenue, and this page says so. There are no customer logos here because we haven't earned them yet; the public repos, the commit history, and the running product are the evidence. If you're evaluating us, read the code."
+            "PidgeIoT is pre-revenue, so the evidence is the public repos and the "
+            Link {
+              class: "link link-primary",
+              to: Route::StoryPage { slug: "departure-board".to_string() },
+              "three bus signs"
+            }
+            " that run on it today. If you're evaluating us, read the code."
           }
           div { class: "flex flex-col sm:flex-row justify-center gap-4",
             Link {
@@ -705,10 +786,9 @@ pub fn Index() -> Element {
         class: "max-w-6xl mx-auto rounded-3xl bg-primary px-6 md:px-12 py-16 text-center",
         style: "color:var(--color-primary-content)",
         h2 { class: "text-4xl md:text-5xl font-extrabold tracking-tight", "Send up your first bird" }
-        // The design said "the demo flock is already flying"; the public
-        // demo is a single allowlisted device.
+        // The public demo is one pigeon fed simulated readings by a program.
         p { class: "text-lg md:text-xl mt-4",
-          "A real device is already reporting. Ten minutes, no hardware, no card."
+          "The live demo shows simulated readings on a real account, with no signup. To get started you make a free account, and you don't need hardware."
         }
         div { class: "flex flex-col sm:flex-row justify-center gap-3 mt-8",
           Link {

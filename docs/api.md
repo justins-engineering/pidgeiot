@@ -161,8 +161,9 @@ distinguish between non-owner roles). A pigeon's creator is inserted as `"owner"
 on creation. Routes below are marked **owner** (must hold the `"owner"` role) or **member**
 (any ACL row for that pigeon is enough).
 
-A request with no valid session cookie gets `401 Unauthorized`. A valid session with no ACL row
-for the target pigeon gets `403 Forbidden`.
+A request with no valid session cookie gets `401 Unauthorized`, and so does a session whose
+identity has no verified address. A valid session with no ACL row for the target pigeon gets
+`403 Forbidden`.
 
 **Organizations (task #12).** Alongside the per-user ACL rows, a pigeon may carry an ACL row
 whose `entity_id` is an **organization id** — that's how org-shared access works (no new

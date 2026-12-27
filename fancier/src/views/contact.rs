@@ -461,7 +461,11 @@ pub fn ContactPage() -> Element {
             ul { class: "space-y-3 text-sm text-base-content/75 leading-relaxed",
               li { "A person reads it. There is no queue and no bot triage." }
               li { "You get a straight answer about fit, including when the answer is that we don't fit yet." }
-              li { "Nothing is billing during early access, so nobody is going to try to close you." }
+              li {
+                "If you make hardware, we quote the integration before we start. Plans and prices are on "
+                Link { class: "link link-secondary", to: Route::PricingPage {}, "the pricing page" }
+                ", and ten devices are free with no card."
+              }
             }
           }
 

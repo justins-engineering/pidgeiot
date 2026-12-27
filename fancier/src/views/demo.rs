@@ -1,8 +1,8 @@
-// Public, no-signup live demo. Reads real
-// telemetry from one real, allowlisted pigeon over dovecote's
-// unauthenticated /demo/pigeons/:id/telemetry* routes (docs/api.md's
-// "Public Demo API" section) -- this is the actual platform serving real
-// device data, not a mock. Reuses the same TelemetryChart the authenticated
+// Public, no-signup live demo. Reads telemetry from one allowlisted pigeon
+// over dovecote's unauthenticated /demo/pigeons/:id/telemetry* routes
+// (docs/api.md's "Public Demo API" section). The readings are simulated and
+// posted by a program through the device API; the platform serving them is
+// the real one, not a mock. Reuses the same TelemetryChart the authenticated
 // dashboard uses (components/graph_widget.rs's GraphCard does the
 // equivalent live-fetch-then-chart wiring for a signed-in user's own
 // pigeon); this page is a leaner, read-only variant of that same idea with
@@ -206,10 +206,10 @@ pub fn DemoPage() -> Element {
           "Live demo"
         }
         h1 { class: "text-4xl md:text-6xl font-extrabold tracking-tight max-w-4xl text-pretty",
-          "A device reporting right now, with nothing between you and it."
+          "One pigeon's last six hours of telemetry, refreshed every 30 seconds."
         }
         p { class: "mt-6 text-xl md:text-2xl leading-relaxed max-w-3xl text-base-content/80 text-pretty",
-          "Read-only, no signup. The readings are simulated, but this is a real pigeon on a real account, and what's below is the same telemetry pipeline your own devices would use."
+          "Read-only, no signup. A program posts simulated readings through the device API to a real account, and what's below is the same telemetry pipeline your own devices would use."
         }
         Link {
           class: "inline-flex items-center gap-1.5 mt-6 text-sm font-semibold text-primary hover:underline",

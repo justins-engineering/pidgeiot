@@ -16,7 +16,7 @@
   "pages": {
     "/": {
       "title": "PidgeIoT: Open-Source IoT Device Management",
-      "description": "Open-source IoT device management: config push, OTA updates, telemetry graphs, GPS tracks, and email alerts for ESP32 and nRF91 fleets. Ten devices free."
+      "description": "Open-source IoT device management for companies that make hardware running embedded Linux or an RTOS. Ten devices are free, with no card."
     },
     "/features/": {
       "title": "IoT Platform Features: Shadows, Telemetry, OTA | PidgeIoT",
@@ -88,7 +88,7 @@
     },
     "/terms/": {
       "title": "Terms of Service | PidgeIoT",
-      "description": "The terms for using PidgeIoT during early access: acceptable use, account responsibility, licensing, and how changes to the service are communicated."
+      "description": "The terms for using PidgeIoT: fees and payment, acceptable use, account responsibility, licensing, and how changes to the terms are communicated."
     },
     "/dpa/": {
       "title": "Data Processing Agreement (DPA) | PidgeIoT",
