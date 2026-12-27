@@ -105,9 +105,10 @@ nothing when a login succeeds. Every cron run reads Access's authentication log 
 login it has not mailed before, allowed or blocked (`helpers/access_logins.rs`).
 `access_logins_seen` holds the Ray ID and time of each mailed login for a day.
 
-A run reads from 15 minutes before the last read that worked, up to 23 hours back. So after a
-database outage, a dead token, or missed cron runs, the logins made in between are still
-mailed. The log comes newest first, and a page of 25 or more records may have left older ones
+A run reads from 15 minutes before the last read that worked, up to 23 hours back. Until one
+has worked, it reads from 15 minutes before the alert's first run. So after a database outage,
+a dead token, a wrong account id at setup, or missed cron runs, the logins made in between are
+still mailed. The log comes newest first, and a page of 25 or more records may have left older ones
 out. The run then asks for what is older than that page, up to 10 pages.
 
 The read is not narrowed to one application, so a login to any Access application on the
