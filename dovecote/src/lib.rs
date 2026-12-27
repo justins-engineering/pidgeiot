@@ -49,20 +49,21 @@ use crate::helpers::{
   list_pigeon_alerts, list_user_organizations, load_business_details, load_dashboard,
   load_dashboard_state, load_org_billing_overview, load_org_billing_state, load_org_roles,
   load_terms_assent, mark_webhook_event_processed, mint_invite_token, nidd_uplink_via_do,
-  notify_contact_submission, org_role_of, parse_seen_header, pigeon_move_shares_owner,
-  plan_business_details, proxy_binary_to_pigeon_do, proxy_to_pigeon_do,
+  notify_contact_submission, ops_alert_email, org_role_of, parse_seen_header,
+  pigeon_move_shares_owner, plan_business_details, proxy_binary_to_pigeon_do, proxy_to_pigeon_do,
   proxy_websocket_to_pigeon_do, psk_lookup_via_do, query_telemetry_history_buckets_for_flock,
   query_telemetry_history_buckets_for_pigeon, query_telemetry_history_for_flock,
   query_telemetry_history_for_pigeon, raise_message_allowance_floor, readings_from_body,
-  record_consent_event, record_terms_assent, remove_member, reset_pigeon_alert_state,
-  resolve_checkout_prices, resolve_dashboard_access, revoke_invite, root_url, seen_header_value,
-  seen_of, send_feedback_email, send_invite_email, send_ops_email, set_seen, sha256_hex,
-  shadow_key_list, stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
-  stripe_configured, sync_customer_tax_identity, update_alert_definition, update_dashboard,
-  update_organization, update_pigeon_pg_db, update_pigeon_suspension_pg_db, update_shadow_pg_db,
-  update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key,
-  values_request, verify_cf_access, verify_device_via_do, verify_turnstile,
-  verify_webhook_signature, webhook_action, write_business_details,
+  record_consent_event, record_signup, record_terms_assent, remove_member,
+  reset_pigeon_alert_state, resolve_checkout_prices, resolve_dashboard_access, revoke_invite,
+  root_url, seen_header_value, seen_of, send_feedback_email, send_invite_email, send_ops_email,
+  set_seen, sha256_hex, shadow_key_list, stamp_last_seen, store_contact_submission,
+  store_dashboard_state, stored_layout, stripe_configured, sync_customer_tax_identity,
+  update_alert_definition, update_dashboard, update_organization, update_pigeon_pg_db,
+  update_pigeon_suspension_pg_db, update_shadow_pg_db, update_subscription_tier,
+  update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key, values_request,
+  verify_cf_access, verify_device_via_do, verify_turnstile, verify_webhook_signature,
+  webhook_action, write_business_details,
 };
 use crate::queue::TelemetryMessage;
 use capsules::consent::{ConsentSource, TermsAssentStatus};
@@ -781,6 +782,85 @@ async fn internal_psk_lookup(req: Request, ctx: RouteContext<()>) -> worker::Res
   psk_lookup_via_do(&obj_id).await?.with_cors(&cors)
 }
 
+/// Whether the request carries `KRATOS_HOOK_SECRET`, compared in constant time. An unset or
+/// blank secret refuses every call, because an absent header would otherwise match it.
+fn kratos_hook_authorized(req: &Request, env: &Env) -> bool {
+  let Ok(expected) = env.secret("KRATOS_HOOK_SECRET") else {
+    console_error!("KRATOS_HOOK_SECRET not configured; refusing Kratos hook");
+    return false;
+  };
+  let expected = expected.to_string();
+  if expected.trim().is_empty() {
+    console_error!("KRATOS_HOOK_SECRET is empty; refusing Kratos hook");
+    return false;
+  }
+
+  let presented = req
+    .headers()
+    .get("X-Kratos-Hook-Secret")
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+  if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
+    console_error!("Kratos hook presented the wrong secret");
+    return false;
+  }
+  true
+}
+
+/// Whether `key` has spent its `FEEDBACK_LIMITER` allowance. A limiter fault is logged and
+/// counts as under the limit, so it never refuses feedback.
+async fn feedback_over_limit(env: &Env, key: String) -> bool {
+  let Ok(limiter) = env
+    .rate_limiter("FEEDBACK_LIMITER")
+    .inspect_err(|e| console_error!("feedback: rate limiter binding unavailable: {e}"))
+  else {
+    return false;
+  };
+  let Ok(outcome) = limiter
+    .limit(key)
+    .await
+    .inspect_err(|e| console_error!("feedback: rate limiter check failed: {e}"))
+  else {
+    return false;
+  };
+  !outcome.success
+}
+
+/// Kratos's after-registration hook: queues the new account for the next signup digest.
+/// Refuses with 403, never 401, which signs the dashboard out.
+async fn internal_signup_record(
+  mut req: Request,
+  ctx: RouteContext<()>,
+) -> worker::Result<Response> {
+  let cors = build_cors(&ctx.env, &req);
+
+  if !kratos_hook_authorized(&req, &ctx.env) {
+    return Response::error("Forbidden", 403).unwrap().with_cors(&cors);
+  }
+
+  let Ok(payload) = req.json::<capsules::SignupHookPayload>().await else {
+    return Response::error("Bad Request: Invalid signup hook payload", 400)
+      .unwrap()
+      .with_cors(&cors);
+  };
+  // No digest is mailed without a recipient, so nothing is stored either.
+  if ops_alert_email(&ctx.env).is_none() {
+    return Response::ok("ignored").unwrap().with_cors(&cors);
+  }
+
+  get_db!(ctx.env, client, &cors);
+
+  let flag = capsules::signup_flag(&payload.email);
+  if let Err(e) = record_signup(&client, payload.identity_id, flag).await {
+    console_error!("Signup hook failed to record: {e}");
+    return Response::error("Internal Server Error", 500)
+      .unwrap()
+      .with_cors(&cors);
+  }
+  Response::ok("recorded").unwrap().with_cors(&cors)
+}
+
 /// Records a marketing-consent change reported by Kratos.
 ///
 /// NOT a dashboard or device route. The only legitimate caller is our own
@@ -808,27 +888,7 @@ async fn internal_consent_record(
 ) -> worker::Result<Response> {
   let cors = build_cors(&ctx.env, &req);
 
-  let Ok(expected) = ctx.env.secret("KRATOS_HOOK_SECRET") else {
-    console_error!("KRATOS_HOOK_SECRET not configured; refusing consent hook");
-    return Response::error("Forbidden", 403).unwrap().with_cors(&cors);
-  };
-  // An empty or whitespace-only secret counts as unconfigured -- the same
-  // definition the PSK route applies -- because an absent header would
-  // otherwise satisfy the comparison below.
-  let expected = expected.to_string();
-  if expected.trim().is_empty() {
-    console_error!("KRATOS_HOOK_SECRET is empty; refusing consent hook");
-    return Response::error("Forbidden", 403).unwrap().with_cors(&cors);
-  }
-
-  let presented = req
-    .headers()
-    .get("X-Kratos-Hook-Secret")
-    .ok()
-    .flatten()
-    .unwrap_or_default();
-  if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
-    console_error!("Consent hook presented the wrong secret");
+  if !kratos_hook_authorized(&req, &ctx.env) {
     return Response::error("Forbidden", 403).unwrap().with_cors(&cors);
   }
 
@@ -2011,6 +2071,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     // same way; unlike them it writes rather than reads.
     .post_async("/internal/consent", |req, ctx| async move {
       internal_consent_record(req, ctx).await
+    })
+    .post_async("/internal/signup", |req, ctx| async move {
+      internal_signup_record(req, ctx).await
     })
     // Verizon ThingSpace's NiddService callback: NIDD uplinks, delivery reports and line
     // results. Gated by source address, callback password and account, never a session.
@@ -5508,15 +5571,23 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     // Public, optionally-authenticated: the feedback form is linked from
     // marketing pages too, so no session is required, but a present Kratos
     // session is resolved server-side and included in the notification
-    // email (never trusted from the body). Abuse protection is
-    // deliberately existing-pattern-only: Content-Type must be JSON, body
-    // and each field are size-capped (capsules::MAX_FEEDBACK_*), and
-    // delivery reuses the prod-only OPS_ALERT_EMAIL var, so staging/dev
-    // degrade to a logged no-op. No per-IP rate limiter here -- that's
-    // platform-level (a Cloudflare WAF rule or Turnstile), not something
-    // to hand-roll in-route.
+    // email (never trusted from the body). Abuse protection: a per-IP
+    // limiter, Content-Type must be JSON, body and each field are
+    // size-capped (capsules::MAX_FEEDBACK_*), and delivery reuses the
+    // prod-only OPS_ALERT_EMAIL var, so staging/dev degrade to a logged
+    // no-op.
     .post_async("/feedback", |mut req, ctx: RouteContext<()>| async move {
       let cors = build_cors(&ctx.env, &req);
+
+      // Every accepted post is one email to ops. The limiter slows one address and does not
+      // bound the inbox. The key is checked and discarded. Over the limit is 429, never 401,
+      // which signs the dashboard out. A limiter fault fails open.
+      let client_ip = req.headers().get("CF-Connecting-IP").ok().flatten();
+      if feedback_over_limit(&ctx.env, client_ip.clone().unwrap_or_default()).await {
+        return Response::error("Too Many Requests", 429)
+          .unwrap()
+          .with_cors(&cors);
+      }
 
       let is_json = req
         .headers()
@@ -5602,9 +5673,31 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       }
 
+      // The site's form always sends the page path, and a browser can only post JSON here
+      // from the site's own origin. Anything else was sent straight to the API. A script can
+      // send both, so this is a hint and every post is logged.
+      let from_site = payload
+        .page_context
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+        && req.headers().get("Origin").ok().flatten() == Some(root_url(&ctx.env));
+      let ray_id = req.headers().get("CF-Ray").ok().flatten();
+      // Where a post came from stays in the Worker's logs. The Ray ID in the email finds it.
+      console_log!("feedback: from site {from_site}, ray {ray_id:?}, address {client_ip:?}");
+      if !from_site && let Some(cf) = req.cf() {
+        console_log!(
+          "feedback: ray {ray_id:?}, country {:?}, asn {:?}, network {:?}",
+          cf.country(),
+          cf.asn(),
+          cf.as_organization()
+        );
+      }
+
       let (subject, text) = capsules::format_feedback_email(
         &payload,
         submitter.as_ref(),
+        from_site,
+        ray_id.as_deref(),
         time::OffsetDateTime::now_utc(),
       );
 

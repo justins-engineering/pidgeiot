@@ -36,6 +36,14 @@ pub use consent::{
   MARKETING_EMAIL_PURPOSE, MAX_CONSENT_CONTEXT_BYTES, consent_transition,
 };
 
+// Cloudflare Access login alerts: one record of Access's authentication log and the ops email.
+pub mod access_logins;
+pub use access_logins::{AccessLogin, format_access_login_email};
+
+// New-account alerts: the registration hook's body, the address flags and the ops digest.
+pub mod signups;
+pub use signups::{NewAccount, SignupHookPayload, format_signup_digest, signup_flag};
+
 // Contact-form request/validation/email types shared with fancier's
 // `/contact/` page. Validation lives in the shared crate on purpose: the
 // form and dovecote's route must agree on what a valid enquiry is, and
