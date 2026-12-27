@@ -84,6 +84,7 @@ use capsules::{
   RuleCreateRequest, RuleDeployRequest, RuleTestRequest, RuleUpdateRequest,
   RuleVersionCreateRequest, normalize_rule_name, prepare_rule_version,
 };
+use ory_kratos_client_wasm::models::VerifiableIdentityAddress;
 use worker::{
   Context, Date, Env, Headers, Method, Range, Request, RequestInit, Response, ResponseBuilder,
   RouteContext, Router, console_error, console_log, event,
@@ -281,6 +282,11 @@ pub struct AuthSession {
 
 /// Validates the Kratos cookie and returns the full session identity.
 ///
+/// A session whose identity has no verified address is refused like no
+/// session at all. Kratos's login hook already keeps an unverified account
+/// from signing in, but changing the address in settings leaves a live
+/// session on an address nobody has proven.
+///
 /// `identity.traits` is a loosely-typed `Option<Value>`, not a generated
 /// struct, so email is read via `.get("email")` -- matches
 /// `schemas/kratos/identity.user.schema.json`'s top-level `traits.email`
@@ -319,13 +325,11 @@ pub async fn require_auth_session(req: &Request, env: &Env) -> worker::Result<Au
     })
     .filter(|name| !name.is_empty());
 
-  let verified_emails = identity
-    .verifiable_addresses
-    .unwrap_or_default()
-    .into_iter()
-    .filter(|a| a.verified)
-    .map(|a| a.value.to_lowercase())
-    .collect();
+  let verified_emails = verified_addresses(identity.verifiable_addresses);
+
+  if verified_emails.is_empty() {
+    return Err(worker::Error::RustError("Unauthorized".to_string()));
+  }
 
   Ok(AuthSession {
     user_id: identity.id,
@@ -333,6 +337,16 @@ pub async fn require_auth_session(req: &Request, env: &Env) -> worker::Result<Au
     name,
     verified_emails,
   })
+}
+
+/// The verified ones among an identity's addresses, lowercased.
+fn verified_addresses(addresses: Option<Vec<VerifiableIdentityAddress>>) -> Vec<String> {
+  addresses
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|a| a.verified)
+    .map(|a| a.value.to_lowercase())
+    .collect()
 }
 
 /// An alert's per-alert email override may only name an address the
@@ -8133,6 +8147,148 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         .unwrap()
         .with_cors(&fallback_cors)
     }
+  }
+}
+
+#[cfg(test)]
+mod verified_address_tests {
+  use super::verified_addresses;
+  use ory_kratos_client_wasm::models::VerifiableIdentityAddress;
+  use ory_kratos_client_wasm::models::verifiable_identity_address::ViaEnum;
+
+  fn address(value: &str, verified: bool) -> VerifiableIdentityAddress {
+    VerifiableIdentityAddress::new("sent".into(), value.into(), verified, ViaEnum::Email)
+  }
+
+  #[test]
+  fn an_identity_with_no_proven_address_has_none() {
+    assert!(verified_addresses(None).is_empty());
+    assert!(verified_addresses(Some(Vec::new())).is_empty());
+    assert!(verified_addresses(Some(vec![address("a@b.co", false)])).is_empty());
+  }
+
+  #[test]
+  fn only_proven_addresses_count_and_they_are_lowercased() {
+    let addresses = vec![
+      address("Moved@BigCorp.io", false),
+      address("Jane@Acme.io", true),
+    ];
+    assert_eq!(verified_addresses(Some(addresses)), ["jane@acme.io"]);
+  }
+
+  /// Kratos reports `status: completed` only with `verified: true`. The flag is the rule.
+  #[test]
+  fn a_completed_status_without_the_flag_is_not_proof() {
+    let mut claimed = address("a@b.co", false);
+    claimed.status = "completed".into();
+    claimed.verified_at = Some("2026-12-25T00:00:00Z".into());
+    assert!(verified_addresses(Some(vec![claimed])).is_empty());
+  }
+}
+
+/// The dev Kratos config and identity schema hold the rules the verified-address check leans on.
+/// `docs/infra/kratos-verified-email.md` carries the same rules to production by hand.
+#[cfg(test)]
+mod kratos_config_tests {
+  const KRATOS_YML: &str = include_str!("../../schemas/kratos/kratos.yml");
+  const IDENTITY_SCHEMA: &str = include_str!("../../schemas/kratos/identity.user.schema.json");
+
+  /// The lines of one self-service flow's block, comments dropped.
+  fn flow(name: &str) -> Vec<&'static str> {
+    let mut head = String::with_capacity(5 + name.len());
+    head.push_str("    ");
+    head.push_str(name);
+    head.push(':');
+    KRATOS_YML
+      .lines()
+      .skip_while(|line| *line != head)
+      .skip(1)
+      .take_while(|line| line.starts_with("      ") || line.trim().is_empty())
+      .map(str::trim)
+      .filter(|line| !line.is_empty() && !line.starts_with('#'))
+      .collect()
+  }
+
+  fn count(lines: &[&str], wanted: &str) -> usize {
+    lines.iter().filter(|line| **line == wanted).count()
+  }
+
+  #[test]
+  fn every_login_hook_list_refuses_an_unverified_address() {
+    let login = flow("login");
+    let lists = login
+      .iter()
+      .filter(|line| line.starts_with("hooks:"))
+      .count();
+    assert_eq!(count(&login, "- hook: require_verified_address"), lists);
+    // The global list, which every method without its own runs.
+    assert!(KRATOS_YML.contains("\n        hooks:\n          - hook: require_verified_address\n"));
+  }
+
+  /// Whole file, not one block: a `session` entry is wrong wherever a merge puts it back.
+  #[test]
+  fn no_hook_list_issues_a_session_at_signup() {
+    for line in KRATOS_YML.lines() {
+      let entry = line.split('#').next().unwrap_or_default();
+      let entry = entry.replace([' ', '"', '\''], "");
+      assert!(!entry.contains("hook:session"), "{line}");
+    }
+  }
+
+  /// A method without its own list falls back to the global one, which has no redirect, and its
+  /// signup ends on the login page with nowhere to enter the code.
+  #[test]
+  fn password_and_passkey_signups_record_consent_first_and_redirect_last() {
+    let registration = flow("registration");
+    for method in ["password:", "passkey:"] {
+      let list: Vec<&str> = registration
+        .iter()
+        .copied()
+        .skip_while(|line| *line != method)
+        .skip(2)
+        .take_while(|line| line.starts_with("- "))
+        .collect();
+      assert_eq!(list.first(), Some(&"- *consent_registration_hook_entry"));
+      assert_eq!(list.last(), Some(&"- hook: show_verification_ui"));
+    }
+    for line in [
+      "url: http://host.docker.internal:8787/internal/consent",
+      "body: file:///opt/kratos/hooks/consent-registration.jsonnet",
+    ] {
+      assert!(registration.contains(&line), "{line}");
+    }
+  }
+
+  #[test]
+  fn verification_is_on_and_mails_a_code() {
+    let verification = flow("verification");
+    assert!(verification.contains(&"enabled: true"));
+    assert!(verification.contains(&"use: code"));
+    // The method that makes the codes.
+    assert!(KRATOS_YML.contains("\n    code:\n      enabled: true\n"));
+  }
+
+  /// One address per identity is what lets "has a verified address" stand for "this email is
+  /// verified". A second verifiable trait would let one proven address vouch for another.
+  #[test]
+  fn email_is_the_only_trait_kratos_verifies() {
+    let schema: serde_json::Value =
+      serde_json::from_str(IDENTITY_SCHEMA).expect("Failed to parse the identity schema");
+    let traits = schema["properties"]["traits"]["properties"]
+      .as_object()
+      .expect("Failed to find the schema's traits");
+    let verified: Vec<&str> = traits
+      .iter()
+      .filter(|(_, spec)| !spec["ory.sh/kratos"]["verification"].is_null())
+      .map(|(name, _)| name.as_str())
+      .collect();
+    assert_eq!(verified, ["email"]);
+    // Nor one nested deeper.
+    assert_eq!(IDENTITY_SCHEMA.matches("\"verification\"").count(), 1);
+    assert_eq!(
+      traits["email"]["ory.sh/kratos"]["verification"]["via"],
+      "email"
+    );
   }
 }
 

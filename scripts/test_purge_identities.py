@@ -6,7 +6,9 @@
 Pure functions only: nothing here opens a socket, a database or a shell.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -260,6 +262,16 @@ class Planner(unittest.TestCase):
       OPTIONS)
     self.assertEqual(plans["holds"], [])
 
+  def test_a_deactivated_account_with_objects_is_told_it_will_be_reactivated(self):
+    inactive = dict(self.identity, state="inactive")
+    owning = purge.plan_identity(inactive, {"staging": empty_inventory(errors=1)}, OPTIONS)
+    self.assertIn("reactivates", owning["notes"][-1])
+    bare = purge.plan_identity(inactive, {"staging": empty_inventory()}, OPTIONS)
+    self.assertEqual(bare["notes"], [])
+    active = dict(self.identity, state="active")
+    owning = purge.plan_identity(active, {"staging": empty_inventory(errors=1)}, OPTIONS)
+    self.assertNotIn("reactivates", " ".join(owning["notes"]))
+
 
 class Sweep(unittest.TestCase):
   def labels(self, mode):
@@ -416,6 +428,145 @@ class RemoteShell(unittest.TestCase):
     script = self.script()
     self.assertIn("--headers--", script)
     self.assertIn("--body--", script)
+
+
+class SessionMint(unittest.TestCase):
+  """`Kratos.call` is stubbed; nothing here reaches a Kratos."""
+
+  def mint(self, identity, revoked=204, put=(200, "")):
+    kratos = purge.Kratos.__new__(purge.Kratos)
+    kratos.public, kratos.admin = "http://public", "http://admin"
+    # On self too, so a test can read it after the run stops.
+    self.seen = seen = []
+
+    def stub(method, url, body=None, follow=True):
+      seen.append((method, url.split("?")[0], body))
+      if method == "GET" and url.startswith("http://admin"):
+        return 200, [], json.dumps(identity)
+      if method == "POST":
+        return 200, [], json.dumps({"recovery_link": "https://x/self-service/recovery?token=t"})
+      if method == "DELETE":
+        return revoked, [], ""
+      if method == "PUT":
+        return put[0], [], put[1]
+      return 200, [("Set-Cookie", "ory_kratos_session=c; Path=/")], ""
+
+    kratos.call = stub
+    return kratos.mint_session("i1"), seen
+
+  def test_the_identity_is_locked_to_this_run_before_it_is_made_usable(self):
+    identity = {"schema_id": "user", "state": "inactive",
+                "traits": {"email": "a@b.co", "subscribed": True, "name": {"note": "x"}},
+                "metadata_admin": {"k": 1}, "credentials": {"password": {}}}
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
+    self.assertEqual([(m, u) for m, u, _ in seen], [
+      ("GET", "http://admin/admin/identities/i1"),
+      ("PUT", "http://admin/admin/identities/i1"),
+      ("DELETE", "http://admin/admin/identities/i1/sessions"),
+      ("PATCH", "http://admin/admin/identities/i1"),
+      ("POST", "http://admin/admin/recovery/link"),
+      ("GET", "http://public/self-service/recovery"),
+    ])
+    put = json.loads(seen[1][2])
+    self.assertGreaterEqual(len(put.pop("credentials")["password"]["config"]["password"]), 32)
+    self.assertEqual(put, {"schema_id": "user", "traits": {"email": "a@b.co"},
+                           "state": "inactive", "metadata_public": None,
+                           "metadata_admin": {"k": 1}})
+    self.assertEqual(json.loads(seen[3][2]), [
+      {"op": "replace", "path": "/state", "value": "active"},
+      {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
+    ])
+
+  def test_a_passkey_stops_an_account_from_being_reopened(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive",
+                "credentials": {"password": {}, "passkey": {}}}
+    said = io.StringIO()
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+      self.mint(identity)
+    self.assertIn("it holds a passkey", said.getvalue())
+    self.assertEqual([m for m, _, _ in self.seen], ["GET"])
+
+  def test_an_account_active_or_verified_but_not_both_is_opened(self):
+    for state, verified in (("active", False), ("inactive", True)):
+      identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": state,
+                  "verifiable_addresses": [{"verified": verified}]}
+      _, seen = self.mint(identity)
+      self.assertEqual([m for m, _, _ in seen], ["GET", "PUT", "DELETE", "PATCH", "POST", "GET"])
+
+  def test_an_account_already_in_use_is_entered_without_a_write(self):
+    # Kratos refuses any write to this address, so one would end the run.
+    identity = {"schema_id": "user", "traits": {"email": "ops@pidgeiot.com"}, "state": "active",
+                "verifiable_addresses": [{"verified": True}],
+                "credentials": {"passkey": {}}}
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
+    self.assertEqual([m for m, _, _ in seen], ["GET", "POST", "GET"])
+    self.assertEqual(self.holds(**identity), [])
+
+  def test_a_second_factor_is_removed_before_the_link_is_spent(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co", "subscribed": True},
+                "state": "active", "verifiable_addresses": [{"verified": True}],
+                "credentials": {"password": {}, "passkey": {}, "totp": {}, "lookup_secret": {}}}
+    cookie, seen = self.mint(identity)
+    self.assertEqual(cookie, "c")
+    url = "http://admin/admin/identities/i1"
+    self.assertEqual([(m, u) for m, u, _ in seen], [
+      ("GET", url),
+      ("PATCH", url),
+      ("DELETE", url + "/credentials/totp"),
+      ("DELETE", url + "/credentials/lookup_secret"),
+      ("POST", "http://admin/admin/recovery/link"),
+      ("GET", "http://public/self-service/recovery"),
+    ])
+    self.assertEqual(json.loads(seen[1][2]), [
+      {"op": "replace", "path": "/traits", "value": {"email": "a@b.co"}}])
+    self.assertEqual(self.holds(**identity), [])
+    ours = {**identity, "traits": {"email": "ops@pidgeiot.com"}}
+    self.assertIn("refuses this address", self.holds(**ours)[0])
+
+  def holds(self, status=200, **identity):
+    """session_holds against the schema this repository ships."""
+    kratos = purge.Kratos.__new__(purge.Kratos)
+    kratos.public, kratos.admin = "http://public", "http://admin"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schemas", "kratos",
+                        "identity.user.schema.json")
+    with open(path, encoding="utf-8") as fh:
+      schema = fh.read()
+    full = {"schema_id": "user", "state": "inactive", "traits": {"email": "a@b.co"}, **identity}
+    kratos.call = lambda _method, url: \
+        (200, [], schema) if url == "http://public/schemas/user" else (status, [], json.dumps(full))
+    return kratos.session_holds("i1")
+
+  def test_what_would_stop_a_session_is_held_while_planning(self):
+    self.assertEqual(self.holds(), [])
+    [hold] = self.holds(credentials={"passkey": {}})
+    self.assertIn("it holds a passkey", hold)
+    self.assertIn("no longer knows", self.holds(status=404)[0])
+
+  def test_an_address_the_schema_refuses_is_held_and_a_fixture_is_not(self):
+    for email in ("ops@pidgeiot.com", "Ops@Mail.PidgeIoT.com"):
+      self.assertIn("refuses this address", self.holds(traits={"email": email})[0])
+    for email in ("staging-catch+a1@pidgeiot.com", "ops@notpidgeiot.com"):
+      self.assertEqual(self.holds(traits={"email": email}), [])
+
+  def test_sessions_that_may_still_be_open_stop_the_run(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
+    self.assertEqual(self.mint(identity, revoked=404)[0], "c")
+    with self.assertRaises(SystemExit):
+      self.mint(identity, revoked=500)
+    # Stopped before the PATCH that would make the account usable again.
+    self.assertEqual([m for m, _, _ in self.seen], ["GET", "PUT", "DELETE"])
+
+  def test_a_refused_write_says_what_kratos_refused(self):
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
+    said = io.StringIO()
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+      self.mint(identity, put=(400, '{"error": {"reason": "not failed"}}'))
+    self.assertIn("HTTP 400: not failed", said.getvalue())
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+      self.mint(identity, put=(502, "<html>"))
+    self.assertIn("HTTP 502: no reason given", said.getvalue())
 
 
 class FailureResolution(unittest.TestCase):

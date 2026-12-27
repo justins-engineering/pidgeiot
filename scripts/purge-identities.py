@@ -43,6 +43,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -271,6 +272,34 @@ def http(method, url, body=None, headers=None, follow=True):
     die(f"{method} {url.split('?')[0]} failed: {e}")
 
 
+def refusal(text):
+  """The reason in a Kratos error body."""
+  try:
+    return json.loads(text)["error"]["reason"]
+  except (ValueError, KeyError, TypeError):
+    return "no reason given"
+
+
+PASSKEY_HOLD = ("it holds a passkey, which the admin API cannot remove, so making it active and "
+                "verified would let its creator sign in; do that by hand if it is acceptable, "
+                "then run this again")
+
+
+def usable(identity):
+  """Active with a verified address: dovecote takes its session as it stands."""
+  return identity.get("state") == "active" and any(
+    a.get("verified") for a in identity.get("verifiable_addresses") or [])
+
+
+def holds_passkey(identity):
+  return "passkey" in (identity.get("credentials") or {})
+
+
+def second_factors(identity):
+  """What Kratos would ask for on top of a recovery link before whoami answers."""
+  return [kind for kind in ("totp", "lookup_secret") if kind in (identity.get("credentials") or {})]
+
+
 class Kratos:
   """The admin and public APIs, locally or through one multiplexed ssh hop."""
 
@@ -327,8 +356,45 @@ class Kratos:
         headers.append((name.strip(), value.strip()))
     return int(head.strip().splitlines()[-1]), headers, text
 
+  def refuses_address(self, schema_id, email):
+    """Whether the schema Kratos runs today bars this address: ours, and no fixture's."""
+    status, _, text = self.call("GET", f"{self.public}/schemas/{schema_id}")
+    if status != 200:
+      die(f"reading the identity schema {schema_id} -> HTTP {status}")
+    rule = json.loads(text)["properties"]["traits"]["properties"]["email"].get("not")
+    if not rule:
+      return False
+    ours, fixture = rule["allOf"][0]["pattern"], rule["allOf"][1]["not"]["pattern"]
+    return bool(re.search(ours, email)) and not re.search(fixture, email)
+
+  def session_holds(self, identity_id):
+    """What would stop mint_session, asked while planning so one account cannot end a batch."""
+    status, _, text = self.call("GET", f"{self.admin}/admin/identities/{identity_id}")
+    if status == 404:
+      return ["Kratos no longer knows this identity, and its objects need its session"]
+    if status != 200:
+      die(f"reading {identity_id} -> HTTP {status}")
+    identity = json.loads(text)
+    if usable(identity) and not second_factors(identity):
+      return []
+    holds = []
+    if holds_passkey(identity) and not usable(identity):
+      holds.append(PASSKEY_HOLD)
+    if self.refuses_address(identity["schema_id"], identity["traits"]["email"]):
+      holds.append("the identity schema refuses this address, so Kratos takes no write that "
+                   "would open the account")
+    return holds
+
   def mint_session(self, identity_id):
     """A one-time admin recovery link, spent once. Queues no mail."""
+    status, _, text = self.call("GET", f"{self.admin}/admin/identities/{identity_id}")
+    if status != 200:
+      die(f"reading {identity_id} -> HTTP {status}")
+    identity = json.loads(text)
+    if not usable(identity):
+      self.open_identity(identity_id, identity)
+    if second_factors(identity):
+      self.drop_second_factors(identity_id, identity)
     body = json.dumps({"identity_id": identity_id, "expires_in": "10m"})
     status, _, text = self.call("POST", self.admin + "/admin/recovery/link", body)
     if status != 200:
@@ -345,6 +411,55 @@ class Kratos:
       if name.lower() == "set-cookie" and value.startswith("ory_kratos_session="):
         return value.split(";", 1)[0].split("=", 1)[1]
     die(f"recovery for {identity_id} answered HTTP {status} with no session cookie")
+
+  def open_identity(self, identity_id, identity):
+    """Make an unusable identity usable, for this run and not for whoever created it.
+
+    An admin link proves no address, dovecote refuses a session without a verified one,
+    and Kratos gives a deactivated identity no session at all. Whoever reads mail at the
+    address can still recover the account until it is deleted.
+    """
+    if holds_passkey(identity):
+      die(f"{identity_id}: {PASSKEY_HOLD}")
+    url = f"{self.admin}/admin/identities/{identity_id}"
+    # Whoever made the account knows its password, and a session from before a
+    # deactivation comes back with the identity. The password goes first, so no
+    # sign-in with the old one can land after the sessions are ended.
+    locked = {key: identity.get(key) for key in
+              ("schema_id", "state", "metadata_public", "metadata_admin")}
+    # Kratos checks stored traits against today's schema on every write, so a
+    # retired one would refuse this. The address is all the run still needs.
+    locked["traits"] = {"email": identity["traits"]["email"]}
+    locked["credentials"] = {"password": {"config": {"password": secrets.token_urlsafe(32)}}}
+    status, _, text = self.call("PUT", url, json.dumps(locked))
+    if status != 200:
+      die(f"replacing the password of {identity_id} -> HTTP {status}: {refusal(text)}")
+    status = self.revoke_sessions(identity_id)
+    # 404 is how Kratos says there were none.
+    if status not in (204, 404):
+      die(f"ending the sessions of {identity_id} -> HTTP {status}; one left open would come "
+          "back with the identity")
+    unlock = json.dumps([
+      {"op": "replace", "path": "/state", "value": "active"},
+      {"op": "replace", "path": "/verifiable_addresses/0/verified", "value": True},
+    ])
+    status, _, text = self.call("PATCH", url, unlock)
+    if status != 200:
+      die(f"marking {identity_id} active and verified -> HTTP {status}: {refusal(text)}")
+
+  def drop_second_factors(self, identity_id, identity):
+    """A recovery link is one factor, and dovecote is refused a session that still owes another."""
+    url = f"{self.admin}/admin/identities/{identity_id}"
+    # Removing a credential checks the stored traits too, so a retired one goes first.
+    traits = {"email": identity["traits"]["email"]}
+    status, _, text = self.call("PATCH", url, json.dumps(
+      [{"op": "replace", "path": "/traits", "value": traits}]))
+    if status != 200:
+      die(f"trimming the traits of {identity_id} -> HTTP {status}: {refusal(text)}")
+    for kind in second_factors(identity):
+      status, _, text = self.call("DELETE", f"{url}/credentials/{kind}")
+      if status not in (204, 404):
+        die(f"removing the {kind} of {identity_id} -> HTTP {status}: {refusal(text)}")
 
   def revoke_sessions(self, identity_id):
     return self.call("DELETE", f"{self.admin}/admin/identities/{identity_id}/sessions")[0]
@@ -613,6 +728,9 @@ def plan_identity(identity, inventories, options):
     holds.extend(org_holds)
     notes.extend(org_notes)
     deleted_orgs[env] = gone
+  if steps and identity.get("state") == "inactive":
+    notes.append("inactive in Kratos: its routes need a session, so the run reactivates it "
+                 "under a random password, and a run that stops leaves it active")
   return {"id": identity["id"], "email": identity["email"], "steps": steps,
           "holds": holds, "notes": notes, "deleted_orgs": deleted_orgs,
           "empty_envs": empty_envs}
@@ -1172,7 +1290,10 @@ def main(argv=None):
     with open(os.path.join(run_dir, "inventory", identity["id"] + ".json"), "w",
               encoding="utf-8") as fh:
       json.dump({"identity": identity, "inventories": inventories}, fh, indent=2)
-    plans.append(plan_identity(identity, inventories, options))
+    plan = plan_identity(identity, inventories, options)
+    if plan["steps"]:
+      plan["holds"].extend(kratos.session_holds(identity["id"]))
+    plans.append(plan)
 
   ready = [p for p in plans if not p["holds"]]
   held = len(plans) - len(ready)

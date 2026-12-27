@@ -55,6 +55,32 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    loopback listener. It queues no mail and needs no password. One mint
    covers both API hosts, and a resumed run always mints a fresh one: the
    token is single-use.
+
+   A recovery link counts as one factor, and Kratos's whoami refuses a
+   session that owes a second, so the run first removes an authenticator app
+   and backup codes if the identity has them.
+
+   Apart from that, an identity that is active with a verified address is
+   entered as it stands. Any other is opened first, because an admin link proves no
+   address, dovecote refuses a session without a verified one, and Kratos
+   gives a deactivated identity no session. The run replaces its password
+   with a random one, ends its sessions, and marks it active and verified.
+   The password goes first so that whoever made the account cannot sign in
+   while the run has it open. Of the stored traits only the address is kept,
+   because Kratos refuses to write one the identity schema has dropped.
+
+   The plan holds two kinds of account it cannot open, and the rest of the
+   batch runs. One is deactivated or unverified and holds a passkey, which
+   the admin API cannot remove. The other has an address the schema no longer
+   accepts, so an account on our own domain that owns anything goes before
+   that schema is live if it is deactivated, unverified or has a second
+   factor.
+
+   One way in stays open: whoever reads mail at the address can recover the
+   account by code until step 8. Kratos derives the recovery address from the
+   traits, so the run cannot take it away. A run that stops before step 8
+   leaves the identity active, verified and without its second factor, so
+   deactivate it again by hand if it was deactivated on purpose.
 5. **Delete through the product's own routes**, in this order, because each
    step is a precondition of the next: pigeons (the only thing that empties a
    Durable Object) → flocks, which must be empty → alerts → `DELETE /errors`

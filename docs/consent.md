@@ -140,10 +140,10 @@ registration works.
 *one* hook list per registration method: the method's own if it has one, the global
 `registration.after.hooks` otherwise — it does not merge them. A web hook configured only in
 the global list was simply absent from a password registration's executor chain, with no error
-anywhere. So the config lists it in both places (a YAML anchor, so there is one copy of the
-text): the global entry covers passkey and code registrations, and `password`, which already
-had its own list, carries it too. It is first in that list because `show_verification_ui`
-redirects, and a hook after a redirecting one is a hook that may not run.
+anywhere. So the config repeats it (a YAML anchor, so there is one copy of the text):
+`password` and `passkey` have their own lists and each carries it, and the global entry covers
+any other method. It is first in those lists because `show_verification_ui` redirects, and a
+hook after a redirecting one is a hook that may not run.
 
 The settings hook hangs off `settings.after.profile.hooks` rather than the flow-wide list:
 `profile` is the only method that can move a trait, so a password or TOTP change firing it
@@ -179,8 +179,9 @@ selfservice:
     registration:
       after:
         # Global list: covers every method that has no list of its own.
-        hooks: &consent_registration_hook
-          - hook: web_hook
+        hooks:
+          - &consent_registration_hook_entry
+            hook: web_hook
             config:
               url: https://api.pidgeiot.com/internal/consent
               method: POST
@@ -195,12 +196,14 @@ selfservice:
                   in: header
         password:
           # Kratos does not merge the global list with a method's own, so
-          # the hook has to be repeated here. Keep whatever `session` /
-          # `show_verification_ui` entries production already has, and keep
-          # the web hook FIRST.
+          # the hook has to be repeated here. Keep the web hook FIRST, and
+          # add no `session` hook: see docs/infra/kratos-verified-email.md.
           hooks:
             - *consent_registration_hook_entry
-            - hook: session
+            - hook: show_verification_ui
+        passkey:
+          hooks:
+            - *consent_registration_hook_entry
             - hook: show_verification_ui
 
     settings:
@@ -221,9 +224,6 @@ selfservice:
                     value: <SECRET>
                     in: header
 ```
-
-(The in-repo dev config writes the anchor as `- &consent_registration_hook_entry` on the first
-list item; copy that form if using the alias, or just write the block out twice.)
 
 Then `sudo systemctl restart kratos` and confirm `http://127.0.0.1:4433/health/ready` answers
 200. Staging shares production Kratos, so this one apply covers both dashboards; point the URL

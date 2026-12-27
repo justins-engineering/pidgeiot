@@ -1,8 +1,8 @@
 use crate::{
   components::Alert,
   helpers::{
-    autocomplete_token, input_type_token, invoke_webauthn_trigger, onclick_trigger_fn,
-    onload_trigger_fn, parse_json_bool, parse_json_string,
+    autocomplete_token, field_message, input_type_token, invoke_webauthn_trigger,
+    onclick_trigger_fn, onload_trigger_fn, parse_json_bool, parse_json_string,
   },
   models::AlertVariant,
 };
@@ -122,7 +122,7 @@ fn InputFieldNode(
                 }
             },
             persistent: true, // Keep it attached to the input field natively
-            "{message.text}"
+            {field_message(&message.text)}
           }
         }
       }

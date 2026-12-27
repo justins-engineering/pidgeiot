@@ -217,4 +217,70 @@ mod tests {
     let passkey_step = [GroupEnum::Default, GroupEnum::Passkey];
     assert!(creates_the_identity(passkey_step.into_iter()));
   }
+
+  const IDENTITY_SCHEMA: &str = include_str!("../../../schemas/kratos/identity.user.schema.json");
+
+  /// One of the two patterns under the email trait's `not`, read from the schema that ships.
+  fn address_pattern(pointer: &str) -> regex::Regex {
+    let schema: serde_json::Value =
+      serde_json::from_str(IDENTITY_SCHEMA).expect("Could not parse the identity schema");
+    let source = schema
+      .pointer(pointer)
+      .and_then(|pattern| pattern.as_str())
+      .expect("The email trait no longer carries its address rule");
+    regex::Regex::new(source).expect("Could not compile the schema's address pattern")
+  }
+
+  /// Whether the schema refuses `email`: at our domain, and not the staging fixture.
+  fn refused(email: &str) -> bool {
+    let schema: serde_json::Value =
+      serde_json::from_str(IDENTITY_SCHEMA).expect("Could not parse the identity schema");
+    let rule = schema.pointer("/properties/traits/properties/email/not/allOf");
+    // A third condition would loosen the rule without touching either pattern.
+    assert_eq!(rule.and_then(|rule| rule.as_array()).map(Vec::len), Some(2));
+    let ours = address_pattern("/properties/traits/properties/email/not/allOf/0/pattern");
+    let fixture = address_pattern("/properties/traits/properties/email/not/allOf/1/not/pattern");
+    ours.is_match(email) && !fixture.is_match(email)
+  }
+
+  #[test]
+  fn signup_refuses_our_own_domain_in_any_case_and_on_any_subdomain() {
+    for email in [
+      "admin@pidgeiot.com",
+      "Support@PidgeIoT.COM",
+      "x@mail.pidgeiot.com",
+      "x@a.b.pidgeiot.com",
+      "\"jane@acme.io\"@pidgeiot.com",
+    ] {
+      assert!(refused(email), "{email}");
+    }
+  }
+
+  #[test]
+  fn only_the_exact_staging_fixture_gets_past_the_rule() {
+    assert!(!refused("staging-catch@pidgeiot.com"));
+    assert!(!refused("staging-catch+e2e.1_a-b@pidgeiot.com"));
+    for email in [
+      "Staging-Catch@pidgeiot.com",
+      "staging-catch+@pidgeiot.com",
+      "staging-catch+a b@pidgeiot.com",
+      "staging-catch+x@mail.pidgeiot.com",
+      "xstaging-catch@pidgeiot.com",
+      "staging-catch.x@pidgeiot.com",
+    ] {
+      assert!(refused(email), "{email}");
+    }
+  }
+
+  #[test]
+  fn an_address_that_only_looks_like_ours_is_not_refused() {
+    for email in [
+      "jane@acme.io",
+      "x@notpidgeiot.com",
+      "x@pidgeiot.com.acme.io",
+      "\"admin@pidgeiot.com\"@acme.io",
+    ] {
+      assert!(!refused(email), "{email}");
+    }
+  }
 }

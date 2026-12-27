@@ -3,10 +3,26 @@ use crate::models::AuthState;
 use crate::{Configuration, Create, Route, Session};
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
+use ory_kratos_client_wasm::apis::Error;
 use ory_kratos_client_wasm::apis::frontend_api::to_session;
+use ory_kratos_client_wasm::models::Session as KratosSession;
+
+/// How an attempt to adopt the browser's Kratos session ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Adoption {
+  Adopted,
+  /// A live session on an address nobody has verified. dovecote answers it
+  /// 401, so the tab must not call itself signed in on it.
+  Unverified,
+  /// Kratos holds no session for this browser, so signing in is what is left.
+  NoSession,
+  /// No usable answer. A session may still exist, such as one waiting for its
+  /// second factor, and the login page would hand that one straight back.
+  Failed,
+}
 
 /// Brings this tab into its signed-in state from a session Kratos has
-/// already established for the browser, and reports whether it worked.
+/// already established for the browser, and reports how that went.
 ///
 /// The cookie that actually authenticates a request is Kratos's, `HttpOnly`
 /// and invisible to script, so the only way to learn a session exists (and
@@ -15,16 +31,20 @@ use ory_kratos_client_wasm::apis::frontend_api::to_session;
 /// cookie carrying the expiry, plus the auth signal. Every entry into a
 /// signed-in state goes through here, so a session picked up mid-flow is
 /// indistinguishable from one that came from the login form.
-pub async fn adopt_kratos_session(mut session: Session) -> bool {
+pub async fn adopt_kratos_session(mut session: Session) -> Adoption {
   let config = Configuration::create();
 
   match to_session(&config, None, None, None).await {
     Ok(kratos_session) => {
+      if !has_verified_address(&kratos_session) {
+        return Adoption::Unverified;
+      }
+
       let Some(expires_at) = kratos_session.expires_at else {
         // Nothing to write a hint from, and an authenticated shell with no
         // deadline would never notice the session ending.
         error!("Kratos returned a valid session, but missing expiry.");
-        return false;
+        return Adoption::Failed;
       };
 
       write_session_hint_cookie(&expires_at);
@@ -32,15 +52,24 @@ pub async fn adopt_kratos_session(mut session: Session) -> bool {
       // explaining a sign-out that has been undone.
       session.signed_out.set(false);
       session.state.set(AuthState::Authenticated);
-      true
+      Adoption::Adopted
     }
+    Err(Error::ResponseError(res)) if res.status == 401 => Adoption::NoSession,
     Err(err) => {
-      // The redirect happened but the cookie was dropped, rejected, or
-      // never set.
       error!("Kratos session validation failed: {err:?}");
-      false
+      Adoption::Failed
     }
   }
+}
+
+/// Whether the session's identity has proven at least one of its addresses,
+/// the same rule dovecote and Kratos's login hook apply.
+fn has_verified_address(session: &KratosSession) -> bool {
+  session
+    .identity
+    .as_ref()
+    .and_then(|identity| identity.verifiable_addresses.as_ref())
+    .is_some_and(|addresses| addresses.iter().any(|address| address.verified))
 }
 
 /// Where Kratos should send the browser once the flow it is running ends:
@@ -111,7 +140,37 @@ pub fn session_already_available(body: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{is_settings_handoff, session_already_available, session_handoff_url};
+  use super::{
+    KratosSession, has_verified_address, is_settings_handoff, session_already_available,
+    session_handoff_url,
+  };
+  use ory_kratos_client_wasm::models::verifiable_identity_address::ViaEnum;
+  use ory_kratos_client_wasm::models::{Identity, VerifiableIdentityAddress};
+
+  fn session_with(addresses: Option<&[bool]>) -> KratosSession {
+    let mut identity = Identity::new("id".into(), "user".into(), "url".into(), None);
+    identity.verifiable_addresses = addresses.map(|flags| {
+      flags
+        .iter()
+        .map(|&verified| {
+          VerifiableIdentityAddress::new("s".into(), "a@b.co".into(), verified, ViaEnum::Email)
+        })
+        .collect()
+    });
+    let mut session = KratosSession::new("sid".into());
+    session.identity = Some(Box::new(identity));
+    session
+  }
+
+  #[test]
+  fn a_session_counts_only_with_a_verified_address() {
+    assert!(has_verified_address(&session_with(Some(&[true]))));
+    assert!(has_verified_address(&session_with(Some(&[false, true]))));
+    assert!(!has_verified_address(&session_with(Some(&[false]))));
+    assert!(!has_verified_address(&session_with(Some(&[]))));
+    assert!(!has_verified_address(&session_with(None)));
+    assert!(!has_verified_address(&KratosSession::new("sid".into())));
+  }
 
   #[test]
   fn the_hand_back_names_the_origin_it_started_from() {
