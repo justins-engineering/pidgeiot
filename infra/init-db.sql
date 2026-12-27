@@ -608,7 +608,7 @@ CREATE TABLE IF NOT EXISTS ops_health_state (
 CREATE TABLE IF NOT EXISTS signup_events (
   seq BIGSERIAL PRIMARY KEY,
   identity_id UUID NOT NULL UNIQUE,
-  email TEXT NOT NULL,
+  flag TEXT,
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
