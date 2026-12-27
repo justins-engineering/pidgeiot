@@ -40,7 +40,7 @@ use crate::helpers::{
   delete_dashboard, delete_dashboard_state, delete_flock_if_empty, delete_log_dictionary,
   delete_org_guarded, delete_pigeon_pg_db, device_surface_limit, ensure_billing_tables,
   ensure_billing_usage_tables, ensure_business_details_columns, erase_user_error_reports,
-  fan_out_to_pigeons, fetch_subscription, flock_shadow_versions, get_db_client,
+  fan_out_to_pigeons, feedback_full, fetch_subscription, flock_shadow_versions, get_db_client,
   get_flock_with_pigeons, get_hyperdrive_conn, get_organization, get_user_flocks,
   grant_org_acl_via_do, ingest_error_report, insert_pigeon_pg_db, is_alert_owner,
   is_allowed_coap_service_ip, is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev,
@@ -5659,16 +5659,16 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     // marketing pages too, so no session is required, but a present Kratos
     // session is resolved server-side and included in the notification
     // email (never trusted from the body). Abuse protection: a per-IP
-    // limiter, Content-Type must be JSON, body and each field are
-    // size-capped (capsules::MAX_FEEDBACK_*), and delivery reuses the
+    // limiter, an hourly cap across all senders, Content-Type must be
+    // JSON, body and each field are size-capped (capsules::MAX_FEEDBACK_*), and delivery reuses the
     // prod-only OPS_ALERT_EMAIL var, so staging/dev degrade to a logged
     // no-op.
     .post_async("/feedback", |mut req, ctx: RouteContext<()>| async move {
       let cors = build_cors(&ctx.env, &req);
 
-      // Every accepted post is one email to ops. The limiter slows one address and does not
-      // bound the inbox. The key is checked and discarded. Over the limit is 429, never 401,
-      // which signs the dashboard out. A limiter fault fails open.
+      // Every accepted post is one email to ops. The limiter slows one address, and
+      // `feedback_full` below bounds the inbox. The key is checked and discarded. Over the limit
+      // is 429, never 401, which signs the dashboard out. A limiter fault fails open.
       let client_ip = req.headers().get("CF-Connecting-IP").ok().flatten();
       if feedback_over_limit(&ctx.env, client_ip.clone().unwrap_or_default()).await {
         return Response::error("Too Many Requests", 429)
@@ -5784,6 +5784,19 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           cf.asn(),
           cf.as_organization()
         );
+      }
+
+      // A failed count lets the post through: feedback about an outage arrives during one. 503,
+      // because 429 tells the form that the sender's own network posted too much.
+      let full = feedback_full(&ctx.env)
+        .await
+        .inspect_err(|e| console_error!("feedback: hourly cap check failed: {e}"))
+        .unwrap_or(false);
+      if full {
+        console_log!("feedback: ray {ray_id:?} refused, the hour is full");
+        return Response::error("Service Unavailable: Try again later", 503)
+          .unwrap()
+          .with_cors(&cors);
       }
 
       let (subject, text) = capsules::format_feedback_email(

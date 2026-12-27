@@ -116,6 +116,8 @@ class Feedback(unittest.TestCase):
     run = uuid.uuid4().hex
     one, other = ({"CF-Connecting-IP": f"2001:db8:{run[i:i + 4]}:{run[i + 4:i + 8]}::1"}
                   for i in (0, 8))
+    # Each run spends 6 of the hour's 30 posts where OPS_ALERT_EMAIL is set. Past them the
+    # answer is 503 until the next hour.
     # The dev limiter's windows start on the minute, and the posts must share one.
     left = 60 - time.time() % 60
     if left < 10:

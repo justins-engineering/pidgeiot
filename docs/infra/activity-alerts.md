@@ -114,9 +114,19 @@ Every feedback email carries the Ray ID. To find where the post came from, searc
 Worker's logs for it within 7 days. The route logs the caller's IP address beside it and, for a
 post sent straight to the API, the country and network on the next line.
 
-The route also takes 5 posts a minute per address (`FEEDBACK_LIMITER`), since each accepted
-post is an email. That slows one address and does not bound the inbox, because a caller that
-changes address gets a fresh allowance. No setup beyond the deploy.
+Each accepted post is an email, so two limits apply:
+
+- 5 posts a minute from one address (`FEEDBACK_LIMITER`). A caller that changes address gets a
+  fresh allowance.
+- 30 posts in one clock hour from everyone together (`FEEDBACK_PER_HOUR` in
+  `helpers/feedback.rs`), counted in `feedback_hours`. Past it the form asks the sender to try
+  again later, the post is not kept, and ops gets one email, "Feedback is paused until the next
+  hour". A flood therefore shuts out real feedback too until the next hour. The contact page
+  still works.
+
+If the count fails, the post is mailed, so an outage does not also silence feedback. Apply
+`infra/migrations/2026-12-27-feedback-hours.sql` to production before the deploy. Staging mails no
+feedback and counts none.
 
 ## Cloudflare Access logins
 

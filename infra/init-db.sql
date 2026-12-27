@@ -619,6 +619,13 @@ CREATE TABLE IF NOT EXISTS access_logins_seen (
   at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- How many feedback posts each clock hour had, up to one past the cap on feedback email
+-- (dovecote's helpers/feedback.rs).
+CREATE TABLE IF NOT EXISTS feedback_hours (
+  hour TIMESTAMPTZ PRIMARY KEY,
+  posts INTEGER NOT NULL
+);
+
 -- RULES: user-authored rules, their versions, state, alert flags, derived values, run records,
 -- per-flock bundle facts and per-account usage. Reasoning in
 -- infra/migrations/2026-11-03-rules.sql and dovecote's helpers/rule_store.rs.
