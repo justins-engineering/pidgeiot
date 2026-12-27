@@ -31,13 +31,22 @@ RUN = uuid.uuid4().hex[:8]
 # Random per run, so the leaked-password check has nothing to find.
 PASSWORD = uuid.uuid4().hex + "-Aa"
 
-# Addresses on our own domain that are not the staging fixture.
+# Addresses on our own domain that are not the staging fixture. New ones each run, so one that
+# got through before is not refused as a duplicate.
 OURS = (
-  "admin@pidgeiot.com", "Support@PidgeIoT.Com", "a@mail.pidgeiot.com", "a@x.y.pidgeiot.com",
-  "admin@pidgeiot.com.", " admin@pidgeiot.com", "admin@pidgeiot.com\n", '"admin"@pidgeiot.com',
-  "Staging-Catch@pidgeiot.com", "xstaging-catch@pidgeiot.com",
-  "staging-catch+x@mail.pidgeiot.com", "staging-catch+x@pidgeiot.com\nadmin@pidgeiot.com",
+  f"admin-{RUN}@pidgeiot.com", f"Support-{RUN}@PidgeIoT.Com", f"a-{RUN}@mail.pidgeiot.com",
+  f"a-{RUN}@x.y.pidgeiot.com", f" admin-{RUN}@pidgeiot.com", f'"admin-{RUN}"@pidgeiot.com',
+  f"Staging-Catch+{RUN}@pidgeiot.com", f"xstaging-catch+{RUN}@pidgeiot.com",
+  f"staging-catch+{RUN}@mail.pidgeiot.com",
 )
+# Spellings our rule does not match. Kratos has to refuse them as no address at all.
+MALFORMED = (
+  f"admin-{RUN}@pidgeiot.com.", f"admin-{RUN}@pidgeiot.com\n",
+  f"staging-catch+{RUN}@pidgeiot.com\nadmin@pidgeiot.com",
+)
+# What Kratos says of an address the schema's `not` refuses, and of one it cannot parse.
+OUR_DOMAIN = "not failed"
+NO_ADDRESS = "Enter a valid email address"
 
 # Routes that answer without a dashboard session by design.
 OPEN_PREFIXES = ("/device/", "/internal/", "/demo/", "/.well-known/")
@@ -119,6 +128,13 @@ def created(body):
   return isinstance(body, dict) and "identity" in body
 
 
+def email_errors(body):
+  """What Kratos holds against the email field of a refused form."""
+  nodes = body["ui"]["nodes"] if "ui" in body else []
+  return [message["text"] for node in nodes
+          if node["attributes"].get("name") == "traits.email" for message in node["messages"]]
+
+
 def sign_in(email, native=False):
   browser = Browser()
   fields = {"method": "password", "identifier": email, "password": PASSWORD}
@@ -184,7 +200,11 @@ def api(method, path, cookie=None, body=None, headers=None):
 def session_routes():
   """Every router path that wants a dashboard session, with its parameters filled in."""
   with open(os.path.join(ROOT, "dovecote", "src", "lib.rs"), encoding="utf-8") as source:
-    routes = re.findall(r'\.(get|post|put|delete)_async\(\s*"([^"]+)"', source.read())
+    text = source.read()
+  routes = re.findall(r'\.(get|post|put|delete|patch)_async\(\s*"([^"]+)"', text)
+  # A route written some other way would go untested without a word.
+  if len(routes) != len(re.findall(r"\.(?!head|options|or_else)\w+_async\(", text)):
+    raise AssertionError("dovecote/src/lib.rs has a route this test cannot read")
   placeholder = str(uuid.uuid4())
   return [(method.upper(), re.sub(r":\w+", placeholder, path)) for method, path in routes
           if not path.startswith(OPEN_PREFIXES) and (method.upper(), path) not in OPEN_ROUTES]
@@ -257,7 +277,7 @@ class Signup(unittest.TestCase):
       status, body = browser.submit("verification", flow, {"method": "code", "code": wrong})
       self.assertEqual((status, body["state"]), (200, "sent_email"))
     status, body = browser.submit("verification", flow, {"method": "code", "code": code})
-    self.assertNotEqual(status, 200)
+    self.assertEqual((status, body["error"]["id"]), (410, "self_service_flow_replaced"))
     self.assertFalse(is_verified(email))
 
   def test_signup_cannot_set_its_own_verified_flag(self):
@@ -282,8 +302,12 @@ class Signup(unittest.TestCase):
 
 class AddressRule(unittest.TestCase):
   def test_our_own_domain_is_refused_at_signup(self):
-    taken = [email for email in OURS if created(register(email)[2])]
-    self.assertEqual(taken, [])
+    for emails, reason in ((OURS, OUR_DOMAIN), (MALFORMED, NO_ADDRESS)):
+      for email in emails:
+        with self.subTest(email=email):
+          _, status, body = register(email)
+          self.assertEqual(status, 400)
+          self.assertIn(reason, email_errors(body))
 
   def test_the_staging_fixture_still_signs_up(self):
     self.assertTrue(created(register(f"staging-catch+hardening-{RUN}@pidgeiot.com")[2]))
@@ -291,11 +315,13 @@ class AddressRule(unittest.TestCase):
   def test_an_address_cannot_move_to_our_domain_in_settings(self):
     email = address("settings")
     browser = verified_session(email)
-    for ours in ("admin@pidgeiot.com", "a@mail.pidgeiot.com"):
-      self.assertEqual(move_address(browser, ours)[0], 400)
+    for ours in (f"admin-{RUN}@pidgeiot.com", f"a-{RUN}@mail.pidgeiot.com"):
+      status, body = move_address(browser, ours)
+      self.assertEqual((status, email_errors(body)), (400, [OUR_DOMAIN]))
     self.assertEqual(addresses(browser), [(email, True)])
 
   def test_a_trait_the_schema_does_not_name_is_refused(self):
+    self.assertTrue(created(register(address("trait"), {"name": {"first": "A"}})[2]))
     for label, traits in (("top", {"role": "admin"}),
                           ("name", {"name": {"first": "A", "role": "admin"}})):
       self.assertFalse(created(register(address("trait-" + label), traits)[2]))
@@ -319,6 +345,8 @@ class Api(unittest.TestCase):
     routes = session_routes()
     self.assertGreater(len(routes), 50)
     self.assertEqual(not_refused(routes, browser.cookie()), [])
+    # Kratos still knows the session, so the refusals were about the address.
+    self.assertEqual(browser.whoami()[0], 200)
 
   def test_a_mistyped_address_can_be_corrected_and_proven(self):
     right = address("right")
@@ -326,7 +354,8 @@ class Api(unittest.TestCase):
     self.assertEqual(move_address(browser, address("typo"))[0], 200)
     self.assertEqual(api("GET", "/flocks", browser.cookie())[0], 401)
     # The way back takes no shortcut around the address rule.
-    self.assertEqual(move_address(browser, "admin@pidgeiot.com")[0], 400)
+    status, body = move_address(browser, f"admin-{RUN}@pidgeiot.com")
+    self.assertEqual((status, email_errors(body)), (400, [OUR_DOMAIN]))
     status, body = move_address(browser, right)
     self.assertEqual(status, 200)
     flow = verification_flow(browser, body)
@@ -336,7 +365,9 @@ class Api(unittest.TestCase):
     self.assertEqual(api("GET", "/flocks", browser.cookie())[0], 200)
 
   def test_no_session_route_answers_without_a_session(self):
-    self.assertEqual(not_refused(session_routes(), None), [])
+    routes = session_routes()
+    self.assertGreater(len(routes), 50)
+    self.assertEqual(not_refused(routes, None), [])
 
 
 if __name__ == "__main__":

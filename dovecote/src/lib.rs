@@ -8216,16 +8216,23 @@ mod kratos_config_tests {
   #[test]
   fn every_login_hook_list_refuses_an_unverified_address() {
     let login = flow("login");
-    let lists = count(&login, "hooks:");
-    assert!(lists >= 1);
+    let lists = login
+      .iter()
+      .filter(|line| line.starts_with("hooks:"))
+      .count();
     assert_eq!(count(&login, "- hook: require_verified_address"), lists);
+    // The global list, which every method without its own runs.
+    assert!(KRATOS_YML.contains("\n        hooks:\n          - hook: require_verified_address\n"));
   }
 
   /// Whole file, not one block: a `session` entry is wrong wherever a merge puts it back.
   #[test]
   fn no_hook_list_issues_a_session_at_signup() {
-    let entries = KRATOS_YML.lines().map(str::trim);
-    assert_eq!(entries.filter(|line| *line == "- hook: session").count(), 0);
+    for line in KRATOS_YML.lines() {
+      let entry = line.split('#').next().unwrap_or_default();
+      let entry = entry.replace([' ', '"', '\''], "");
+      assert!(!entry.contains("hook:session"), "{line}");
+    }
   }
 
   /// A method without its own list falls back to the global one, which has no redirect, and its
@@ -8268,6 +8275,8 @@ mod kratos_config_tests {
       .map(|(name, _)| name.as_str())
       .collect();
     assert_eq!(verified, ["email"]);
+    // Nor one nested deeper.
+    assert_eq!(IDENTITY_SCHEMA.matches("\"verification\"").count(), 1);
     assert_eq!(
       traits["email"]["ory.sh/kratos"]["verification"]["via"],
       "email"

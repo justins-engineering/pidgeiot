@@ -233,6 +233,11 @@ mod tests {
 
   /// Whether the schema refuses `email`: at our domain, and not the staging fixture.
   fn refused(email: &str) -> bool {
+    let schema: serde_json::Value =
+      serde_json::from_str(IDENTITY_SCHEMA).expect("Could not parse the identity schema");
+    let rule = schema.pointer("/properties/traits/properties/email/not/allOf");
+    // A third condition would loosen the rule without touching either pattern.
+    assert_eq!(rule.and_then(|rule| rule.as_array()).map(Vec::len), Some(2));
     let ours = address_pattern("/properties/traits/properties/email/not/allOf/0/pattern");
     let fixture = address_pattern("/properties/traits/properties/email/not/allOf/1/not/pattern");
     ours.is_match(email) && !fixture.is_match(email)
