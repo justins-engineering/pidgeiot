@@ -16,9 +16,10 @@ Two modes share one spine:
 
 A Kratos identity is not the account. `flocks.user_id`, every `pigeon_acl`
 row, `alert_definitions.user_id`, `organization_members.user_id`,
-`consent_events.identity_id`, `dashboard_state.user_id` and the rest are
-plain UUID columns with **no foreign key** to Kratos — Kratos owns its own
-tables, so nothing cascades from an identity delete. Deleting the identity
+`consent_events.identity_id`, `signup_events.identity_id`,
+`dashboard_state.user_id` and the rest are plain UUID columns with **no
+foreign key** to Kratos — Kratos owns its own tables, so nothing cascades from
+an identity delete. Deleting the identity
 first therefore orphans every one of those rows.
 
 One of those orphans cannot be repaired at all. A pigeon's authoritative
@@ -69,8 +70,10 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    leaves `flocks.user_id` as provenance, so a transferred flock is the org's
    and needs its own owner before the org can go.
 6. **Sweep what no route reaches**, one transaction per database:
-   `consent_events`; `contact_submissions.user_id` set to NULL, because the
-   row is correspondence the sender addressed to us; `billing_usage_periods`
+   `consent_events`; `signup_events`, where a row still waiting would mail the
+   address to ops after the account is gone; `contact_submissions.user_id` set
+   to NULL, because the row is correspondence the sender addressed to us;
+   `billing_usage_periods`
    and `billing_meter_reports`; residual `organization_members` and
    `organization_invites` rows on `user_id`/`email`/`invited_by`/`created_by`
    — `created_by` is `NOT NULL`, so a spent invite row is deleted rather than
@@ -99,8 +102,10 @@ Proving it afterwards would be reporting a problem one step too late to fix.
 ## Running it
 
 The inventory and the proof read every table above, so a database must hold all of them first:
-apply `infra/migrations/2026-11-07-dashboards.sql` to a database before the first purge against
-it, even where the dovecote that creates the table on first use has not been deployed yet.
+apply `infra/migrations/2026-11-07-dashboards.sql` and
+`infra/migrations/2026-12-25-signup-events.sql` to a database before the first purge against it,
+even where the dovecote that creates the tables on first use has not been deployed yet. Staging
+queues no signups, so there only the migration creates `signup_events`.
 
 ```sh
 scripts/purge-identities.py --env both --candidates-from identities.json      # read this
@@ -142,7 +147,7 @@ confers. The run holds any id that turns out to name an `organizations` row.
 
 ## What the procedure does not reach
 
-Eight things survive it. Each needs a deliberate decision rather than a flag.
+Nine things survive it. Each needs a deliberate decision rather than a flag.
 
 - **Stripe.** Deleting an organization does not touch its customer or
   subscription; the script never calls Stripe and refuses an org carrying
@@ -166,6 +171,10 @@ Eight things survive it. Each needs a deliberate decision rather than a flag.
   on an identity, so every verification and recovery mail ever queued for the
   address survives the identity. Removing those is a direct write against the
   Kratos DSN.
+- **A new-account notice already mailed.** Every signup's address is mailed to
+  the ops inbox within minutes ([activity-alerts.md](activity-alerts.md)), and
+  the sweep reaches only a notice still waiting. Search the inbox for the
+  address and delete what it finds, from the trash too.
 - **An address inside somebody else's alert.** `alert_definitions.channel`
   carries the recipient list (`{"Email":{"to":[…]}}`), so an alert belonging
   to an account that stays can name an address that has just been deleted.

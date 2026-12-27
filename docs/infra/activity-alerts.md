@@ -49,8 +49,9 @@ psql "$KRATOS_PSQL_CONNECTION" -c "SELECT created_at, traits->>'email' AS email
 
 ### Setup
 
-1. Apply `infra/migrations/2026-12-25-signup-events.sql`, or let the first hook create the
-   table.
+1. Apply `infra/migrations/2026-12-25-signup-events.sql` to production and staging. The first
+   hook would create the table in production, but the account purge
+   ([account-deletion.md](account-deletion.md)) reads it in both.
 2. Deploy dovecote.
 3. On the VPS, copy `schemas/kratos/hooks/signup.jsonnet` to `/opt/kratos/hooks/`.
 4. In `/opt/kratos/kratos.yml`, add this hook to `registration.after.hooks` and to the list of
