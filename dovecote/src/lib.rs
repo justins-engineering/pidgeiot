@@ -8251,6 +8251,12 @@ mod kratos_config_tests {
       assert_eq!(list.first(), Some(&"- *consent_registration_hook_entry"));
       assert_eq!(list.last(), Some(&"- hook: show_verification_ui"));
     }
+    for line in [
+      "url: http://host.docker.internal:8787/internal/consent",
+      "body: file:///opt/kratos/hooks/consent-registration.jsonnet",
+    ] {
+      assert!(registration.contains(&line), "{line}");
+    }
   }
 
   #[test]
@@ -8258,6 +8264,8 @@ mod kratos_config_tests {
     let verification = flow("verification");
     assert!(verification.contains(&"enabled: true"));
     assert!(verification.contains(&"use: code"));
+    // The method that makes the codes.
+    assert!(KRATOS_YML.contains("\n    code:\n      enabled: true\n"));
   }
 
   /// One address per identity is what lets "has a verified address" stand for "this email is

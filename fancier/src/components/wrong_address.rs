@@ -341,9 +341,10 @@ mod tests {
   fn a_saved_change_hands_over_the_verification_flow_kratos_opened() {
     let mut saved: serde_json::Value = serde_json::from_str(FLOW).unwrap();
     saved["continue_with"] = json!([
+      { "action": "redirect_browser_to", "redirect_browser_to": "http://app/settings?flow=f1",
+        "flow": { "id": "f1" } },
       { "action": "show_verification_ui",
-        "flow": { "id": "v1", "verifiable_address": "new@example.com" } },
-      { "action": "redirect_browser_to", "redirect_browser_to": "http://app/settings?flow=f1" }
+        "flow": { "id": "v1", "verifiable_address": "new@example.com" } }
     ]);
     assert_eq!(
       outcome(200, &saved.to_string()),
@@ -357,6 +358,17 @@ mod tests {
     assert_eq!(
       outcome(400, FLOW),
       Outcome::Refused(vec!["Enter a valid email address".into()])
+    );
+    // A taken address is refused on the form itself, our own domain as a bare "not failed".
+    let mut refused: serde_json::Value = serde_json::from_str(FLOW).unwrap();
+    refused["ui"]["messages"] = json!([{ "id": 4000007, "type": "error", "text": "Taken" }]);
+    refused["ui"]["nodes"][1]["messages"][0]["text"] = json!("not failed");
+    assert_eq!(
+      outcome(400, &refused.to_string()),
+      Outcome::Refused(vec![
+        "Taken".into(),
+        "This address cannot be used for an account.".into()
+      ])
     );
   }
 

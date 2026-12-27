@@ -153,7 +153,8 @@ mod tests {
   fn ui(email: &str) -> UiContainer {
     let json = r#"{"action": "http://kratos/v?flow=f1", "method": "POST", "nodes": [
       { "type": "input", "group": "code", "messages": [], "meta": {},
-        "attributes": { "node_type": "input", "name": "code", "type": "text", "disabled": false } },
+        "attributes": { "node_type": "input", "name": "code", "type": "text", "value": "123456",
+                        "disabled": false } },
       { "type": "input", "group": "code", "messages": [], "meta": {}, "attributes": EMAIL }]}"#;
     serde_json::from_str(&json.replace("EMAIL", email)).unwrap()
   }

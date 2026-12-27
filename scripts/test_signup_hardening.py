@@ -203,7 +203,10 @@ def session_routes():
     text = source.read()
   routes = re.findall(r'\.(get|post|put|delete|patch)_async\(\s*"([^"]+)"', text)
   # A route written some other way would go untested without a word.
-  if len(routes) != len(re.findall(r"\.(?!head|options|or_else)\w+_async\(", text)):
+  written = re.findall(r'\.(?!options|or_else)\w+_async\(|\.(get|post|put|delete|patch|on)\(\s*"/',
+                       text)
+  # The two HEAD routes answer for open pages.
+  if len(routes) + 2 != len(written):
     raise AssertionError("dovecote/src/lib.rs has a route this test cannot read")
   placeholder = str(uuid.uuid4())
   return [(method.upper(), re.sub(r":\w+", placeholder, path)) for method, path in routes
@@ -277,7 +280,8 @@ class Signup(unittest.TestCase):
       status, body = browser.submit("verification", flow, {"method": "code", "code": wrong})
       self.assertEqual((status, body["state"]), (200, "sent_email"))
     status, body = browser.submit("verification", flow, {"method": "code", "code": code})
-    self.assertEqual((status, body["error"]["id"]), (410, "self_service_flow_replaced"))
+    self.assertEqual(status, 410)
+    self.assertEqual(body["error"]["id"], "self_service_flow_replaced")
     self.assertFalse(is_verified(email))
 
   def test_signup_cannot_set_its_own_verified_flag(self):
@@ -324,7 +328,9 @@ class AddressRule(unittest.TestCase):
     self.assertTrue(created(register(address("trait"), {"name": {"first": "A"}})[2]))
     for label, traits in (("top", {"role": "admin"}),
                           ("name", {"name": {"first": "A", "role": "admin"}})):
-      self.assertFalse(created(register(address("trait-" + label), traits)[2]))
+      _, status, body = register(address("trait-" + label), traits)
+      self.assertEqual(status, 400)
+      self.assertIn('"role" not allowed', json.dumps(body["ui"]["nodes"]).replace("\\", ""))
 
 
 class Api(unittest.TestCase):

@@ -268,6 +268,9 @@ class Planner(unittest.TestCase):
     self.assertIn("reactivates", owning["notes"][-1])
     bare = purge.plan_identity(inactive, {"staging": empty_inventory()}, OPTIONS)
     self.assertEqual(bare["notes"], [])
+    active = dict(self.identity, state="active")
+    owning = purge.plan_identity(active, {"staging": empty_inventory(errors=1)}, OPTIONS)
+    self.assertNotIn("reactivates", " ".join(owning["notes"]))
 
 
 class Sweep(unittest.TestCase):
@@ -433,7 +436,8 @@ class SessionMint(unittest.TestCase):
   def mint(self, identity, revoked=204, put=(200, "")):
     kratos = purge.Kratos.__new__(purge.Kratos)
     kratos.public, kratos.admin = "http://public", "http://admin"
-    seen = []
+    # On self too, so a test can read it after the run stops.
+    self.seen = seen = []
 
     def stub(method, url, body=None, follow=True):
       seen.append((method, url.split("?")[0], body))
@@ -475,10 +479,20 @@ class SessionMint(unittest.TestCase):
     ])
 
   def test_a_passkey_stops_an_account_from_being_reopened(self):
-    identity = {"schema_id": "user", "traits": {}, "state": "inactive",
+    identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive",
                 "credentials": {"password": {}, "passkey": {}}}
-    with self.assertRaises(SystemExit):
+    said = io.StringIO()
+    with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
       self.mint(identity)
+    self.assertIn("it holds a passkey", said.getvalue())
+    self.assertEqual([m for m, _, _ in self.seen], ["GET"])
+
+  def test_an_account_active_or_verified_but_not_both_is_opened(self):
+    for state, verified in (("active", False), ("inactive", True)):
+      identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": state,
+                  "verifiable_addresses": [{"verified": verified}]}
+      _, seen = self.mint(identity)
+      self.assertEqual([m for m, _, _ in seen], ["GET", "PUT", "DELETE", "PATCH", "POST", "GET"])
 
   def test_an_account_already_in_use_is_entered_without_a_write(self):
     # Kratos refuses any write to this address, so one would end the run.
@@ -526,7 +540,8 @@ class SessionMint(unittest.TestCase):
 
   def test_what_would_stop_a_session_is_held_while_planning(self):
     self.assertEqual(self.holds(), [])
-    self.assertEqual(self.holds(credentials={"passkey": {}}), [purge.PASSKEY_HOLD])
+    [hold] = self.holds(credentials={"passkey": {}})
+    self.assertIn("it holds a passkey", hold)
     self.assertIn("no longer knows", self.holds(status=404)[0])
 
   def test_an_address_the_schema_refuses_is_held_and_a_fixture_is_not(self):
@@ -540,6 +555,8 @@ class SessionMint(unittest.TestCase):
     self.assertEqual(self.mint(identity, revoked=404)[0], "c")
     with self.assertRaises(SystemExit):
       self.mint(identity, revoked=500)
+    # Stopped before the PATCH that would make the account usable again.
+    self.assertEqual([m for m, _, _ in self.seen], ["GET", "PUT", "DELETE"])
 
   def test_a_refused_write_says_what_kratos_refused(self):
     identity = {"schema_id": "user", "traits": {"email": "a@b.co"}, "state": "inactive"}
