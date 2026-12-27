@@ -231,8 +231,10 @@ mod tests {
   fn one_login_names_its_outcome_and_application_in_the_subject() {
     let (allowed, body) = format_access_login_email(&[login(true)]);
     assert_eq!(allowed, "[OPS] Login to kratos-admin.pidgeiot.com");
-    assert!(body.contains("  Who:   owner@example.com\n"));
-    assert!(body.contains("  From:  203.0.113.7\n"));
+    assert!(body.starts_with(
+      "Login to kratos-admin.pidgeiot.com\n  Who:   owner@example.com\n  \
+       When:  2026-12-25T03:46:10Z\n  From:  203.0.113.7\n  How:   onetimepin\n  Ray:   8f2c1d\n\n"
+    ));
     let (blocked, _) = format_access_login_email(&[login(false)]);
     assert_eq!(blocked, "[OPS] Blocked login to kratos-admin.pidgeiot.com");
   }

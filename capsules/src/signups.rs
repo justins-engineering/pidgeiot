@@ -222,12 +222,17 @@ mod tests {
     for email in [
       "a@example.com",
       "a@b.example.org",
+      "a@example.net",
+      "a@host.example",
       "a@host.test",
       "a@x.invalid",
+      "a@localhost",
     ] {
       assert_eq!(signup_flag(email), Some(SignupFlag::PlaceholderDomain));
     }
-    assert_eq!(signup_flag("a@contest.com"), None);
+    for email in ["a@notexample.com", "a@my.contest", "a@test.com"] {
+      assert_eq!(signup_flag(email), None);
+    }
   }
 
   #[test]
@@ -263,8 +268,12 @@ mod tests {
 
   #[test]
   fn a_flag_survives_being_stored_as_its_label() {
-    for flag in [SignupFlag::PlaceholderDomain, SignupFlag::OwnDomain] {
-      assert_eq!(SignupFlag::from_label(flag.label()), Some(flag));
+    for (flag, label) in [
+      (SignupFlag::PlaceholderDomain, "placeholder domain"),
+      (SignupFlag::OwnDomain, "our own domain"),
+    ] {
+      assert_eq!(flag.label(), label);
+      assert_eq!(SignupFlag::from_label(label), Some(flag));
     }
     assert_eq!(SignupFlag::from_label("other"), None);
   }
@@ -287,8 +296,8 @@ mod tests {
 
   #[test]
   fn a_few_signups_are_counted_and_a_burst_is_named() {
-    let (few, _) = format_signup_digest(&accounts(&[None; 2]), 0);
-    assert_eq!(few, "[OPS] 2 new accounts");
+    let (few, _) = format_signup_digest(&accounts(&[None; 4]), 0);
+    assert_eq!(few, "[OPS] 4 new accounts");
     let (burst, _) = format_signup_digest(&accounts(&[None; 5]), 0);
     assert_eq!(burst, "[OPS] Signup burst: 5 new accounts");
   }
@@ -301,13 +310,13 @@ mod tests {
 
   #[test]
   fn accounts_left_waiting_are_counted_and_make_a_burst() {
-    let batch = accounts(&[None; SIGNUP_DIGEST_LIST_CAP]);
-    let (subject, body) = format_signup_digest(&batch, 7);
+    // Neither count is a burst alone.
+    let (subject, body) = format_signup_digest(&accounts(&[None; 3]), 2);
     assert_eq!(
       subject,
-      "[OPS] Signup burst: 40 new accounts, 7 more waiting"
+      "[OPS] Signup burst: 3 new accounts, 2 more waiting"
     );
-    assert!(body.contains("\n7 more are waiting for the next email.\n"));
+    assert!(body.contains("\n2 more are waiting for the next email.\n"));
   }
 
   #[test]

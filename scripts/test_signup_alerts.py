@@ -5,8 +5,7 @@
 
 Skips without the dev dovecote on loopback. The secret checks need `KRATOS_HOOK_SECRET` in
 `dovecote/.dev.vars`. With `OPS_ALERT_EMAIL` there too, each run queues two signup alerts, reads
-them back from the dev Postgres container and sends six feedback mails. A second run within a
-minute waits for the feedback limit to reset.
+them back from the dev Postgres container and sends six feedback mails.
 """
 
 import json
@@ -94,7 +93,8 @@ class SignupHook(unittest.TestCase):
       self.assertEqual(call("POST", "/internal/signup", signup(), headers)[0], 403)
 
   def test_a_bad_body_is_refused(self):
-    for body in ({"email": "a@b.io"}, {"identity_id": "x", "email": "a@b.io"}, []):
+    for body in ({"email": "a@b.io"}, {"identity_id": "x", "email": "a@b.io"},
+                 {"identity_id": str(uuid.uuid4())}):
       self.assertEqual(self.post(body, self.secret)[0], 400)
 
   def test_a_signup_is_queued_with_its_flag(self):
@@ -111,15 +111,17 @@ class SignupHook(unittest.TestCase):
 class Feedback(unittest.TestCase):
   def test_one_address_is_limited(self):
     post = {"message": "limit check", "page_context": "/"}
-    answers = [call("POST", "/feedback", post)[0]]
-    if answers == [429]:
-      # An earlier run spent this minute. The dev limiter's windows start on the minute.
-      time.sleep(61 - time.time() % 60)
-      answers = [call("POST", "/feedback", post)[0]]
-    answers += [call("POST", "/feedback", post)[0] for _ in range(6)]
+    # `wrangler dev` believes this header, which Cloudflare sets itself in production. New
+    # addresses each run, so an earlier one has spent nothing.
+    run = uuid.uuid4().hex
+    one, other = ({"CF-Connecting-IP": f"2001:db8:{run[i:i + 4]}:{run[i + 4:i + 8]}::1"}
+                  for i in (0, 8))
+    # The dev limiter's windows start on the minute, and the posts must share one.
+    left = 60 - time.time() % 60
+    if left < 10:
+      time.sleep(left + 1)
+    answers = [call("POST", "/feedback", post, one)[0] for _ in range(7)]
     self.assertEqual(answers, [202] * 5 + [429] * 2)
-    # `wrangler dev` believes this header, which Cloudflare sets itself in production.
-    other = {"CF-Connecting-IP": f"2001:db8::{uuid.uuid4().hex[:4]}"}
     self.assertEqual(call("POST", "/feedback", post, other)[0], 202)
 
 

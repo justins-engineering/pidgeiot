@@ -281,6 +281,10 @@ class Sweep(unittest.TestCase):
   def labels(self, mode):
     return {label: sql for label, sql in purge.sweep_sql(mode)}
 
+  def test_only_this_accounts_waiting_signup_notice_is_swept(self):
+    self.assertEqual(self.labels("fixture")["signup_events"],
+                     "DELETE FROM signup_events WHERE identity_id = :'id'::uuid")
+
   def test_fixture_mode_takes_both_consent_purposes(self):
     self.assertNotIn("purpose", self.labels("fixture")["consent_events"])
 
@@ -352,6 +356,8 @@ class RuleInventory(unittest.TestCase):
     for sql in purge.RULE_INVENTORY_QUERIES.values():
       self.assertIn(sql, db.sent)
     self.assertEqual(inv["rule_usage"], 0)
+    # A count left as rows is never empty, and would hold every account.
+    self.assertEqual(inv["signups"], 0)
 
 
 class Paths(unittest.TestCase):

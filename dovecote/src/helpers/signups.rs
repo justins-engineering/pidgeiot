@@ -172,7 +172,8 @@ mod tests {
     }
   }
 
-  /// Kratos ignores the hook's answer, so a wrong address or field name loses signups silently.
+  /// Kratos ignores the hook's answer so an outage here blocks no signup, and so a wrong address
+  /// or field name loses signups silently.
   #[test]
   fn the_signup_hook_posts_the_account_to_the_signup_route() {
     let entry: Vec<&str> = KRATOS_YML
@@ -186,6 +187,8 @@ mod tests {
       "url: http://host.docker.internal:8787/internal/signup",
       "method: POST",
       "body: file:///opt/kratos/hooks/signup.jsonnet",
+      "ignore: true",
+      "type: api_key",
       "name: X-Kratos-Hook-Secret",
       "in: header",
     ] {
@@ -255,6 +258,13 @@ mod pg {
       let client = db.client().await;
       let ids: Vec<u128> = (1..=41).rev().collect();
       queue(&client, &ids).await;
+      client
+        .execute(
+          "UPDATE signup_events SET flag = 'our own domain' WHERE identity_id = $1",
+          &[&Uuid::from_u128(41)],
+        )
+        .await
+        .expect("Failed to flag an account");
 
       let first = read_signup_batch(&client).await.expect("first batch");
       let named: Vec<u128> = first
@@ -264,6 +274,8 @@ mod pg {
         .collect();
       assert_eq!(named, ids[..40]);
       assert_eq!(first.queued, 1);
+      assert_eq!(first.accounts[0].flag, Some(SignupFlag::OwnDomain));
+      assert_eq!(first.accounts[1].flag, None);
 
       delete_signups(&client, &first.seqs).await.expect("delete");
       assert_eq!(queued(&client).await, [(Uuid::from_u128(1), None)]);
