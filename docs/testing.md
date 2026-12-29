@@ -53,8 +53,8 @@ a product type does not compile. No saved product data is kept in the repository
 4. A system test sets up through the customer's own routes. An integration test generally uses
    shared data the helpers made once for the run, and a test that needs otherwise says why.
 5. Everyday tests use mocks and stubs and reach no outside service. A named few **live checks**
-   hit a real service's test mode, on request or on a slow schedule. A stub replays what a live
-   check recorded, and a stub with no recording behind it is marked unproven.
+   hit a real service's test mode, on request or on a slow schedule. A stub is written by hand
+   and proven by a live check; one with no proof behind it is marked unproven.
 6. Unit tests written from now on follow line 1.
 7. A schema derived from `capsules` may generate requests for a fuzzer but never judges a
    response.
@@ -110,6 +110,29 @@ a product type does not compile. No saved product data is kept in the repository
    in the report. The test runner has no automatic rerun.
 7. A fault found in code whose tests pass gets its own failing test first, then its own count. It
    is not fixed in passing. Three such faults in one piece of work stop the work.
+
+## Outside services
+
+What already runs locally stays real in every test run: Postgres, Kratos, MailSlurper and
+GreptimeDB in containers, and Workers, Durable Objects, Queues, R2 and the backend's mail in
+wrangler's local runtime.
+
+| Service | In a test run | Live check |
+|---|---|---|
+| Stripe | A stub server in `tests/support`; the test sends and signs the webhook itself | Through the API and test clocks, in a sandbox kept for tests |
+| EU VAT service | A stub with three answers: valid, invalid, member state unavailable | Only the service's own test endpoint |
+| Cloudflare management API and dispatch namespace | A stub, written when the backfill reaches the rules; no test touches rules before that | One script on a staging namespace |
+| Verizon ThingSpace | Nothing. No test creates a NIDD pigeon | None. The client's tests belong to its own crate |
+
+- A stub's replies are written by hand from the service's public documentation. A live check
+  proves a reply by comparing its fields and types with the real one. A real reply is never
+  saved in this repository.
+- Before any test runs, the test command reads the `test` environment's settings and refuses to
+  start if an outside address is not a local one.
+- Live checks sit in `tests/live` and have their own command. The ordinary test command and CI
+  never run them. They run on the owner's word, and no more than once a week.
+- One table in the repository names each stub reply, whether a live check has proven it, and on
+  which date.
 
 ## Fuzzing
 
@@ -184,7 +207,7 @@ rules above.
 | 2 | Device routes: token refresh and everything under `/device/` | integration, API |
 | 3 | Billing routes, the Stripe webhook and business details | integration, API |
 | 4 | Firmware routes and the step that assigns an image to a pigeon | integration, API |
-| 5 | Internal routes | integration, API |
+| 5 | Internal routes, except the Verizon callback | integration, API |
 | 6 | Signed-in pages and the sign-in, invite and error pages | integration, browser |
 | 7 | Pigeons and flocks | integration, API |
 | 8 | Organizations, terms, members and invites | integration, API |
@@ -193,6 +216,7 @@ rules above.
 | 11 | Dashboards and saved dashboard state | integration, API |
 | 12 | Public forms, the demo routes, the well-known files | integration, API |
 | 13 | Public pages, each only checked to load | integration, browser |
+| 14 | NIDD: the Verizon callback and what only a NIDD pigeon does. Waits until NIDD is taken up again | integration, API |
 
 - From step 3 on, each group's routes are fuzzed once its integration tests are written, first
   the routes that take input from a device or the open internet, and a mutation run judges the
@@ -202,9 +226,8 @@ rules above.
   replacement.
 - A circular unit test found on the way is rewritten with its expected value written out, or
   removed if an integration test now covers it.
-- `scripts/nidd-synthetic.sh` keeps running until the backfill has covered its routes.
+- `scripts/nidd-synthetic.sh` keeps running as the only NIDD check until step 14 is done.
 
 ## Not decided yet
 
-The command that runs each level, what runs before a merge and before a deploy, the stub for each
-outside service and its live checks.
+The command that runs each level, and what runs before a merge and before a deploy.
