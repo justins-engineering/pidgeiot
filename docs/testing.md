@@ -181,6 +181,76 @@ that agree with the code or check nothing. Fuzzing is what tests the API.
 6. No percentage is a goal.
 7. The run's copy of the tree lives outside the repository and holds no ignored file.
 
+## Commands and gates
+
+| Command | Runs | Brings up |
+|---|---|---|
+| `scripts/test unit` | The unit tests of `dovecote`, `fancier` and `capsules` | Nothing |
+| `scripts/test integration` | `tests/api` with the short fuzz run, then `tests/pages` | The test stack |
+| `scripts/test system` | `tests/system` | The test stack |
+| `scripts/test` | All three, in that order, stopping at the first level that fails | The test stack |
+| `scripts/lint` | `cargo fmt --check`, then `cargo clippy` with warnings as errors | Nothing |
+| `scripts/deploy-check` | The check after a deploy, against staging or production | Nothing |
+
+- The test stack is the four containers, the stub server, the backend under the `test`
+  environment and a production-style dashboard build. `scripts/test` starts what is not running
+  and stops only what it started. One test or one file can be named after the level.
+- A hook runs `scripts/lint` on each commit and `cargo audit` on each push. The hooks are in
+  `.githooks`; `git config core.hooksPath .githooks` turns them on in a checkout.
+- Mutation, the long fuzz run and live checks each have their own command.
+
+What must pass, and where:
+
+| Gate | Where | Runs |
+|---|---|---|
+| Before a merge to `main` | Locally | `scripts/lint`, `scripts/test unit`, `scripts/test integration`, then mutation on the changed lines |
+| Every pull request and push to `main` | CI | `scripts/lint`, `cargo audit`, `scripts/test unit`, `scripts/test integration` |
+| Before a staging deploy | Locally | `scripts/lint`, `scripts/test unit`, `scripts/test integration`; a side branch is allowed |
+| Before a production deploy | Locally | See below |
+| After any deploy | Locally | `scripts/deploy-check` |
+
+Production takes a commit only when all of these hold:
+
+1. It is on `main`, level with origin, and its CI run is green.
+2. `scripts/test system` passed locally at that commit.
+3. That same commit was deployed to staging and passed `scripts/deploy-check` there.
+4. The commit now running in production is an ancestor of the one going out. Each deploy records
+   its commit so that this can be read.
+5. The owner says so.
+
+`scripts/deploy-check`:
+
+- Takes a list before the deploy and again after: every route and page that answers, and the
+  controls a signed-in page shows. Anything that vanished and is not named in the change fails.
+- Loads every page for a standing test account and applies the four layout rules.
+- On staging a test pigeon reports, reads its shadow and receives a shadow change.
+- On production it writes only as the one pigeon kept for this, and only reads the field
+  devices. It exercises no sign-up, payment or mail.
+- Reads its credentials from the environment and prints none. It does not run in CI.
+
+Scheduled, and nothing else is:
+
+| What | Where | How often |
+|---|---|---|
+| The long fuzz run | Locally | Weekly |
+| `cargo audit` on `main` | CI | Weekly |
+| The reading half of `scripts/deploy-check` against production, which writes nothing | Locally | Daily |
+
+Ceilings. A gate that runs over still passes or fails on its tests; the report names the gate,
+its time and its three slowest tests.
+
+| Gate | Ceiling |
+|---|---|
+| The commit hook on warm code | 30 seconds |
+| `scripts/test unit` | 2 minutes |
+| `scripts/test integration` | 10 minutes |
+| `scripts/test system` | 20 minutes |
+| `scripts/deploy-check` | 5 minutes |
+| The whole CI run | 20 minutes |
+
+Tests run side by side where they can. A test that cannot share the run's data says so and runs
+alone.
+
 ## What enforces it
 
 - The test crate's dependency list keeps product code out of integration and system tests.
@@ -193,8 +263,8 @@ that agree with the code or check nothing. Fuzzing is what tests the API.
 - The retry record is kept outside this repository and is written by the workflow, not by the
   agent making the fix.
 
-The build workflow and the test crate do not exist yet. Until they do, a session follows these
-steps by hand.
+The build workflow, the test crate and the scripts above do not exist yet. Until they do, a
+session follows these steps by hand.
 
 ## The backfill
 
@@ -230,4 +300,6 @@ rules above.
 
 ## Not decided yet
 
-The command that runs each level, and what runs before a merge and before a deploy.
+- How a test reaches an entry point that is not a route: the queue consumer, the scheduled job,
+  WebSocket messages.
+- Two requests racing each other.
