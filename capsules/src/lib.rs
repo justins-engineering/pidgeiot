@@ -3270,6 +3270,35 @@ pub struct OrganizationBillingOverview {
   pub included_devices: i64,
 }
 
+/// What an organization with no metered plan has run into.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgNotice {
+  /// The month's messages are spent, so its devices' reports are refused.
+  Paused,
+  /// No more devices can be registered.
+  AtLimit,
+}
+
+/// `GET /orgs/:org_id/notice`: all that someone who may not see the plan learns about it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct OrganizationNotice {
+  pub notice: Option<OrgNotice>,
+}
+
+impl OrganizationBillingOverview {
+  /// The worst of the limits the organization is at. A paid plan has none: it bills what goes over.
+  pub fn notice(&self) -> Option<OrgNotice> {
+    if self.effective_plan != BillingPlan::Perch && self.comp_plan.is_none() {
+      return None;
+    }
+    if self.billable_messages >= self.included_messages {
+      return Some(OrgNotice::Paused);
+    }
+    (self.device_count >= self.included_devices).then_some(OrgNotice::AtLimit)
+  }
+}
+
 /// Internal wire shape for the CoAP terminator's PSK resolution call --
 /// dovecote's `GET /internal/coap-psk/:identity` (service-secret gated,
 /// never CORS-exposed to browsers) returns this to `loft` (and only to
@@ -3290,7 +3319,11 @@ pub struct CoapPskLookup {
 
 #[cfg(test)]
 mod billing_tests {
-  use super::{BillingPlan, OrganizationBilling, StripeSubscriptionRow, SubscriptionStatus};
+  use super::{
+    BillingPlan, OrgNotice, OrganizationBilling, OrganizationBillingOverview,
+    StripeSubscriptionRow, SubscriptionStatus,
+  };
+  use time::OffsetDateTime;
 
   // No top-level period fields: this is the shape Stripe sends under API
   // version 2026-07-29.dahlia and later. Tests that care about the
@@ -3612,5 +3645,41 @@ mod billing_tests {
     assert_eq!(row.device_overage_item_id(), None);
     assert_eq!(subscription_json("").licensed_item_id(), None);
     assert_eq!(subscription_json("").device_overage_item_id(), None);
+  }
+
+  #[test]
+  fn a_notice_starts_at_the_limit_and_only_without_a_metered_plan() {
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let notice = |plan, comp_plan, messages, devices| {
+      OrganizationBillingOverview {
+        plan,
+        status: SubscriptionStatus::Active,
+        entitled: true,
+        effective_plan: plan,
+        comp_plan,
+        cancel_at_period_end: false,
+        has_billing_account: false,
+        usage_period_start: now,
+        usage_period_end: now,
+        billable_messages: messages,
+        included_messages: 100,
+        device_count: devices,
+        connected_device_count: 0,
+        included_devices: 5,
+      }
+      .notice()
+    };
+    let free = BillingPlan::Perch;
+    let growth = BillingPlan::Growth;
+    assert_eq!(notice(free, None, 99, 4), None);
+    assert_eq!(notice(free, None, 99, 5), Some(OrgNotice::AtLimit));
+    assert_eq!(notice(free, None, 100, 4), Some(OrgNotice::Paused));
+    assert_eq!(notice(free, None, 100, 5), Some(OrgNotice::Paused));
+    assert_eq!(
+      notice(growth, Some(growth), 100, 4),
+      Some(OrgNotice::Paused)
+    );
+    assert_eq!(notice(growth, Some(growth), 99, 4), None);
+    assert_eq!(notice(growth, None, 101, 6), None);
   }
 }

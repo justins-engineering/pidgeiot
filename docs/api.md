@@ -36,18 +36,19 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /orgs/:org_id`](#get-orgsorg_id) | any member | Read one org with its members and pending invites |
 | [`PUT /orgs/:org_id`](#put-orgsorg_id) | owner/admin | Rename an org, set its timezone, or both |
 | [`DELETE /orgs/:org_id`](#delete-orgsorg_id) | owner | Delete an org that owns no flocks |
-| [`PUT /orgs/:org_id/members/:user_id`](#put-orgsorg_idmembersuser_id) | owner | Change a member's role |
+| [`PUT /orgs/:org_id/members/:user_id`](#put-orgsorg_idmembersuser_id) | owner/admin | Change a member's role |
 | [`DELETE /orgs/:org_id/members/:user_id`](#delete-orgsorg_idmembersuser_id) | owner/admin, or self | Remove a member, or leave the org |
 | [`POST /orgs/:org_id/invites`](#post-orgsorg_idinvites) | owner/admin | Invite an email address at a role |
 | [`GET /orgs/:org_id/invites`](#get-orgsorg_idinvites) | owner/admin | List pending invites |
 | [`DELETE /orgs/:org_id/invites/:invite_id`](#delete-orgsorg_idinvitesinvite_id) | owner/admin | Revoke a pending invite |
 | [`POST /invites/accept`](#post-invitesaccept) | session | Join an org by redeeming an invite token |
-| [`GET /orgs/:org_id/business-details`](#get-orgsorg_idbusiness-details) | any member | Read the invoicing name and tax registration |
-| [`PUT /orgs/:org_id/business-details`](#put-orgsorg_idbusiness-details) | owner/admin | Replace the invoicing name and tax registration |
-| [`GET /orgs/:org_id/billing`](#get-orgsorg_idbilling) | org: member | Read plan, entitlement and usage against allowance |
-| [`POST /orgs/:org_id/billing/checkout`](#post-orgsorg_idbillingcheckout) | org: manage | Mint a Stripe Checkout URL for a paid tier |
-| [`POST /orgs/:org_id/billing/portal`](#post-orgsorg_idbillingportal) | org: manage | Mint a Stripe billing portal URL |
-| [`PUT /orgs/:org_id/billing/plan`](#put-orgsorg_idbillingplan) | org: manage | Move a live subscription to another tier |
+| [`GET /orgs/:org_id/business-details`](#get-orgsorg_idbusiness-details) | owner | Read the invoicing name and tax registration |
+| [`PUT /orgs/:org_id/business-details`](#put-orgsorg_idbusiness-details) | owner | Replace the invoicing name and tax registration |
+| [`GET /orgs/:org_id/notice`](#get-orgsorg_idnotice) | any member | Read whether the org is paused or at a limit |
+| [`GET /orgs/:org_id/billing`](#get-orgsorg_idbilling) | owner/admin | Read plan, entitlement and usage against allowance |
+| [`POST /orgs/:org_id/billing/checkout`](#post-orgsorg_idbillingcheckout) | owner | Mint a Stripe Checkout URL for a paid tier |
+| [`POST /orgs/:org_id/billing/portal`](#post-orgsorg_idbillingportal) | owner | Mint a Stripe billing portal URL |
+| [`PUT /orgs/:org_id/billing/plan`](#put-orgsorg_idbillingplan) | owner | Move a live subscription to another tier |
 | [`POST /billing/webhook`](#post-billingwebhook) | Stripe signature required | Stripe's event sink; not a dashboard route |
 | [`POST /flock/pigeons`](#post-flockpigeons) | flock: manage | Provision a pigeon and mint its device credentials |
 | [`GET /pigeons/:pigeon_id`](#get-pigeonspigeon_id) | member | Read one pigeon, connector secrets stripped |
@@ -527,7 +528,10 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 | Rename org, set its timezone (`PUT /orgs/:id`) | yes | yes | no |
 | Delete org (`DELETE /orgs/:id`, only when it owns no flocks) | yes | no | no |
 | Invite members (`POST /orgs/:id/invites`), view/revoke invites | yes | yes (but cannot invite an `owner`) | no |
-| Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | no | no |
+| Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`'s, and never to `owner`) | no |
+| Read plan and usage (`GET /orgs/:id/billing`) | yes | yes | no |
+| Read whether the org is paused or at a limit (`GET /orgs/:id/notice`) | yes | yes | yes |
+| Pay, change plan, open the billing portal, read and change business details | yes | no | no |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
 | Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, be a transfer target) | yes | yes | no |
@@ -670,10 +674,11 @@ in Stripe has no open sessions to expire, and its subscriptions decide as above.
 
 #### `PUT /orgs/:org_id/members/:user_id`
 
-**Auth:** owner
+**Auth:** owner/admin
 
 Changes a member's role. Body: `capsules::OrganizationMemberRoleUpdateRequest`
-(`{ role }`). `409` if it would leave the org ownerless. Returns the updated
+(`{ role }`). `403` when an admin names an owner or the `owner` role. `409` if it would leave the
+org ownerless. Returns the updated
 `capsules::OrganizationMember`.
 
 #### `DELETE /orgs/:org_id/members/:user_id`
@@ -875,15 +880,15 @@ Checkout, Stripe's decides the invoice.
 
 #### `GET /orgs/:org_id/business-details`
 
-**Auth:** any member
+**Auth:** owner
 
 Returns `capsules::OrganizationBusinessDetails`:
 `{ org_id, business_name, tax_id, tax_id_type, tax_id_status, tax_id_validated_at, tax_id_checked_at }`.
-`404` if no such org; `403` if the caller is not a member.
+`404` if no such org; `403` if the caller is not an owner.
 
 #### `PUT /orgs/:org_id/business-details`
 
-**Auth:** owner/admin
+**Auth:** owner
 
 Body: `capsules::OrganizationBusinessDetailsRequest`
 (`{ business_name?, tax_id?, tax_id_type }`). **Replaces every field wholesale** — this is a
@@ -898,7 +903,7 @@ free VAT-lookup oracle.
 normalization; a `tax_id` supplied alongside `tax_id_type: none`, or a type without an ID
 (both ambiguous, so both are refused rather than half-honoured); a country code VIES does not
 serve (`GB` no longer qualifies — only `XI`); a shape that is wrong for its country; and a VAT
-ID VIES definitively rejects. `403` for a non-manager; `404` if no such org.
+ID VIES definitively rejects. `403` for anyone but an owner; `404` if no such org.
 
 Normalization before storage: uppercased, with whitespace, `.`, `-` and `/` stripped. So
 `" ie 6388047v "`, `IE-6388047-V` and `ie/6388047/v` all store as `IE6388047V`.
@@ -907,8 +912,8 @@ Normalization before storage: uppercased, with whitespace, `.`, `-` and `/` stri
 
 Billing attaches to **organizations** (a personal, org-less account is always the free tier).
 Stripe hosts every payment surface — these routes mint redirect URLs and read state; card data
-never touches this API. The read side is member-visible; the session mints are manager-only
-(owner/admin), matching the rest of the org permission matrix.
+never touches this API. Owners alone pay and change the plan; admins can read the plan and
+usage, and everyone in the org can read whether it is paused or at a limit.
 
 **What a dashboard user sees.** Upgrading opens Stripe's hosted Checkout, which asks for a
 card, a billing address (always) and, for a business outside the US, a business tax ID
@@ -1021,9 +1026,18 @@ How it resolves:
 `GET /orgs/:org_id/billing` reports it as `comp_plan`, set only when the grant is what actually
 decided `effective_plan`. The grant's note is not exposed over the API.
 
+#### `GET /orgs/:org_id/notice`
+
+**Auth:** any member
+
+Returns `capsules::OrganizationNotice` (`{ notice }`): `"paused"` once the month's messages are
+spent and devices' reports are refused, `"at_limit"` once the org holds as many devices as its plan
+allows, or `null`. Always `null` on a plan that bills what goes over. `403` for non-members, `404`
+for an unknown org.
+
 #### `GET /orgs/:org_id/billing`
 
-**Auth:** org: member
+**Auth:** owner/admin
 
 Returns `capsules::OrganizationBillingOverview`: the stored `plan`, `subscription_status`,
 whether that status is currently `entitled`, the **`effective_plan`** actually being served
@@ -1034,7 +1048,7 @@ precondition for the portal), the usage-period bounds, and usage against allowan
 `comp_plan` (see [Complimentary tiers](#complimentary-tiers) — `null` for almost every org).
 Usage-period
 bounds are the org's Stripe billing period while a live subscription covers now, the calendar
-month otherwise — the same anchoring the usage tally itself uses. `403` for non-members,
+month otherwise — the same anchoring the usage tally itself uses. `403` for anyone else,
 `404` for an unknown org.
 
 `cancel_at_period_end` is true while the subscription ends at the close of its current period,
@@ -1061,7 +1075,7 @@ Every pigeon, connected or not, counts toward the free tier's provisioned-device
 
 #### `POST /orgs/:org_id/billing/checkout`
 
-**Auth:** org: manage
+**Auth:** owner
 
 Mints a Stripe Checkout session for a paid tier and returns
 `capsules::BillingSessionUrl` (`{ url }`) for the dashboard to redirect to. Body:
@@ -1079,7 +1093,7 @@ or the catalog is missing a price.
 org's billing lock (a Postgres advisory lock held for the request), **expires every open
 Checkout session of the org's customer**, reads the open sessions again and every subscription
 the customer has, and only then makes a new session. So a second press, a second tab or a
-second manager gets a fresh session and the earlier page can no longer be paid, and nobody can
+second owner gets a fresh session and the earlier page can no longer be paid, and nobody can
 start one while Stripe holds a subscription. Stripe decides, not the org row, because the row
 waits on the webhook. Answers beyond the ones above:
 
@@ -1139,7 +1153,7 @@ dry run, checks an existing one; it never modifies an existing Stripe object.
 
 #### `POST /orgs/:org_id/billing/portal`
 
-**Auth:** org: manage
+**Auth:** owner
 
 Mints a Stripe Billing Portal session for the org's existing customer and returns
 `capsules::BillingSessionUrl` (`{ url }`) — card updates, invoice history and cancellation
@@ -1150,7 +1164,7 @@ account yet (checkout is the flow that creates one); `502` when Stripe is unreac
 
 #### `PUT /orgs/:org_id/billing/plan`
 
-**Auth:** org: manage
+**Auth:** owner
 
 Moves an org with a live subscription to a different paid tier, in place. Body:
 `capsules::BillingPlanChangeRequest` (`{ plan: builder|growth|scale|fleet }`). Returns the
@@ -1190,7 +1204,7 @@ old and new tiers' allowances, so a downgrade never converts already-included me
 overage retroactively.
 
 Errors: `400` for `perch` (that's a cancellation — use the billing portal) or a bad body;
-`403` for non-managers; `404` for an unknown org; `409` when the org is already on the
+`403` for anyone but an owner; `404` for an unknown org; `409` when the org is already on the
 requested tier, or has no live (`trialing`/`active`/`past_due`) subscription to change;
 `502` when Stripe is unreachable or the catalog is missing a price.
 

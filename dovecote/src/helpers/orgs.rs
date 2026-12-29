@@ -578,13 +578,14 @@ pub async fn delete_organization(tx: &Transaction<'_>, org_id: &Uuid) -> Result<
 /// Changes a member's role, enforcing last-owner protection: an org must
 /// always retain at least one `owner`, so demoting the only owner is
 /// refused. Returns the updated member row, or a user-facing conflict
-/// message. Caller (the route) has already enforced WHO may change roles
-/// (org owners only -- see `docs/api.md`).
+/// message. The route has refused members; an admin is stopped here, under
+/// the row lock, from changing an owner's role or making one.
 pub async fn change_member_role(
   mut client: Client,
   org_id: &Uuid,
   target_user_id: &Uuid,
   new_role: OrgRole,
+  caller_role: OrgRole,
 ) -> Result<std::result::Result<OrganizationMember, &'static str>> {
   let tx = client.transaction().await.map_err(|e| {
     console_error!("Member role transaction error: {e}");
@@ -606,6 +607,10 @@ pub async fn change_member_role(
   let Some(current) = rows.into_iter().next().map(|r| parse_role(r.get("role"))) else {
     return Ok(Err("Not Found: no such member in this organization"));
   };
+
+  if caller_role != OrgRole::Owner && (current == OrgRole::Owner || new_role == OrgRole::Owner) {
+    return Ok(Err("Forbidden: only an owner can add or change an owner"));
+  }
 
   if current == OrgRole::Owner && new_role != OrgRole::Owner {
     let owners = tx

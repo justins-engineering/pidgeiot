@@ -74,11 +74,11 @@ use capsules::{
   MAX_TELEMETRY_BATCH_PIGEONS, OrgAccess, OrgRole, OrganizationBusinessDetailsRequest,
   OrganizationCreateRequest, OrganizationDetail, OrganizationInviteAcceptRequest,
   OrganizationInviteCreateRequest, OrganizationInviteCreated, OrganizationMemberRoleUpdateRequest,
-  OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail, PigeonFlockUpdateRequest,
-  PigeonLatestTelemetry, PigeonShadow, PigeonShadowView, PigeonSuspensionRequest,
-  PigeonTelemetryBatchRequest, TELEMETRY_HISTORY_TRUNCATED_HEADER, TERMS_VERSION,
-  TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery, TelemetryReportBody,
-  normalize_dashboard_name, tax_id_log_label, valid_scope_key,
+  OrganizationNotice, OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail,
+  PigeonFlockUpdateRequest, PigeonLatestTelemetry, PigeonShadow, PigeonShadowView,
+  PigeonSuspensionRequest, PigeonTelemetryBatchRequest, TELEMETRY_HISTORY_TRUNCATED_HEADER,
+  TERMS_VERSION, TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery,
+  TelemetryReportBody, normalize_dashboard_name, tax_id_log_label, valid_scope_key,
 };
 use capsules::{
   RuleCreateRequest, RuleDeployRequest, RuleTestRequest, RuleUpdateRequest,
@@ -6882,21 +6882,21 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        // Role changes are owner-only -- the narrowest gate that's still
-        // usable, matching this codebase's high-blast-radius convention
-        // (an admin altering roles could otherwise promote themselves).
+        // An admin's reach stops at owners, both ways: `change_member_role`
+        // refuses one who changes an owner's role or makes someone an owner.
         let Ok(caller_role) = org_role_of(&client, &org_id, &auth.user_id).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
-        if caller_role != Some(OrgRole::Owner) {
-          return Response::error("Forbidden: only an owner can change member roles", 403)
+        let Some(caller_role) = caller_role.filter(OrgRole::is_manager) else {
+          return Response::error("Forbidden: only owners/admins can change member roles", 403)
             .unwrap()
             .with_cors(&cors);
-        }
+        };
 
-        let Ok(outcome) = change_member_role(client, &org_id, &target_user, payload.role).await
+        let Ok(outcome) =
+          change_member_role(client, &org_id, &target_user, payload.role, caller_role).await
         else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -6907,6 +6907,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(member) => Response::from_json(&member)?.with_cors(&cors),
           Err(msg) if msg.starts_with("Not Found") => {
             Response::error(msg, 404).unwrap().with_cors(&cors)
+          }
+          Err(msg) if msg.starts_with("Forbidden") => {
+            Response::error(msg, 403).unwrap().with_cors(&cors)
           }
           Err(msg) => Response::error(msg, 409).unwrap().with_cors(&cors),
         }
@@ -7283,8 +7286,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if caller_role.is_none() {
-          return Response::error("Forbidden: not a member of this organization", 403)
+        if !caller_role.is_some_and(|r| r.is_manager()) {
+          return Response::error("Forbidden: only owners/admins can view the plan", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7310,15 +7313,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
       },
     )
-    // --- Business details / tax identity ---
-    // The org is the billing entity, so its tax registration lives here
-    // rather than on the Kratos identity: one person can belong to two orgs
-    // with two different registrations, and an identity trait could not
-    // express that. Reading is member-visible (a VAT number is public
-    // information, and a member who spots a typo should be able to say so);
-    // writing is manager-only, same split as the rest of the org surface.
     .get_async(
-      "/orgs/:org_id/business-details",
+      "/orgs/:org_id/notice",
       |req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
         let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
@@ -7345,6 +7341,65 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
         if caller_role.is_none() {
           return Response::error("Forbidden: not a member of this organization", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        if ensure_billing_tables(&client).await.is_err()
+          || ensure_billing_usage_tables(&client).await.is_err()
+        {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        match load_org_billing_overview(&client, &org_id).await {
+          Ok(Some(overview)) => Response::from_json(&OrganizationNotice {
+            notice: overview.notice(),
+          })?
+          .with_cors(&cors),
+          Ok(None) => Response::error("Not Found: no such organization", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Err(_) => Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors),
+        }
+      },
+    )
+    // --- Business details / tax identity ---
+    // The org is the billing entity, so its tax registration lives here
+    // rather than on the Kratos identity: one person can belong to two orgs
+    // with two different registrations, and an identity trait could not
+    // express that. Owners alone read and change it, as the rest of billing.
+    .get_async(
+      "/orgs/:org_id/business-details",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        let Some(org_id) = ctx
+          .param("org_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Bad Request: invalid organization id", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+
+        let Ok(caller_role) = org_role_of(&client, &org_id, &auth.user_id).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can view billing details", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7398,9 +7453,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
+        if caller_role != Some(OrgRole::Owner) {
           return Response::error(
-            "Forbidden: only owners/admins can change billing details",
+            "Forbidden: only an owner can change billing details",
             403,
           )
           .unwrap()
@@ -7468,8 +7523,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7705,8 +7760,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7809,8 +7864,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }
