@@ -42,27 +42,28 @@ use crate::helpers::{
   ensure_billing_usage_tables, ensure_business_details_columns, erase_user_error_reports,
   fan_out_to_pigeons, fetch_subscription, flock_shadow_versions, get_db_client,
   get_flock_with_pigeons, get_hyperdrive_conn, get_organization, get_user_flocks,
-  grant_org_acl_via_do, ingest_error_report, insert_pigeon_pg_db, is_allowed_coap_service_ip,
-  is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev, list_dashboards, list_demo_pigeon_alerts,
-  list_flock_alert_state, list_flock_alerts, list_flock_firmware, list_org_invites,
-  list_org_members, list_pigeon_alert_state, list_pigeon_alerts, list_user_organizations,
-  load_business_details, load_dashboard, load_dashboard_state, load_org_access,
-  load_org_billing_overview, load_org_billing_state, load_pigeon_holders, load_terms_assent,
-  mark_webhook_event_processed, mint_invite_token, nidd_uplink_via_do, notify_contact_submission,
-  ops_alert_email, org_role_of, parse_seen_header, pigeon_move_shares_owner, plan_business_details,
-  proxy_binary_to_pigeon_do, proxy_to_pigeon_do, proxy_websocket_to_pigeon_do, psk_lookup_via_do,
-  query_telemetry_history_buckets_for_flock, query_telemetry_history_buckets_for_pigeon,
-  query_telemetry_history_for_flock, query_telemetry_history_for_pigeon,
-  raise_message_allowance_floor, readings_from_body, record_consent_event, record_signup,
-  record_terms_assent, remove_member, reset_pigeon_alert_state, resolve_checkout_prices,
-  resolve_dashboard_access, revoke_invite, root_url, seen_header_value, seen_of,
-  send_feedback_email, send_invite_email, send_ops_email, set_seen, sha256_hex, shadow_key_list,
-  stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
-  stripe_configured, sync_customer_tax_identity, update_alert_definition, update_dashboard,
-  update_organization, update_pigeon_pg_db, update_pigeon_suspension_pg_db, update_shadow_pg_db,
-  update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key,
-  values_request, verify_cf_access, verify_device_via_do, verify_turnstile,
-  verify_webhook_signature, webhook_action, write_business_details,
+  grant_org_acl_via_do, hide_alert_recipients, ingest_error_report, insert_pigeon_pg_db,
+  is_allowed_coap_service_ip, is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev,
+  list_dashboards, list_demo_pigeon_alerts, list_flock_alert_state, list_flock_alerts,
+  list_flock_firmware, list_org_invites, list_org_members, list_pigeon_alert_state,
+  list_pigeon_alerts, list_user_organizations, load_business_details, load_dashboard,
+  load_dashboard_state, load_org_access, load_org_billing_overview, load_org_billing_state,
+  load_pigeon_holders, load_terms_assent, mark_webhook_event_processed, mint_invite_token,
+  nidd_uplink_via_do, notify_contact_submission, ops_alert_email, org_role_of, parse_seen_header,
+  pigeon_move_shares_owner, plan_business_details, proxy_binary_to_pigeon_do, proxy_to_pigeon_do,
+  proxy_websocket_to_pigeon_do, psk_lookup_via_do, query_telemetry_history_buckets_for_flock,
+  query_telemetry_history_buckets_for_pigeon, query_telemetry_history_for_flock,
+  query_telemetry_history_for_pigeon, raise_message_allowance_floor, readings_from_body,
+  record_consent_event, record_signup, record_terms_assent, remove_member,
+  reset_pigeon_alert_state, resolve_checkout_prices, resolve_dashboard_access, revoke_invite,
+  root_url, seen_header_value, seen_of, send_feedback_email, send_invite_email, send_ops_email,
+  set_seen, sha256_hex, shadow_key_list, stamp_last_seen, store_contact_submission,
+  store_dashboard_state, stored_layout, stripe_configured, sync_customer_tax_identity,
+  update_alert_definition, update_dashboard, update_organization, update_pigeon_pg_db,
+  update_pigeon_suspension_pg_db, update_shadow_pg_db, update_subscription_tier,
+  update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key, values_request,
+  verify_cf_access, verify_device_via_do, verify_turnstile, verify_webhook_signature,
+  webhook_action, write_business_details,
 };
 use crate::queue::TelemetryMessage;
 use capsules::consent::{ConsentSource, TermsAssentStatus};
@@ -4229,6 +4230,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(bytes) = req.bytes().await else {
           return Response::error("Bad Request: Failed to read body", 400)
@@ -4387,6 +4393,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
           console_error!("Failed to bind FIRMWARE_BUCKET");
@@ -4450,6 +4461,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(mut payload) = req.json::<AlertDefinitionCreateRequest>().await else {
           return Response::error("Bad Request: Invalid JSON payload", 400)
@@ -4521,11 +4537,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(alerts) = list_pigeon_alerts(&client, &access).await else {
+        let Ok(mut alerts) = list_pigeon_alerts(&client, &access).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
+        if !access.may_change() {
+          hide_alert_recipients(&mut alerts);
+        }
 
         Response::from_json(&alerts)?.with_cors(&cors)
       },
@@ -4695,11 +4714,16 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         };
 
-        let Ok(alerts) = list_flock_alerts(&client, &flock_access).await else {
+        let Ok(mut alerts) = list_flock_alerts(&client, &flock_access).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
+        if flock_access
+          .org_id()
+          .is_some_and(|org| principal.org_role(&org) == Some(OrgRole::Viewer)) {
+          hide_alert_recipients(&mut alerts);
+        }
 
         Response::from_json(&alerts)?.with_cors(&cors)
       },
@@ -6685,11 +6709,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         return Response::error("Not Found", 404).unwrap().with_cors(&cors);
       };
 
-      let Ok(members) = list_org_members(&client, &org_id).await else {
+      let Ok(mut members) = list_org_members(&client, &org_id).await else {
         return Response::error("Internal Server Error", 500)
           .unwrap()
           .with_cors(&cors);
       };
+      if caller_role == OrgRole::Viewer {
+        members.retain(|member| member.user_id.to_string() == auth.user_id);
+      }
 
       // Pending invites are management-level information (they carry
       // invited addresses) -- plain members see an empty list.

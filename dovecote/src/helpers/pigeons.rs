@@ -55,12 +55,16 @@ pub fn connector_without_secrets(connector: &Connector) -> Connector {
 pub struct PigeonAccess {
   pigeon_id: String,
   created_at: Option<i64>,
+  may_change: bool,
 }
 
 /// The header the DO's authorization probe answers with the pigeon's `created_at`, unix
 /// seconds, so a gateway route can tell data the pigeon owns from data an earlier pigeon left
 /// under the same id.
 pub const PIGEON_CREATED_AT_HEADER: &str = "X-Pigeon-Created-At";
+
+/// Set on the same answer when the caller may do more than view the pigeon.
+pub const PIGEON_MAY_CHANGE_HEADER: &str = "X-Pigeon-May-Change";
 
 impl PigeonAccess {
   pub fn pigeon_id(&self) -> &str {
@@ -74,6 +78,11 @@ impl PigeonAccess {
     self.created_at
   }
 
+  /// Whether the caller may change the pigeon's settings and alerts, not only view them.
+  pub fn may_change(&self) -> bool {
+    self.may_change
+  }
+
   /// Alternate proof source for the public, unauthenticated demo routes
   /// (`GET /demo/pigeons/:id/telemetry/history`, `lib.rs`) -- a demo
   /// visitor has no Kratos session, so `check_pigeon_authz`'s `X-User-Id` +
@@ -85,6 +94,7 @@ impl PigeonAccess {
     Self {
       pigeon_id: pigeon_id.to_string(),
       created_at: None,
+      may_change: false,
     }
   }
 }
@@ -113,9 +123,14 @@ pub async fn check_pigeon_authz(
     .ok()
     .flatten()
     .and_then(|value| value.parse::<i64>().ok());
+  let may_change = authz_resp
+    .headers()
+    .has(PIGEON_MAY_CHANGE_HEADER)
+    .unwrap_or(false);
   Ok(Ok(PigeonAccess {
     pigeon_id: pigeon_id.to_string(),
     created_at,
+    may_change,
   }))
 }
 

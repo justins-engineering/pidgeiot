@@ -2471,6 +2471,7 @@ pub enum OrgRole {
   Owner,
   Admin,
   Member,
+  Viewer,
 }
 
 impl OrgRole {
@@ -2479,14 +2480,15 @@ impl OrgRole {
       OrgRole::Owner => "owner",
       OrgRole::Admin => "admin",
       OrgRole::Member => "member",
+      OrgRole::Viewer => "viewer",
     }
   }
 
   /// Whether this role carries org-management rights (rename, invites,
   /// member removal, flock transfer target, owner-level pigeon rights on
   /// org-shared pigeons). `Member` reads, sets up alerts, and changes a
-  /// pigeon's settings but not its firmware or where its telemetry goes --
-  /// see the permission matrix in `docs/api.md`.
+  /// pigeon's settings but not its firmware or where its telemetry goes;
+  /// `Viewer` only reads -- see the permission matrix in `docs/api.md`.
   pub fn is_manager(&self) -> bool {
     matches!(self, OrgRole::Owner | OrgRole::Admin)
   }
@@ -2500,6 +2502,7 @@ impl std::str::FromStr for OrgRole {
       "owner" => Ok(OrgRole::Owner),
       "admin" => Ok(OrgRole::Admin),
       "member" => Ok(OrgRole::Member),
+      "viewer" => Ok(OrgRole::Viewer),
       other => Err(format!("invalid org role '{other}'")),
     }
   }
@@ -2592,8 +2595,9 @@ pub struct OrganizationInviteCreated {
   pub invite_url: String,
 }
 
-/// `GET /orgs/:org_id` -- members are visible to every member; `invites` is
-/// populated only for owner/admin callers (empty vec otherwise).
+/// `GET /orgs/:org_id` -- `members` holds everyone, or only the caller when
+/// they are a `Viewer`; `invites` is populated only for owner/admin callers
+/// (empty vec otherwise).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct OrganizationDetail {
   pub organization: Organization,

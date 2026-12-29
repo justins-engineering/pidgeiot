@@ -113,6 +113,7 @@ pub use flocks::shadow_key_list;
 
 mod pigeons;
 pub use pigeons::PIGEON_CREATED_AT_HEADER;
+pub use pigeons::PIGEON_MAY_CHANGE_HEADER;
 pub use pigeons::PigeonAccess;
 pub use pigeons::SEEN_HEADER;
 pub use pigeons::check_pigeon_authz;
@@ -302,6 +303,7 @@ pub use alerts::create_flock_alert;
 pub use alerts::create_pigeon_alert;
 pub use alerts::delete_alert_definition;
 pub use alerts::evaluate_scheduled_alerts;
+pub use alerts::hide_alert_recipients;
 pub use alerts::list_demo_pigeon_alerts;
 pub use alerts::list_flock_alert_state;
 pub use alerts::list_flock_alerts;

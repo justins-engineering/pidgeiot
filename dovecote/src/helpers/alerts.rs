@@ -10,7 +10,7 @@ use capsules::connection_state::{self, ConnectionState};
 use capsules::{
   AlertChannel, AlertCondition, AlertDefinition, AlertDefinitionRow, AlertDefinitionUpdateRequest,
   AlertEmail, AlertObservation, AlertScope, AlertState, AlertStatus, ConnectionStateKind,
-  DemoAlert, EmailMessage, JsonString, format_alert_email,
+  DemoAlert, EmailMessage, JsonString, OrgRole, format_alert_email,
 };
 use time::OffsetDateTime;
 use tokio_postgres::{Client, Row, types::Type};
@@ -270,6 +270,15 @@ pub async fn allowed_alert_recipients(
   Ok(allowed)
 }
 
+/// Takes the addresses out of what a view-only member is shown: they see no one in the
+/// organization, and an alert mails its people.
+pub fn hide_alert_recipients(alerts: &mut [AlertDefinition]) {
+  for alert in alerts {
+    let AlertChannel::Email { to } = &mut alert.channel;
+    to.clear();
+  }
+}
+
 /// Authorizes `PUT`/`DELETE /alerts/:alert_id`. An organization's alerts follow the organization,
 /// so one outlives the member who wrote it and ends their hold on it. Outside one, an alert is its
 /// creator's. `None` is a refusal, an unknown alert included.
@@ -304,7 +313,9 @@ pub async fn authorize_alert(
   let org_id: Option<Uuid> = row.get("org_id");
   let allowed = match org_id {
     None => row.get::<_, &str>("creator") == principal.user_id,
-    Some(org) => principal.org_role(&org).is_some(),
+    Some(org) => principal
+      .org_role(&org)
+      .is_some_and(|role| role != OrgRole::Viewer),
   };
   if !allowed {
     return Ok(None);

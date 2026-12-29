@@ -383,13 +383,13 @@ fn role_powers(role: &OrgRole) -> &'static str {
        devices and alerts"
     }
     OrgRole::Admin => {
-      "manage the organization's flocks, devices and alerts, invite and remove members, and \
-       manage billing"
+      "manage the organization's flocks, devices and alerts, and invite and remove members"
     }
     OrgRole::Member => {
       "view the organization's flocks, devices and telemetry, change device settings other than \
        firmware, and set up alerts"
     }
+    OrgRole::Viewer => "view the organization's flocks, devices, telemetry and dashboards",
   }
 }
 

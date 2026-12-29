@@ -51,39 +51,39 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`PUT /orgs/:org_id/billing/plan`](#put-orgsorg_idbillingplan) | owner | Move a live subscription to another tier |
 | [`POST /billing/webhook`](#post-billingwebhook) | Stripe signature required | Stripe's event sink; not a dashboard route |
 | [`POST /flock/pigeons`](#post-flockpigeons) | flock: manage | Provision a pigeon and mint its device credentials |
-| [`GET /pigeons/:pigeon_id`](#get-pigeonspigeon_id) | member | Read one pigeon, connector secrets stripped |
-| [`GET /pigeons/:pigeon_id/detail`](#get-pigeonspigeon_iddetail) | member | Read one pigeon plus the caller's ACL row and shadow |
+| [`GET /pigeons/:pigeon_id`](#get-pigeonspigeon_id) | viewer | Read one pigeon, connector secrets stripped |
+| [`GET /pigeons/:pigeon_id/detail`](#get-pigeonspigeon_iddetail) | viewer | Read one pigeon plus the caller's ACL row and shadow |
 | [`PUT /pigeons/:pigeon_id`](#put-pigeonspigeon_id) | member | Partially update a pigeon |
 | [`PUT /pigeons/:pigeon_id/flock`](#put-pigeonspigeon_idflock) | owner + destination flock: manage | Move a pigeon into another flock of the same owner |
 | [`PUT /pigeons/:pigeon_id/suspension`](#put-pigeonspigeon_idsuspension) | member | Suspend or resume a pigeon's alert evaluation |
 | [`DELETE /pigeons/:pigeon_id`](#delete-pigeonspigeon_id) | owner | Deprovision a pigeon and wipe its storage |
-| [`POST /pigeons/batch`](#post-pigeonsbatch) | member (per pigeon) | Fetch up to 48 pigeons by id in one request |
-| [`POST /pigeons/batch/telemetry`](#post-pigeonsbatchtelemetry) | member (per pigeon) | Latest telemetry for up to 48 pigeons in one request |
+| [`POST /pigeons/batch`](#post-pigeonsbatch) | viewer (per pigeon) | Fetch up to 48 pigeons by id in one request |
+| [`POST /pigeons/batch/telemetry`](#post-pigeonsbatchtelemetry) | viewer (per pigeon) | Latest telemetry for up to 48 pigeons in one request |
 | [`POST /pigeons/:pigeon_id/token/refresh`](#post-pigeonspigeon_idtokenrefresh) | owner | Mint a new keypair, revoking the current token |
 | [`POST /pigeons/:pigeon_id/shell`](#post-pigeonspigeon_idshell) | owner | Run one diagnostic command on a connected device |
 | [`GET /pigeons/:pigeon_id/acl`](#get-pigeonspigeon_idacl) | owner | List every ACL entry on a pigeon |
 | [`POST /pigeons/:pigeon_id/acl`](#post-pigeonspigeon_idacl) | owner | Grant or change one ACL entry |
-| [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) | member | Read the desired/reported config pair |
+| [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) | viewer | Read the desired/reported config pair |
 | [`PUT /pigeons/:pigeon_id/shadow`](#put-pigeonspigeon_idshadow) | member | Set a new target config; also assigns firmware |
 | [`GET /flocks/:flock_id/shadow/versions`](#get-flocksflock_idshadowversions) | flock: view | Shadow versions, and chosen config keys, for every pigeon in a flock |
 | [`POST /flocks/:flock_id/firmware`](#post-flocksflock_idfirmware) | flock: manage | Upload an image into the flock's firmware catalog |
 | [`GET /flocks/:flock_id/firmware`](#get-flocksflock_idfirmware) | flock: view | List the flock's firmware catalog |
 | [`PUT /flocks/:flock_id/firmware/:firmware_id/binding`](#put-flocksflock_idfirmwarefirmware_idbinding) | flock: manage | Bind an unbound catalog image to one pigeon |
 | [`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id) | flock: manage | Delete a catalog image no pigeon of the flock targets |
-| [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware) | member | List the catalog images this pigeon may take |
+| [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware) | viewer | List the catalog images this pigeon may take |
 | [`GET /flocks/:flock_id/config`](#get-flocksflock_idconfig) | flock: view | Read the config layer every member inherits |
 | [`PUT /flocks/:flock_id/config`](#put-flocksflock_idconfig) | flock: manage | Replace the flock's config layer and send it to every member |
-| [`GET /pigeons/:pigeon_id/telemetry`](#get-pigeonspigeon_idtelemetry) | member | Read the latest value per telemetry key |
-| [`GET /pigeons/:pigeon_id/telemetry/history`](#get-pigeonspigeon_idtelemetryhistory) | member | Query one pigeon's telemetry history |
+| [`GET /pigeons/:pigeon_id/telemetry`](#get-pigeonspigeon_idtelemetry) | viewer | Read the latest value per telemetry key |
+| [`GET /pigeons/:pigeon_id/telemetry/history`](#get-pigeonspigeon_idtelemetryhistory) | viewer | Query one pigeon's telemetry history |
 | [`GET /flocks/:flock_id/telemetry/history`](#get-flocksflock_idtelemetryhistory) | flock: view | Query telemetry history across a whole flock |
 | [`PUT /pigeons/:pigeon_id/telemetry-endpoint`](#put-pigeonspigeon_idtelemetry-endpoint) | owner | Set or clear a line-protocol forwarding target |
-| [`GET /pigeons/:pigeon_id/logs`](#get-pigeonspigeon_idlogs) | member | Download the stored device log chunks |
+| [`GET /pigeons/:pigeon_id/logs`](#get-pigeonspigeon_idlogs) | viewer | Download the stored device log chunks |
 | [`PUT /pigeons/:pigeon_id/log-dictionary`](#put-pigeonspigeon_idlog-dictionary) | member | Upload the firmware's log dictionary |
-| [`GET /pigeons/:pigeon_id/log-dictionary`](#get-pigeonspigeon_idlog-dictionary) | member | Read the stored log dictionary |
+| [`GET /pigeons/:pigeon_id/log-dictionary`](#get-pigeonspigeon_idlog-dictionary) | viewer | Read the stored log dictionary |
 | [`DELETE /pigeons/:pigeon_id/log-dictionary`](#delete-pigeonspigeon_idlog-dictionary) | member | Remove the stored log dictionary |
 | [`POST /pigeons/:pigeon_id/alerts`](#post-pigeonspigeon_idalerts) | member | Create an alert scoped to one pigeon |
-| [`GET /pigeons/:pigeon_id/alerts`](#get-pigeonspigeon_idalerts) | member | List a pigeon's own alert definitions |
-| [`GET /pigeons/:pigeon_id/alerts/state`](#get-pigeonspigeon_idalertsstate) | member | Read fired/cleared state for a pigeon's alerts |
+| [`GET /pigeons/:pigeon_id/alerts`](#get-pigeonspigeon_idalerts) | viewer | List a pigeon's own alert definitions |
+| [`GET /pigeons/:pigeon_id/alerts/state`](#get-pigeonspigeon_idalertsstate) | viewer | Read fired/cleared state for a pigeon's alerts |
 | [`POST /flocks/:flock_id/alerts`](#post-flocksflock_idalerts) | flock: alert | Create an alert covering a whole flock |
 | [`GET /flocks/:flock_id/alerts`](#get-flocksflock_idalerts) | flock: view | List a flock's alert definitions |
 | [`GET /flocks/:flock_id/alerts/state`](#get-flocksflock_idalertsstate) | flock: view | Read fired/cleared state per pigeon in a flock |
@@ -520,35 +520,36 @@ team, membership rows carrying per-user roles, app-level invites (self-hosted Kr
 B2B invite flow), and org-owned flocks. **No literal shared accounts; no Ory Keto** — the
 model is rolled onto the existing per-pigeon ACL + flock tables.
 
-**Roles and the permission matrix.** `capsules::OrgRole` is `owner | admin | member`:
+**Roles and the permission matrix.** `capsules::OrgRole` is `owner | admin | member | viewer`;
+the dashboard calls `viewer` "View-only":
 
-| Capability | owner | admin | member |
-|---|---|---|---|
-| List/read org, members (`GET /orgs`, `GET /orgs/:id`) | yes | yes | yes |
-| Rename org, set its timezone (`PUT /orgs/:id`) | yes | yes | no |
-| Delete org (`DELETE /orgs/:id`, only when it owns no flocks) | yes | no | no |
-| Invite members (`POST /orgs/:id/invites`), view/revoke invites | yes | yes (but cannot invite an `owner`) | no |
-| Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`'s, and never to `owner`) | no |
-| Read plan and usage (`GET /orgs/:id/billing`) | yes | yes | no |
-| Read whether the org is paused or at a limit (`GET /orgs/:id/notice`) | yes | yes | yes |
-| Pay, change plan, open the billing portal, read and change business details | yes | no | no |
-| Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only |
-| Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
-| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, be a transfer target) | yes | yes | no |
-| Org-owned flocks: create, change and delete alerts, whoever made them | yes | yes | yes |
-| Org-shared pigeons: member-level routes (read, rename, shadow get/put, telemetry, logs, alerts, suspension) | yes | yes | yes |
-| Org-shared pigeons: owner-level routes (delete, token refresh, shell, firmware, telemetry endpoint, board tag, moving to another flock) | yes | yes | no |
-| View billing overview (`GET /orgs/:id/billing`) | yes | yes | yes |
-| Manage billing (`POST /orgs/:id/billing/checkout`, `POST /orgs/:id/billing/portal`, `PUT /orgs/:id/billing/plan`) | yes | yes | no |
-| View business details (`GET /orgs/:id/business-details`) | yes | yes | yes |
-| Change business details (`PUT /orgs/:id/business-details`) | yes | yes | no |
+| Capability | owner | admin | member | viewer |
+|---|---|---|---|---|
+| List/read org (`GET /orgs`, `GET /orgs/:id`) | yes | yes | yes | yes |
+| See the members and their addresses (`GET /orgs/:id`), and who an alert mails | yes | yes | yes | no |
+| Rename org, set its timezone (`PUT /orgs/:id`) | yes | yes | no | no |
+| Delete org (`DELETE /orgs/:id`, only when it owns no flocks) | yes | no | no | no |
+| Invite members (`POST /orgs/:id/invites`), view/revoke invites | yes | yes (but cannot invite an `owner`) | no | no |
+| Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`'s, and never to `owner`) | no | no |
+| Read whether the org is paused or at a limit (`GET /orgs/:id/notice`) | yes | yes | yes | yes |
+| Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only | self-removal (leave) only |
+| Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes | yes |
+| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, be a transfer target) | yes | yes | no | no |
+| Org-owned flocks: create, change and delete alerts, whoever made them | yes | yes | yes | no |
+| Org-shared pigeons: viewer-level routes (read, shadow, telemetry, logs, alerts list/state) | yes | yes | yes | yes |
+| Org-shared pigeons: member-level routes (rename, change the shadow, log dictionary, alerts, suspension) | yes | yes | yes | no |
+| Org-shared pigeons: owner-level routes (delete, token refresh, shell, firmware, telemetry endpoint, board tag, moving to another flock) | yes | yes | no | no |
+| View billing overview (`GET /orgs/:id/billing`) | yes | yes | no | no |
+| Manage billing (`POST /orgs/:id/billing/checkout`, `POST /orgs/:id/billing/portal`, `PUT /orgs/:id/billing/plan`) | yes | no | no | no |
+| View business details (`GET /orgs/:id/business-details`) | yes | no | no | no |
+| Change business details (`PUT /orgs/:id/business-details`) | yes | no | no | no |
 
 Last-owner protection: an org must always retain at least one `owner` — demoting or removing
 the only owner is refused with `409`, regardless of who asks.
 
 The pigeon-side mapping, precisely: `owner`/`admin` have owner-level rights on every pigeon in
-the organization's flocks, and `member` has member-level rights. Per-user ACL rows on those
-pigeons are ignored.
+the organization's flocks, `member` has member-level rights, and `viewer` only reads. Per-user ACL
+rows on those pigeons are ignored.
 
 **A membership change takes about 75 seconds to reach authorization, not one request.** Both
 role reads on the gateway are plain `SELECT`s issued through Hyperdrive: the per-request
@@ -606,10 +607,10 @@ Lists every org the caller belongs to, with the caller's own role —
 
 **Auth:** any member
 
-Returns `capsules::OrganizationDetail`: the org, the caller's role, the full member list
-(each `capsules::OrganizationMember` carries `email` — denormalized at join time — and
+Returns `capsules::OrganizationDetail`: the org, the caller's role, the full member list, or the
+caller's own row alone for a `viewer` (each `capsules::OrganizationMember` carries `email` — denormalized at join time — and
 `invited_by`, the per-person audit trail), and pending invites (`invites` is only populated
-for owner/admin callers; plain members get an empty list). Neither list is cached (see
+for owner/admin callers; everyone else gets an empty list). Neither list is cached (see
 [Organizations](#organizations)), so an invite disappears from `invites` and its acceptor
 appears among the members on the first load after they accept.
 
@@ -1367,7 +1368,7 @@ the claim, and reaches only the pigeon its IMEI names; see
 
 #### `GET /pigeons/:pigeon_id`
 
-**Auth:** member
+**Auth:** viewer
 
 Returns `capsules::Pigeon` with the connector token/PSK stripped. For `Nidd`, `connector.Nidd`
 keeps `endpoint` and `imei`, with `token` empty and `claim_key` null; the same holds for every
@@ -1398,11 +1399,12 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id> \
 
 #### `GET /pigeons/:pigeon_id/detail`
 
-**Auth:** member
+**Auth:** viewer
 
 Same as above plus `acl` (**only the caller's own ACL row**, not the full list — use
 `GET /pigeons/:pigeon_id/acl` for that — or the organization's row on an organization's pigeon,
-its `role` reading `"member"` for a caller without owner-level rights) and `shadow`, with its config layers as
+its `role` reading `"member"` for a caller without owner-level rights and `"viewer"` for one who may
+change nothing) and `shadow`, with its config layers as
 [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) answers them. Returns
 `capsules::PigeonDetail`.
 
@@ -1545,7 +1547,7 @@ deletes them.
 
 #### `POST /pigeons/batch`
 
-**Auth:** member (per pigeon)
+**Auth:** viewer (per pigeon)
 
 Bulk-fetches up to 48 pigeons by ID in parallel, skipping any the caller isn't authorized for,
 that don't exist, or that couldn't be reached (never errors on an individual bad ID — the
@@ -1570,7 +1572,7 @@ Returns `Vec<capsules::Pigeon>`.
 
 #### `POST /pigeons/batch/telemetry`
 
-**Auth:** member (per pigeon)
+**Auth:** viewer (per pigeon)
 
 The latest value per telemetry key, as [`GET /pigeons/:pigeon_id/telemetry`](#get-pigeonspigeon_idtelemetry)
 returns it, for up to 48 pigeons in one request: the flock-wide latest read a status table polls.
@@ -1708,7 +1710,7 @@ wire-format choice (see `capsules::PigeonShadow`'s doc comment), not a bug.
 
 #### `GET /pigeons/:pigeon_id/shadow`
 
-**Auth:** member
+**Auth:** viewer
 
 ```sh
 curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/shadow \
@@ -2065,7 +2067,7 @@ back to a deleted image takes a re-upload.
 
 #### `GET /pigeons/:pigeon_id/firmware`
 
-**Auth:** member
+**Auth:** viewer
 
 The catalog images this pigeon may take: the rows of its flock that are unbound or bound to it,
 newest first, as `capsules::FirmwareImage`. A row bound to another pigeon is never sent. One
@@ -2294,7 +2296,7 @@ defaults to 8 and maxes out at 64, and it truncates keys at 31 bytes and values 
 
 #### `GET /pigeons/:pigeon_id/telemetry`
 
-**Auth:** member
+**Auth:** viewer
 
 Latest value per key, straight from the pigeon's own Durable Object (not Postgres) — always
 fresh, but no history.
@@ -2315,7 +2317,7 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/telemetry \
 
 #### `GET /pigeons/:pigeon_id/telemetry/history`
 
-**Auth:** member
+**Auth:** viewer
 
 Time-series read from Postgres. All query params are optional:
 
@@ -2541,7 +2543,7 @@ curl -s -X PUT https://api.pidgeiot.com/pigeons/<pigeon_id>/telemetry-endpoint \
 
 #### `GET /pigeons/:pigeon_id/logs`
 
-**Auth:** member
+**Auth:** viewer
 
 Returns every currently-stored device log chunk for this pigeon, oldest first, as
 base64-encoded binary (see [device logs](#post-devicepigeonspigeon_idlogs) below for what's
@@ -2612,7 +2614,7 @@ found inside the uploaded document (`null` where absent):
 
 #### `GET /pigeons/:pigeon_id/log-dictionary`
 
-**Auth:** member
+**Auth:** viewer
 
 Returns the stored dictionary verbatim (`Content-Type: application/json` — the raw Zephyr
 database document, **not** a capsules type). `404` if none has been uploaded for this pigeon.
@@ -2765,7 +2767,7 @@ instead.)
 
 #### `GET /pigeons/:pigeon_id/alerts`
 
-**Auth:** member
+**Auth:** viewer
 
 Every alert scoped directly to this pigeon, newest first — **not** flock-scoped alerts that
 happen to cover it (see [`GET /flocks/:flock_id/alerts`](#get-flocksflock_idalerts) for those).
@@ -2778,7 +2780,7 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/alerts \
 
 #### `GET /pigeons/:pigeon_id/alerts/state`
 
-**Auth:** member
+**Auth:** viewer
 
 Current fired/cleared status for every alert scoped directly to this pigeon — a separate route
 from the definitions list above because state (`capsules::AlertState`) and definitions

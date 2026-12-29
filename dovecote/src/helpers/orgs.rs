@@ -146,7 +146,7 @@ pub async fn ensure_org_tables(client: &Client) -> Result<()> {
       CREATE TABLE IF NOT EXISTS organization_members (
         org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         user_id UUID NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
         email TEXT,
         invited_by UUID,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -156,7 +156,7 @@ pub async fn ensure_org_tables(client: &Client) -> Result<()> {
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
         email TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
         token_hash TEXT NOT NULL UNIQUE,
         expires_at TIMESTAMPTZ NOT NULL,
         created_by UUID NOT NULL,
@@ -188,11 +188,9 @@ fn parse_uuid(value: &str, what: &str) -> Result<Uuid> {
 }
 
 fn parse_role(raw: String) -> OrgRole {
-  // The CHECK constraint guarantees one of the three values -- fall back
-  // to the least-privileged role rather than erroring on a hand-edited
-  // row, matching capsules' permissive-on-malformed-stored-data
-  // convention.
-  raw.parse().unwrap_or(OrgRole::Member)
+  // A role this version does not know is one a later version stored, so it
+  // gets the least any role can do.
+  raw.parse().unwrap_or(OrgRole::Viewer)
 }
 
 fn row_to_organization(row: &Row) -> Organization {
@@ -988,7 +986,7 @@ pub async fn send_invite_email(
 // --- Flock-level authorization (the single gateway-side authz helper) ---
 
 /// The access level a gateway flock route requires. `View` is
-/// read/telemetry-level; `Alert` makes alerts; `Manage` is
+/// read/telemetry-level; `Alert` makes alerts and sees who they mail; `Manage` is
 /// mutation/administration-level. See the permission matrix in
 /// `docs/api.md`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1007,7 +1005,8 @@ pub enum FlockAction {
 /// - `org_id IS NULL` (personal): only `flocks.user_id == caller` grants
 ///   anything, and it grants `Manage` (which implies `View`).
 /// - `org_id` set (org-owned): only the caller's role IN THAT ORG grants
-///   anything -- `owner`/`admin` grant `Manage`, `member` grants the rest.
+///   anything -- `owner`/`admin` grant `Manage`, `member` grants the rest,
+///   `viewer` grants `View` alone.
 ///   `flocks.user_id` is provenance, not an access grant, once transferred.
 ///
 /// Returns a `FlockAccess` proof (`Some` = allowed at the requested level)
@@ -1050,7 +1049,8 @@ pub async fn authorize_flock(
     }
     Some(org) => match principal.org_role(&org) {
       Some(role) => match action {
-        FlockAction::View | FlockAction::Alert => true,
+        FlockAction::View => true,
+        FlockAction::Alert => role != OrgRole::Viewer,
         FlockAction::Manage => role.is_manager(),
       },
       None => false,
@@ -1138,7 +1138,14 @@ pub async fn set_flock_org(
 
 #[cfg(test)]
 mod tests {
-  use super::suffix_hint;
+  use super::{parse_role, suffix_hint};
+  use capsules::OrgRole;
+
+  #[test]
+  fn a_role_this_version_does_not_know_only_views() {
+    assert_eq!(parse_role("member".to_string()), OrgRole::Member);
+    assert_eq!(parse_role("operator".to_string()), OrgRole::Viewer);
+  }
 
   #[test]
   fn suffix_hint_keeps_only_the_tail() {
