@@ -138,7 +138,7 @@ impl ConnectionStateStyle for ConnectionState {
 }
 
 #[cfg(test)]
-mod classify_tests {
+mod tests {
   use super::*;
   use time::macros::datetime;
 

@@ -163,12 +163,6 @@ fn auth_lines(md: &str) -> HashMap<String, String> {
   found
 }
 
-/// Escapes what a markdown table cell cannot carry literally.
-#[cfg(test)]
-fn escape_cell(text: &str) -> String {
-  text.replace('|', "\\|")
-}
-
 /// Wraps each surface in a `details` so a reader can fold one away. It ships
 /// open: a closed one would hide its text from find-in-page and from anything
 /// reading the page without running it.
@@ -273,69 +267,6 @@ pub fn render(md: &str) -> RenderedDoc {
     toc,
     routes,
   }
-}
-
-/// The body rows of the document's own "Routes at a glance" table, verbatim.
-#[cfg(test)]
-fn glance_lines(md: &str) -> Vec<&str> {
-  let mut lines = Vec::new();
-  let mut inside = false;
-  for line in md.lines() {
-    if let Some(rest) = line.strip_prefix("## ") {
-      inside = rest.trim() == "Routes at a glance";
-      continue;
-    }
-    if inside && line.starts_with("| [") {
-      lines.push(line);
-    }
-  }
-  lines
-}
-
-/// The rows of the document's own "Routes at a glance" table, as committed.
-/// Compared against [`render`]'s route list so the table cannot fall behind
-/// the headings it indexes.
-#[cfg(test)]
-pub fn glance_rows(md: &str) -> Vec<RouteRow> {
-  let mut rows = Vec::new();
-  for line in glance_lines(md) {
-    let cells: Vec<&str> = line.trim_matches('|').split(" | ").collect();
-    let Some(link) = cells.first() else { continue };
-    let Some((route, target)) = link.split_once("](#") else {
-      continue;
-    };
-    rows.push(RouteRow {
-      route: route
-        .trim()
-        .trim_start_matches('[')
-        .trim_matches('`')
-        .replace("\\|", "|"),
-      auth: cells
-        .get(1)
-        .map(|c| c.trim().to_string())
-        .unwrap_or_default(),
-      slug: target.trim_end_matches(')').to_string(),
-    });
-  }
-  rows
-}
-
-/// The table body [`glance_rows`] expects, rebuilt from the headings. The
-/// "what it does" column is prose and is left to the author; everything a
-/// reader navigates by is generated here.
-#[cfg(test)]
-pub fn glance_table(routes: &[RouteRow]) -> Vec<String> {
-  routes
-    .iter()
-    .map(|r| {
-      format!(
-        "| [`{}`](#{}) | {} |",
-        escape_cell(&r.route),
-        r.slug,
-        r.auth
-      )
-    })
-    .collect()
 }
 
 #[cfg(test)]
@@ -501,5 +432,70 @@ mod tests {
         "link to #{anchor} has no heading"
       );
     }
+  }
+
+  /// Escapes what a markdown table cell cannot carry literally.
+  fn escape_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+  }
+
+  /// The body rows of the document's own "Routes at a glance" table, verbatim.
+  fn glance_lines(md: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut inside = false;
+    for line in md.lines() {
+      if let Some(rest) = line.strip_prefix("## ") {
+        inside = rest.trim() == "Routes at a glance";
+        continue;
+      }
+      if inside && line.starts_with("| [") {
+        lines.push(line);
+      }
+    }
+    lines
+  }
+
+  /// The rows of the document's own "Routes at a glance" table, as committed.
+  /// Compared against [`render`]'s route list so the table cannot fall behind
+  /// the headings it indexes.
+  fn glance_rows(md: &str) -> Vec<RouteRow> {
+    let mut rows = Vec::new();
+    for line in glance_lines(md) {
+      let cells: Vec<&str> = line.trim_matches('|').split(" | ").collect();
+      let Some(link) = cells.first() else { continue };
+      let Some((route, target)) = link.split_once("](#") else {
+        continue;
+      };
+      rows.push(RouteRow {
+        route: route
+          .trim()
+          .trim_start_matches('[')
+          .trim_matches('`')
+          .replace("\\|", "|"),
+        auth: cells
+          .get(1)
+          .map(|c| c.trim().to_string())
+          .unwrap_or_default(),
+        slug: target.trim_end_matches(')').to_string(),
+      });
+    }
+    rows
+  }
+
+  /// The table body [`glance_rows`] expects, rebuilt from the headings. The
+  /// "what it does" column is prose and is left to the author; everything a
+  /// reader navigates by is generated here.
+  fn glance_table(routes: &[RouteRow]) -> Vec<String> {
+    routes
+      .iter()
+      .map(|r| {
+        format!(
+          "| [`{}`](#{}) | {} |",
+          escape_cell(&r.route),
+          r.slug,
+          r.auth
+        )
+      })
+      .collect()
   }
 }

@@ -233,7 +233,7 @@ pub async fn fetch_asset<T: serde::de::DeserializeOwned>(path: &str) -> Option<T
 // These run against its baked copy, which is the same bytes the asset
 // deploy ships.
 #[cfg(test)]
-mod the_data_file_says_what_it_claims {
+mod tests {
   use super::{Provenance, Row};
   use crate::helpers::tco_data;
 

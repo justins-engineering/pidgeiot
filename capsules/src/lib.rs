@@ -200,34 +200,6 @@ pub const DPA_VERSION: &str = "2026-10-26";
 /// moves far more often than either document it serves.
 pub const SUBPROCESSORS_VERSION: &str = "2026-09-21";
 
-#[cfg(test)]
-mod version_tests {
-  use super::{DPA_VERSION, PRIVACY_NOTICE_VERSION, SUBPROCESSORS_VERSION, TERMS_VERSION};
-
-  /// Every constant dates a published page and two of them are stamped into
-  /// rows, so a malformed one would ship silently and sort wrongly against
-  /// the rest.
-  #[test]
-  fn version_constants_are_iso_dates() {
-    for version in [
-      PRIVACY_NOTICE_VERSION,
-      TERMS_VERSION,
-      DPA_VERSION,
-      SUBPROCESSORS_VERSION,
-    ] {
-      let parts: Vec<&str> = version.split('-').collect();
-      assert_eq!(parts.len(), 3, "{version} is not YYYY-MM-DD");
-      assert!(
-        [4, 2, 2]
-          .iter()
-          .zip(&parts)
-          .all(|(len, part)| part.len() == *len && part.bytes().all(|b| b.is_ascii_digit())),
-        "{version} is not YYYY-MM-DD"
-      );
-    }
-  }
-}
-
 #[macro_export]
 macro_rules! unwrap_or_return_response {
   ($expr:expr) => {
@@ -954,295 +926,6 @@ pub enum TelemetryReportBody {
   Flat(std::collections::HashMap<String, String>),
 }
 
-#[cfg(test)]
-mod connector_tests {
-  use super::*;
-
-  fn coap(identity: Option<&str>, secret: Option<&str>) -> Connector {
-    Connector::Coap(CoapConfig {
-      endpoint: "coaps://coap.pidgeiot.com:5684/device/pigeons/abc".to_string(),
-      token: "tok".to_string(),
-      tls_psk_identity: identity.map(str::to_string),
-      tls_psk_secret: secret.map(str::to_string),
-    })
-  }
-
-  fn nidd(claim_key: Option<&str>) -> Connector {
-    Connector::Nidd(NiddConfig {
-      endpoint: "nidd://VZWSCEF".to_string(),
-      token: "tok".to_string(),
-      imei: "490154203237518".to_string(),
-      claim_key: claim_key.map(str::to_string),
-    })
-  }
-
-  #[test]
-  fn every_variant_reports_its_endpoint() {
-    assert_eq!(
-      Connector::Https(HttpsConfig {
-        endpoint: "https://api.pidgeiot.com/device/pigeons/abc".to_string(),
-        token: "tok".to_string(),
-      })
-      .endpoint(),
-      "https://api.pidgeiot.com/device/pigeons/abc"
-    );
-    assert_eq!(
-      coap(None, None).endpoint(),
-      "coaps://coap.pidgeiot.com:5684/device/pigeons/abc"
-    );
-    assert_eq!(
-      Connector::Mqtt(MqttConfig {
-        endpoint: "mqtts://mqtt.pidgeiot.com:8883".to_string(),
-        token: "tok".to_string(),
-        tls_psk_identity: None,
-        tls_psk_secret: None,
-      })
-      .endpoint(),
-      "mqtts://mqtt.pidgeiot.com:8883"
-    );
-    assert_eq!(nidd(None).endpoint(), "nidd://VZWSCEF");
-  }
-
-  #[test]
-  fn a_psk_pair_needs_both_halves() {
-    assert_eq!(coap(Some("abc"), Some("hex")).psk(), Some(("abc", "hex")));
-    // What a read route hands back: the identity survives, the secret does not.
-    assert_eq!(coap(Some("abc"), None).psk(), None);
-  }
-
-  #[test]
-  fn a_nidd_connector_round_trips() {
-    let full = nidd(Some("00112233445566778899aabbccddeeff"));
-    let json = serde_json::to_string(&full).unwrap();
-    assert_eq!(serde_json::from_str::<Connector>(&json).unwrap(), full);
-
-    // The minimum create body: everything but the IMEI is minted server-side.
-    let minimal = serde_json::from_str::<Connector>(r#"{"Nidd":{"imei":"490154203237518"}}"#);
-    assert_eq!(
-      minimal.unwrap(),
-      Connector::Nidd(NiddConfig {
-        imei: "490154203237518".to_string(),
-        ..NiddConfig::default()
-      })
-    );
-  }
-
-  #[test]
-  fn a_nidd_pigeon_row_parses() {
-    // A connector the build cannot parse reads back as the default `Https`
-    // without a word, so the stored form has to survive the row conversion.
-    let row = serde_json::from_value::<PigeonRow>(serde_json::json!({
-      "id": "abc",
-      "flock_id": Uuid::nil(),
-      "connector": r#"{"Nidd":{"endpoint":"nidd://VZWSCEF","token":"","imei":"490154203237518","claim_key":null}}"#,
-      "token_expires_at": 0.0,
-      "updated_at": 0.0,
-      "created_at": 0.0,
-    }))
-    .unwrap();
-    let Connector::Nidd(config) = Pigeon::from(row).connector else {
-      panic!("a stored Nidd connector should not fall back to the default");
-    };
-    assert_eq!(config.imei, "490154203237518");
-    assert_eq!(config.endpoint, "nidd://VZWSCEF");
-  }
-
-  #[test]
-  fn nidd_has_no_psk() {
-    // The claim key must never reach a terminator as if it were one.
-    assert_eq!(nidd(Some("00112233445566778899aabbccddeeff")).psk(), None);
-  }
-
-  #[test]
-  fn imei_check_digit() {
-    assert!(imei_is_valid("490154203237518"));
-    assert!(!imei_is_valid("490154203237519"));
-    assert!(!imei_is_valid("49015420323751"));
-    assert!(!imei_is_valid("4901542032375180"));
-    assert!(!imei_is_valid("49015420323751a"));
-    assert!(!imei_is_valid(""));
-  }
-}
-
-#[cfg(test)]
-mod pigeon_update_request_tests {
-  use super::*;
-
-  #[test]
-  fn a_connector_in_the_body_is_ignored() {
-    // What a client built against the old shape still sends: it has to save
-    // the rest of the form rather than fail the request.
-    let body = r#"{"name":"renamed","connector":{"Https":{"endpoint":"","token":""}}}"#;
-    let request = serde_json::from_str::<PigeonUpdateRequest>(body).unwrap();
-
-    let round_tripped = serde_json::to_string(&request).unwrap();
-
-    assert_eq!(request.name.as_deref(), Some("renamed"));
-    assert!(!round_tripped.contains("connector"));
-  }
-}
-
-#[cfg(test)]
-mod pigeon_suspension_tests {
-  use super::*;
-
-  #[test]
-  fn the_request_round_trips() {
-    let request = serde_json::from_str::<PigeonSuspensionRequest>(r#"{"suspended":true}"#).unwrap();
-    assert!(request.suspended);
-    assert_eq!(
-      serde_json::to_string(&request).unwrap(),
-      r#"{"suspended":true}"#
-    );
-  }
-
-  #[test]
-  fn a_pigeon_without_the_key_is_live() {
-    // What a dovecote deployed before the column answers with, and what
-    // every cached row looks like: the key is omitted, not null.
-    let json = serde_json::to_string(&Pigeon::default()).unwrap();
-    assert!(!json.contains("suspended_at"));
-    let pigeon = serde_json::from_str::<Pigeon>(&json).unwrap();
-    assert_eq!(pigeon.suspended_at, None);
-  }
-
-  #[test]
-  fn a_suspended_pigeon_carries_an_rfc3339_stamp() {
-    let pigeon = Pigeon {
-      suspended_at: Some(OffsetDateTime::UNIX_EPOCH),
-      ..Pigeon::default()
-    };
-    let json = serde_json::to_string(&pigeon).unwrap();
-    assert!(json.contains(r#""suspended_at":"1970-01-01T00:00:00Z""#));
-    assert_eq!(serde_json::from_str::<Pigeon>(&json).unwrap(), pigeon);
-  }
-}
-
-#[cfg(test)]
-mod pigeon_last_seen_tests {
-  use super::*;
-
-  #[test]
-  fn last_seen_at_is_absent_until_set_and_round_trips() {
-    let json = serde_json::to_string(&Pigeon::default()).unwrap();
-    assert!(!json.contains("last_seen_at"));
-    assert_eq!(
-      serde_json::from_str::<Pigeon>(&json).unwrap().last_seen_at,
-      None
-    );
-
-    let pigeon = Pigeon {
-      last_seen_at: Some(OffsetDateTime::UNIX_EPOCH),
-      ..Pigeon::default()
-    };
-    let json = serde_json::to_string(&pigeon).unwrap();
-    assert!(json.contains(r#""last_seen_at":"1970-01-01T00:00:00Z""#));
-    assert_eq!(serde_json::from_str::<Pigeon>(&json).unwrap(), pigeon);
-  }
-
-  fn row(extra: &str) -> PigeonRow {
-    let mut json = String::from(
-      r#"{"id":"p","flock_id":"00000000-0000-0000-0000-000000000000","serial":null,"name":null,"tags":null,"connector":"{}","token_expires_at":0,"telemetry_endpoint":null,"board":null,"suspended_at":null,"updated_at":0,"created_at":0"#,
-    );
-    json.push_str(extra);
-    json.push('}');
-    serde_json::from_str(&json).unwrap()
-  }
-
-  #[test]
-  fn a_row_without_a_stamp_reads_none() {
-    assert_eq!(Pigeon::from(row("")).last_seen_at, None);
-    assert_eq!(
-      Pigeon::from(row(r#","last_seen_at":null"#)).last_seen_at,
-      None
-    );
-    assert_eq!(
-      Pigeon::from(row(r#","last_seen_at":1760000000"#)).last_seen_at,
-      Some(OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap())
-    );
-  }
-
-  #[test]
-  fn the_running_interval_rides_the_row_and_nothing_else_does() {
-    let interval = |extra: &str| Pigeon::from(row(extra)).telemetry_interval_secs;
-    assert_eq!(interval(""), None);
-    assert_eq!(interval(r#","current_config":null"#), None);
-    assert_eq!(interval(r#","current_config":"{}""#), None);
-    assert_eq!(interval(r#","current_config":"not json""#), None);
-    let running = r#","current_config":"{\"telemetry_interval\":600,\"log\":\"inf\"}""#;
-    assert_eq!(interval(running), Some(600));
-
-    let json = serde_json::to_string(&Pigeon::from(row(running))).unwrap();
-    assert!(json.contains(r#""telemetry_interval_secs":600"#));
-    assert!(!json.contains("current_config"));
-    assert!(
-      !serde_json::to_string(&Pigeon::default())
-        .unwrap()
-        .contains("telemetry_interval")
-    );
-  }
-}
-
-#[cfg(test)]
-mod telemetry_report_body_tests {
-  use super::*;
-
-  fn parse(json: &str) -> TelemetryReportBody {
-    serde_json::from_str(json).expect("body should parse")
-  }
-
-  #[test]
-  fn a_flat_map_still_parses_as_a_flat_report() {
-    let TelemetryReportBody::Flat(metrics) = parse(r#"{"temp":"21.5","status":"ok"}"#) else {
-      panic!("flat body should not parse as a batch");
-    };
-    assert_eq!(metrics["temp"], "21.5");
-  }
-
-  #[test]
-  fn a_reports_array_parses_as_a_batch() {
-    let TelemetryReportBody::Batch(batch) = parse(
-      r#"{"reports":[{"age_secs":10,"metrics":{"temp":"21.5"}},{"at":1784390937,"metrics":{"temp":"21.6"}}]}"#,
-    ) else {
-      panic!("batch body should not parse as a flat report");
-    };
-    assert_eq!(batch.reports.len(), 2);
-    assert_eq!(batch.reports[0].age_secs, Some(10));
-    assert_eq!(batch.reports[0].at, None);
-    assert_eq!(batch.reports[1].at, Some(1784390937));
-    assert_eq!(batch.reports[1].metrics["temp"], "21.6");
-  }
-
-  #[test]
-  fn a_reading_may_omit_both_timestamp_forms() {
-    let TelemetryReportBody::Batch(batch) = parse(r#"{"reports":[{"metrics":{"temp":"21.5"}}]}"#)
-    else {
-      panic!("batch body should not parse as a flat report");
-    };
-    assert_eq!(batch.reports[0].at, None);
-    assert_eq!(batch.reports[0].age_secs, None);
-  }
-
-  #[test]
-  fn a_device_reporting_a_key_named_reports_is_not_mistaken_for_a_batch() {
-    // The whole basis for telling the two forms apart without a version
-    // field: a telemetry value is always a string, never an array.
-    let TelemetryReportBody::Flat(metrics) = parse(r#"{"reports":"3","temp":"21.5"}"#) else {
-      panic!("a string-valued `reports` key is a flat report, not a batch");
-    };
-    assert_eq!(metrics["reports"], "3");
-    assert_eq!(metrics.len(), 2);
-  }
-
-  #[test]
-  fn an_empty_batch_parses_and_is_left_for_the_caller_to_refuse() {
-    let TelemetryReportBody::Batch(batch) = parse(r#"{"reports":[]}"#) else {
-      panic!("an empty batch is still a batch");
-    };
-    assert!(batch.reports.is_empty());
-  }
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TelemetryLatest {
   pub key: String,
@@ -1345,46 +1028,6 @@ impl TelemetryHistoryQuery {
   }
 }
 
-#[cfg(test)]
-mod telemetry_history_query_tests {
-  use super::*;
-
-  fn query(key: Option<&str>, keys: Option<&str>) -> TelemetryHistoryQuery {
-    TelemetryHistoryQuery {
-      key: key.map(str::to_string),
-      keys: keys.map(str::to_string),
-      ..Default::default()
-    }
-  }
-
-  #[test]
-  fn no_filter_means_every_key() {
-    assert_eq!(query(None, None).key_list(), None);
-  }
-
-  #[test]
-  fn blank_entries_do_not_become_a_filter() {
-    assert_eq!(query(None, Some("")).key_list(), None);
-    assert_eq!(query(None, Some(" , ,")).key_list(), None);
-  }
-
-  #[test]
-  fn csv_is_split_and_trimmed() {
-    assert_eq!(
-      query(None, Some("gps_lat, gps_lon ,")).key_list(),
-      Some(vec!["gps_lat".to_string(), "gps_lon".to_string()])
-    );
-  }
-
-  #[test]
-  fn single_key_and_csv_merge_without_duplicates() {
-    assert_eq!(
-      query(Some("gps_lat"), Some("gps_lon,gps_lat")).key_list(),
-      Some(vec!["gps_lat".to_string(), "gps_lon".to_string()])
-    );
-  }
-}
-
 /// The default telemetry-history response bounds itself by BUCKETING
 /// instead of truncating: a point is one key at one timestamp, so a
 /// handful of keys reported every reporting cycle blows past
@@ -1446,62 +1089,6 @@ impl TelemetryHistoryBucket {
 pub fn telemetry_bucket_width_secs(since: OffsetDateTime, until: OffsetDateTime) -> f64 {
   let span = (until - since).as_seconds_f64();
   (span / TELEMETRY_HISTORY_BUCKET_TARGET as f64).max(1.0)
-}
-
-#[cfg(test)]
-mod telemetry_bucket_width_tests {
-  use super::*;
-  use time::macros::datetime;
-
-  /// A dashboard deployed ahead of its server must still parse every bucket, or each live graph
-  /// falls back to the preview.
-  #[test]
-  fn a_bucket_without_last_at_parses_and_plots_at_its_start() {
-    let bucket: TelemetryHistoryBucket = serde_json::from_str(
-      r#"{"pigeon_id":"p","key":"temp","bucket_start":"2026-07-17T15:30:00Z",
-          "min":1.0,"max":2.0,"mean":1.5,"last":"2","count":2}"#,
-    )
-    .expect("a bucket without last_at");
-    assert_eq!(bucket.last_at, None);
-    assert_eq!(bucket.plotted_at(), datetime!(2026-07-17 15:30:00 UTC));
-  }
-
-  #[test]
-  fn one_day_divides_evenly() {
-    let since = datetime!(2026-08-17 00:00:00 UTC);
-    let until = datetime!(2026-08-18 00:00:00 UTC);
-    assert_eq!(telemetry_bucket_width_secs(since, until), 240.0);
-  }
-
-  #[test]
-  fn short_range_floors_at_one_second() {
-    let since = datetime!(2026-08-17 00:00:00 UTC);
-    let until = since + time::Duration::seconds(60);
-    assert_eq!(telemetry_bucket_width_secs(since, until), 1.0);
-  }
-
-  #[test]
-  fn zero_width_range_floors_at_one_second() {
-    let t = datetime!(2026-08-17 00:00:00 UTC);
-    assert_eq!(telemetry_bucket_width_secs(t, t), 1.0);
-  }
-
-  #[test]
-  fn inverted_range_floors_at_one_second_instead_of_going_negative() {
-    let since = datetime!(2026-08-17 00:00:00 UTC);
-    let until = since - time::Duration::seconds(60);
-    assert_eq!(telemetry_bucket_width_secs(since, until), 1.0);
-  }
-
-  #[test]
-  fn thirteen_months_stays_a_sane_width() {
-    let since = datetime!(2025-07-17 00:00:00 UTC);
-    let until = datetime!(2026-08-17 00:00:00 UTC);
-    let width = telemetry_bucket_width_secs(since, until);
-    // ~13 months / 360 buckets is on the order of a day -- just a sanity
-    // bound, not a pinned exact value that would break on leap-day drift.
-    assert!(width > 60.0 * 60.0 * 12.0 && width < 60.0 * 60.0 * 48.0);
-  }
 }
 
 // --- Device logs ---
@@ -1666,30 +1253,6 @@ pub struct FirmwareUploadQuery {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FirmwareBindingRequest {
   pub pigeon_id: String,
-}
-
-#[cfg(test)]
-mod firmware_tests {
-  use super::*;
-
-  #[test]
-  fn an_image_from_a_dovecote_without_bindings_reads_unbound() {
-    let image: FirmwareImage = serde_json::from_str(
-      r#"{"id":"00000000-0000-0000-0000-000000000001",
-          "flock_id":"00000000-0000-0000-0000-000000000002",
-          "version":"1.0.0","size":10,"sha256":"ab","board":null,
-          "uploaded_at":"2026-07-17T15:21:08Z"}"#,
-    )
-    .expect("parses");
-    assert_eq!(image.bound_pigeon_id, None);
-  }
-
-  #[test]
-  fn an_upload_names_no_binding_unless_asked() {
-    let query: FirmwareUploadQuery =
-      serde_json::from_str(r#"{"version":"1.0.0","board":"b"}"#).expect("parses");
-    assert_eq!(query.bound_pigeon_id, None);
-  }
 }
 
 // --- Alerts ---
@@ -2228,214 +1791,6 @@ impl DemoAlert {
       comparator,
       value,
     }
-  }
-}
-
-#[cfg(test)]
-mod alert_channel_tests {
-  use super::*;
-
-  fn channel(json: &str) -> AlertChannel {
-    serde_json::from_str(json).expect("channel parses")
-  }
-
-  #[test]
-  fn the_single_address_shapes_written_before_the_list_still_load() {
-    let AlertChannel::Email { to } = channel(r#"{"Email":{"to":"ops@example.com"}}"#);
-    assert_eq!(to, vec!["ops@example.com".to_string()]);
-
-    let AlertChannel::Email { to } = channel(r#"{"Email":{"to":null}}"#);
-    assert!(to.is_empty());
-
-    let AlertChannel::Email { to } = channel(r#"{"Email":{}}"#);
-    assert!(to.is_empty());
-
-    let AlertChannel::Email { to } = channel(r#"{"Email":{"to":["a@x.com","b@x.com"]}}"#);
-    assert_eq!(to.len(), 2);
-  }
-
-  #[test]
-  fn recipients_are_lowercased_deduplicated_and_bounded() {
-    let allowed = vec!["Ops@Example.com".to_string(), "b@example.com".to_string()];
-    assert_eq!(
-      normalize_alert_recipients(
-        &[
-          " OPS@example.com ".to_string(),
-          "ops@example.com".to_string(),
-          String::new(),
-          "b@example.com".to_string(),
-        ],
-        &allowed
-      ),
-      Ok(vec![
-        "ops@example.com".to_string(),
-        "b@example.com".to_string()
-      ])
-    );
-
-    let many: Vec<String> = (0..MAX_ALERT_RECIPIENTS + 1)
-      .map(|i| {
-        let mut a = String::with_capacity(16);
-        a.push('a');
-        a.push_str(&i.to_string());
-        a.push_str("@example.com");
-        a
-      })
-      .collect();
-    assert_eq!(
-      normalize_alert_recipients(&many, &many),
-      Err(AlertRecipientRejection::TooMany)
-    );
-  }
-
-  #[test]
-  fn a_recipient_the_account_does_not_own_is_refused() {
-    let allowed = vec!["ops@example.com".to_string()];
-    assert_eq!(
-      normalize_alert_recipients(&["stranger@example.com".to_string()], &allowed),
-      Err(AlertRecipientRejection::NotAllowed)
-    );
-    assert_eq!(
-      normalize_alert_recipients(&["not an address".to_string()], &allowed),
-      Err(AlertRecipientRejection::Malformed)
-    );
-  }
-
-  #[test]
-  fn blank_notes_are_absent_and_oversized_notes_are_refused() {
-    assert_eq!(normalize_alert_notes(Some("  \n ")), Ok(None));
-    assert_eq!(normalize_alert_notes(None), Ok(None));
-    assert_eq!(
-      normalize_alert_notes(Some(" check the breaker ")),
-      Ok(Some("check the breaker".to_string()))
-    );
-    let long = "x".repeat(MAX_ALERT_NOTES_BYTES + 1);
-    assert_eq!(normalize_alert_notes(Some(&long)), Err(()));
-  }
-}
-
-#[cfg(test)]
-mod alert_hold_tests {
-  use super::*;
-
-  fn threshold(hold_secs: Option<i64>) -> AlertCondition {
-    AlertCondition::Threshold {
-      key: "reset_cause".into(),
-      comparator: Comparator::Eq,
-      value: 16.0,
-      hold_secs,
-    }
-  }
-
-  #[test]
-  fn a_stored_threshold_without_a_hold_loads_as_the_default() {
-    let stored = r#"{"Threshold":{"key":"reset_cause","comparator":"Eq","value":16.0}}"#;
-    let condition: AlertCondition = serde_json::from_str(stored).expect("condition parses");
-    assert_eq!(condition, threshold(None));
-  }
-
-  #[test]
-  fn an_absent_hold_stays_absent_on_the_wire() {
-    let json = serde_json::to_string(&threshold(None)).expect("condition serializes");
-    assert!(!json.contains("hold_secs"));
-    let json = serde_json::to_string(&threshold(Some(0))).expect("condition serializes");
-    assert!(json.contains(r#""hold_secs":0"#));
-  }
-
-  #[test]
-  fn a_hold_is_refused_outside_zero_to_a_day() {
-    assert!(threshold(None).hold_in_range());
-    assert!(threshold(Some(0)).hold_in_range());
-    assert!(threshold(Some(MAX_ALERT_HOLD_SECS)).hold_in_range());
-    assert!(!threshold(Some(-1)).hold_in_range());
-    assert!(!threshold(Some(MAX_ALERT_HOLD_SECS + 1)).hold_in_range());
-  }
-}
-
-#[cfg(test)]
-mod demo_alert_tests {
-  use super::*;
-
-  fn threshold() -> AlertCondition {
-    AlertCondition::Threshold {
-      key: "temp_c".into(),
-      comparator: Comparator::Gt,
-      value: 30.0,
-      hold_secs: None,
-    }
-  }
-
-  #[test]
-  fn threshold_projects_the_numbers_a_chart_draws() {
-    let alert = DemoAlert::project(
-      "Too hot".into(),
-      AlertSeverity::Warning,
-      AlertStatus::Firing,
-      &threshold(),
-    );
-
-    assert_eq!(alert.key.as_deref(), Some("temp_c"));
-    assert_eq!(alert.comparator, Some(Comparator::Gt));
-    assert_eq!(alert.value, Some(30.0));
-    assert_eq!(alert.status, AlertStatus::Firing);
-  }
-
-  #[test]
-  fn conditions_with_no_drawable_number_are_still_listed() {
-    for condition in [
-      AlertCondition::MissingReport {
-        max_silence_secs: 600,
-      },
-      AlertCondition::DeviceState {
-        state: ConnectionStateKind::Offline,
-        min_duration_secs: None,
-      },
-      AlertCondition::RateOfChange {
-        key: "temp_c".into(),
-        max_delta: 5.0,
-        window_secs: None,
-      },
-    ] {
-      let alert = DemoAlert::project(
-        "Went quiet".into(),
-        AlertSeverity::Critical,
-        AlertStatus::Ok,
-        &condition,
-      );
-
-      assert_eq!(alert.name, "Went quiet");
-      assert!(alert.key.is_none(), "{condition:?} leaked a key");
-      assert!(alert.comparator.is_none(), "{condition:?} leaked an op");
-      assert!(alert.value.is_none(), "{condition:?} leaked a value");
-    }
-  }
-
-  /// A tripwire rather than a shape assertion. The route serving this type
-  /// is unauthenticated, so any field added here is published to whoever
-  /// asks; comparing the whole key set means a new field fails this test
-  /// and has to be justified here before it can ship.
-  #[test]
-  fn serialized_form_carries_no_account_or_recipient_identifiers() {
-    let json = serde_json::to_value(DemoAlert::project(
-      "Too hot".into(),
-      AlertSeverity::Warning,
-      AlertStatus::Firing,
-      &threshold(),
-    ))
-    .expect("DemoAlert serializes");
-
-    let mut keys: Vec<&str> = json
-      .as_object()
-      .expect("DemoAlert serializes to a JSON object")
-      .keys()
-      .map(String::as_str)
-      .collect();
-    keys.sort_unstable();
-
-    assert_eq!(
-      keys,
-      ["comparator", "key", "name", "severity", "status", "value"]
-    );
   }
 }
 
@@ -3264,328 +2619,966 @@ pub struct CoapPskLookup {
 }
 
 #[cfg(test)]
-mod billing_tests {
-  use super::{BillingPlan, OrganizationBilling, StripeSubscriptionRow, SubscriptionStatus};
+mod tests {
+  mod version_tests {
+    use super::super::{DPA_VERSION, PRIVACY_NOTICE_VERSION, SUBPROCESSORS_VERSION, TERMS_VERSION};
 
-  // No top-level period fields: this is the shape Stripe sends under API
-  // version 2026-07-29.dahlia and later. Tests that care about the
-  // period fields supply them explicitly, either on an item (current shape)
-  // or at the top level (`legacy_subscription_json`, pre-dahlia shape).
-  fn subscription_json(extra: &str) -> StripeSubscriptionRow {
-    serde_json::from_str(&format!(
-      r#"{{"id":"sub_123","customer":"cus_123","status":"active",
+    /// Every constant dates a published page and two of them are stamped into
+    /// rows, so a malformed one would ship silently and sort wrongly against
+    /// the rest.
+    #[test]
+    fn version_constants_are_iso_dates() {
+      for version in [
+        PRIVACY_NOTICE_VERSION,
+        TERMS_VERSION,
+        DPA_VERSION,
+        SUBPROCESSORS_VERSION,
+      ] {
+        let parts: Vec<&str> = version.split('-').collect();
+        assert_eq!(parts.len(), 3, "{version} is not YYYY-MM-DD");
+        assert!(
+          [4, 2, 2]
+            .iter()
+            .zip(&parts)
+            .all(|(len, part)| part.len() == *len && part.bytes().all(|b| b.is_ascii_digit())),
+          "{version} is not YYYY-MM-DD"
+        );
+      }
+    }
+  }
+
+  mod connector_tests {
+    use super::super::*;
+
+    fn coap(identity: Option<&str>, secret: Option<&str>) -> Connector {
+      Connector::Coap(CoapConfig {
+        endpoint: "coaps://coap.pidgeiot.com:5684/device/pigeons/abc".to_string(),
+        token: "tok".to_string(),
+        tls_psk_identity: identity.map(str::to_string),
+        tls_psk_secret: secret.map(str::to_string),
+      })
+    }
+
+    fn nidd(claim_key: Option<&str>) -> Connector {
+      Connector::Nidd(NiddConfig {
+        endpoint: "nidd://VZWSCEF".to_string(),
+        token: "tok".to_string(),
+        imei: "490154203237518".to_string(),
+        claim_key: claim_key.map(str::to_string),
+      })
+    }
+
+    #[test]
+    fn every_variant_reports_its_endpoint() {
+      assert_eq!(
+        Connector::Https(HttpsConfig {
+          endpoint: "https://api.pidgeiot.com/device/pigeons/abc".to_string(),
+          token: "tok".to_string(),
+        })
+        .endpoint(),
+        "https://api.pidgeiot.com/device/pigeons/abc"
+      );
+      assert_eq!(
+        coap(None, None).endpoint(),
+        "coaps://coap.pidgeiot.com:5684/device/pigeons/abc"
+      );
+      assert_eq!(
+        Connector::Mqtt(MqttConfig {
+          endpoint: "mqtts://mqtt.pidgeiot.com:8883".to_string(),
+          token: "tok".to_string(),
+          tls_psk_identity: None,
+          tls_psk_secret: None,
+        })
+        .endpoint(),
+        "mqtts://mqtt.pidgeiot.com:8883"
+      );
+      assert_eq!(nidd(None).endpoint(), "nidd://VZWSCEF");
+    }
+
+    #[test]
+    fn a_psk_pair_needs_both_halves() {
+      assert_eq!(coap(Some("abc"), Some("hex")).psk(), Some(("abc", "hex")));
+      // What a read route hands back: the identity survives, the secret does not.
+      assert_eq!(coap(Some("abc"), None).psk(), None);
+    }
+
+    #[test]
+    fn a_nidd_connector_round_trips() {
+      let full = nidd(Some("00112233445566778899aabbccddeeff"));
+      let json = serde_json::to_string(&full).unwrap();
+      assert_eq!(serde_json::from_str::<Connector>(&json).unwrap(), full);
+
+      // The minimum create body: everything but the IMEI is minted server-side.
+      let minimal = serde_json::from_str::<Connector>(r#"{"Nidd":{"imei":"490154203237518"}}"#);
+      assert_eq!(
+        minimal.unwrap(),
+        Connector::Nidd(NiddConfig {
+          imei: "490154203237518".to_string(),
+          ..NiddConfig::default()
+        })
+      );
+    }
+
+    #[test]
+    fn a_nidd_pigeon_row_parses() {
+      // A connector the build cannot parse reads back as the default `Https`
+      // without a word, so the stored form has to survive the row conversion.
+      let row = serde_json::from_value::<PigeonRow>(serde_json::json!({
+        "id": "abc",
+        "flock_id": Uuid::nil(),
+        "connector": r#"{"Nidd":{"endpoint":"nidd://VZWSCEF","token":"","imei":"490154203237518","claim_key":null}}"#,
+        "token_expires_at": 0.0,
+        "updated_at": 0.0,
+        "created_at": 0.0,
+      }))
+      .unwrap();
+      let Connector::Nidd(config) = Pigeon::from(row).connector else {
+        panic!("a stored Nidd connector should not fall back to the default");
+      };
+      assert_eq!(config.imei, "490154203237518");
+      assert_eq!(config.endpoint, "nidd://VZWSCEF");
+    }
+
+    #[test]
+    fn nidd_has_no_psk() {
+      // The claim key must never reach a terminator as if it were one.
+      assert_eq!(nidd(Some("00112233445566778899aabbccddeeff")).psk(), None);
+    }
+
+    #[test]
+    fn imei_check_digit() {
+      assert!(imei_is_valid("490154203237518"));
+      assert!(!imei_is_valid("490154203237519"));
+      assert!(!imei_is_valid("49015420323751"));
+      assert!(!imei_is_valid("4901542032375180"));
+      assert!(!imei_is_valid("49015420323751a"));
+      assert!(!imei_is_valid(""));
+    }
+  }
+
+  mod pigeon_update_request_tests {
+    use super::super::*;
+
+    #[test]
+    fn a_connector_in_the_body_is_ignored() {
+      // What a client built against the old shape still sends: it has to save
+      // the rest of the form rather than fail the request.
+      let body = r#"{"name":"renamed","connector":{"Https":{"endpoint":"","token":""}}}"#;
+      let request = serde_json::from_str::<PigeonUpdateRequest>(body).unwrap();
+
+      let round_tripped = serde_json::to_string(&request).unwrap();
+
+      assert_eq!(request.name.as_deref(), Some("renamed"));
+      assert!(!round_tripped.contains("connector"));
+    }
+  }
+
+  mod pigeon_suspension_tests {
+    use super::super::*;
+
+    #[test]
+    fn the_request_round_trips() {
+      let request =
+        serde_json::from_str::<PigeonSuspensionRequest>(r#"{"suspended":true}"#).unwrap();
+      assert!(request.suspended);
+      assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        r#"{"suspended":true}"#
+      );
+    }
+
+    #[test]
+    fn a_pigeon_without_the_key_is_live() {
+      // What a dovecote deployed before the column answers with, and what
+      // every cached row looks like: the key is omitted, not null.
+      let json = serde_json::to_string(&Pigeon::default()).unwrap();
+      assert!(!json.contains("suspended_at"));
+      let pigeon = serde_json::from_str::<Pigeon>(&json).unwrap();
+      assert_eq!(pigeon.suspended_at, None);
+    }
+
+    #[test]
+    fn a_suspended_pigeon_carries_an_rfc3339_stamp() {
+      let pigeon = Pigeon {
+        suspended_at: Some(OffsetDateTime::UNIX_EPOCH),
+        ..Pigeon::default()
+      };
+      let json = serde_json::to_string(&pigeon).unwrap();
+      assert!(json.contains(r#""suspended_at":"1970-01-01T00:00:00Z""#));
+      assert_eq!(serde_json::from_str::<Pigeon>(&json).unwrap(), pigeon);
+    }
+  }
+
+  mod pigeon_last_seen_tests {
+    use super::super::*;
+
+    #[test]
+    fn last_seen_at_is_absent_until_set_and_round_trips() {
+      let json = serde_json::to_string(&Pigeon::default()).unwrap();
+      assert!(!json.contains("last_seen_at"));
+      assert_eq!(
+        serde_json::from_str::<Pigeon>(&json).unwrap().last_seen_at,
+        None
+      );
+
+      let pigeon = Pigeon {
+        last_seen_at: Some(OffsetDateTime::UNIX_EPOCH),
+        ..Pigeon::default()
+      };
+      let json = serde_json::to_string(&pigeon).unwrap();
+      assert!(json.contains(r#""last_seen_at":"1970-01-01T00:00:00Z""#));
+      assert_eq!(serde_json::from_str::<Pigeon>(&json).unwrap(), pigeon);
+    }
+
+    fn row(extra: &str) -> PigeonRow {
+      let mut json = String::from(
+        r#"{"id":"p","flock_id":"00000000-0000-0000-0000-000000000000","serial":null,"name":null,"tags":null,"connector":"{}","token_expires_at":0,"telemetry_endpoint":null,"board":null,"suspended_at":null,"updated_at":0,"created_at":0"#,
+      );
+      json.push_str(extra);
+      json.push('}');
+      serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_row_without_a_stamp_reads_none() {
+      assert_eq!(Pigeon::from(row("")).last_seen_at, None);
+      assert_eq!(
+        Pigeon::from(row(r#","last_seen_at":null"#)).last_seen_at,
+        None
+      );
+      assert_eq!(
+        Pigeon::from(row(r#","last_seen_at":1760000000"#)).last_seen_at,
+        Some(OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap())
+      );
+    }
+
+    #[test]
+    fn the_running_interval_rides_the_row_and_nothing_else_does() {
+      let interval = |extra: &str| Pigeon::from(row(extra)).telemetry_interval_secs;
+      assert_eq!(interval(""), None);
+      assert_eq!(interval(r#","current_config":null"#), None);
+      assert_eq!(interval(r#","current_config":"{}""#), None);
+      assert_eq!(interval(r#","current_config":"not json""#), None);
+      let running = r#","current_config":"{\"telemetry_interval\":600,\"log\":\"inf\"}""#;
+      assert_eq!(interval(running), Some(600));
+
+      let json = serde_json::to_string(&Pigeon::from(row(running))).unwrap();
+      assert!(json.contains(r#""telemetry_interval_secs":600"#));
+      assert!(!json.contains("current_config"));
+      assert!(
+        !serde_json::to_string(&Pigeon::default())
+          .unwrap()
+          .contains("telemetry_interval")
+      );
+    }
+  }
+
+  mod telemetry_report_body_tests {
+    use super::super::*;
+
+    fn parse(json: &str) -> TelemetryReportBody {
+      serde_json::from_str(json).expect("body should parse")
+    }
+
+    #[test]
+    fn a_flat_map_still_parses_as_a_flat_report() {
+      let TelemetryReportBody::Flat(metrics) = parse(r#"{"temp":"21.5","status":"ok"}"#) else {
+        panic!("flat body should not parse as a batch");
+      };
+      assert_eq!(metrics["temp"], "21.5");
+    }
+
+    #[test]
+    fn a_reports_array_parses_as_a_batch() {
+      let TelemetryReportBody::Batch(batch) = parse(
+        r#"{"reports":[{"age_secs":10,"metrics":{"temp":"21.5"}},{"at":1784390937,"metrics":{"temp":"21.6"}}]}"#,
+      ) else {
+        panic!("batch body should not parse as a flat report");
+      };
+      assert_eq!(batch.reports.len(), 2);
+      assert_eq!(batch.reports[0].age_secs, Some(10));
+      assert_eq!(batch.reports[0].at, None);
+      assert_eq!(batch.reports[1].at, Some(1784390937));
+      assert_eq!(batch.reports[1].metrics["temp"], "21.6");
+    }
+
+    #[test]
+    fn a_reading_may_omit_both_timestamp_forms() {
+      let TelemetryReportBody::Batch(batch) = parse(r#"{"reports":[{"metrics":{"temp":"21.5"}}]}"#)
+      else {
+        panic!("batch body should not parse as a flat report");
+      };
+      assert_eq!(batch.reports[0].at, None);
+      assert_eq!(batch.reports[0].age_secs, None);
+    }
+
+    #[test]
+    fn a_device_reporting_a_key_named_reports_is_not_mistaken_for_a_batch() {
+      // The whole basis for telling the two forms apart without a version
+      // field: a telemetry value is always a string, never an array.
+      let TelemetryReportBody::Flat(metrics) = parse(r#"{"reports":"3","temp":"21.5"}"#) else {
+        panic!("a string-valued `reports` key is a flat report, not a batch");
+      };
+      assert_eq!(metrics["reports"], "3");
+      assert_eq!(metrics.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_batch_parses_and_is_left_for_the_caller_to_refuse() {
+      let TelemetryReportBody::Batch(batch) = parse(r#"{"reports":[]}"#) else {
+        panic!("an empty batch is still a batch");
+      };
+      assert!(batch.reports.is_empty());
+    }
+  }
+
+  mod telemetry_history_query_tests {
+    use super::super::*;
+
+    fn query(key: Option<&str>, keys: Option<&str>) -> TelemetryHistoryQuery {
+      TelemetryHistoryQuery {
+        key: key.map(str::to_string),
+        keys: keys.map(str::to_string),
+        ..Default::default()
+      }
+    }
+
+    #[test]
+    fn no_filter_means_every_key() {
+      assert_eq!(query(None, None).key_list(), None);
+    }
+
+    #[test]
+    fn blank_entries_do_not_become_a_filter() {
+      assert_eq!(query(None, Some("")).key_list(), None);
+      assert_eq!(query(None, Some(" , ,")).key_list(), None);
+    }
+
+    #[test]
+    fn csv_is_split_and_trimmed() {
+      assert_eq!(
+        query(None, Some("gps_lat, gps_lon ,")).key_list(),
+        Some(vec!["gps_lat".to_string(), "gps_lon".to_string()])
+      );
+    }
+
+    #[test]
+    fn single_key_and_csv_merge_without_duplicates() {
+      assert_eq!(
+        query(Some("gps_lat"), Some("gps_lon,gps_lat")).key_list(),
+        Some(vec!["gps_lat".to_string(), "gps_lon".to_string()])
+      );
+    }
+  }
+
+  mod telemetry_bucket_width_tests {
+    use super::super::*;
+    use time::macros::datetime;
+
+    /// A dashboard deployed ahead of its server must still parse every bucket, or each live graph
+    /// falls back to the preview.
+    #[test]
+    fn a_bucket_without_last_at_parses_and_plots_at_its_start() {
+      let bucket: TelemetryHistoryBucket = serde_json::from_str(
+        r#"{"pigeon_id":"p","key":"temp","bucket_start":"2026-07-17T15:30:00Z",
+          "min":1.0,"max":2.0,"mean":1.5,"last":"2","count":2}"#,
+      )
+      .expect("a bucket without last_at");
+      assert_eq!(bucket.last_at, None);
+      assert_eq!(bucket.plotted_at(), datetime!(2026-07-17 15:30:00 UTC));
+    }
+
+    #[test]
+    fn one_day_divides_evenly() {
+      let since = datetime!(2026-08-17 00:00:00 UTC);
+      let until = datetime!(2026-08-18 00:00:00 UTC);
+      assert_eq!(telemetry_bucket_width_secs(since, until), 240.0);
+    }
+
+    #[test]
+    fn short_range_floors_at_one_second() {
+      let since = datetime!(2026-08-17 00:00:00 UTC);
+      let until = since + time::Duration::seconds(60);
+      assert_eq!(telemetry_bucket_width_secs(since, until), 1.0);
+    }
+
+    #[test]
+    fn zero_width_range_floors_at_one_second() {
+      let t = datetime!(2026-08-17 00:00:00 UTC);
+      assert_eq!(telemetry_bucket_width_secs(t, t), 1.0);
+    }
+
+    #[test]
+    fn inverted_range_floors_at_one_second_instead_of_going_negative() {
+      let since = datetime!(2026-08-17 00:00:00 UTC);
+      let until = since - time::Duration::seconds(60);
+      assert_eq!(telemetry_bucket_width_secs(since, until), 1.0);
+    }
+
+    #[test]
+    fn thirteen_months_stays_a_sane_width() {
+      let since = datetime!(2025-07-17 00:00:00 UTC);
+      let until = datetime!(2026-08-17 00:00:00 UTC);
+      let width = telemetry_bucket_width_secs(since, until);
+      // ~13 months / 360 buckets is on the order of a day -- just a sanity
+      // bound, not a pinned exact value that would break on leap-day drift.
+      assert!(width > 60.0 * 60.0 * 12.0 && width < 60.0 * 60.0 * 48.0);
+    }
+  }
+
+  mod firmware_tests {
+    use super::super::*;
+
+    #[test]
+    fn an_image_from_a_dovecote_without_bindings_reads_unbound() {
+      let image: FirmwareImage = serde_json::from_str(
+        r#"{"id":"00000000-0000-0000-0000-000000000001",
+          "flock_id":"00000000-0000-0000-0000-000000000002",
+          "version":"1.0.0","size":10,"sha256":"ab","board":null,
+          "uploaded_at":"2026-07-17T15:21:08Z"}"#,
+      )
+      .expect("parses");
+      assert_eq!(image.bound_pigeon_id, None);
+    }
+
+    #[test]
+    fn an_upload_names_no_binding_unless_asked() {
+      let query: FirmwareUploadQuery =
+        serde_json::from_str(r#"{"version":"1.0.0","board":"b"}"#).expect("parses");
+      assert_eq!(query.bound_pigeon_id, None);
+    }
+  }
+
+  mod alert_channel_tests {
+    use super::super::*;
+
+    fn channel(json: &str) -> AlertChannel {
+      serde_json::from_str(json).expect("channel parses")
+    }
+
+    #[test]
+    fn the_single_address_shapes_written_before_the_list_still_load() {
+      let AlertChannel::Email { to } = channel(r#"{"Email":{"to":"ops@example.com"}}"#);
+      assert_eq!(to, vec!["ops@example.com".to_string()]);
+
+      let AlertChannel::Email { to } = channel(r#"{"Email":{"to":null}}"#);
+      assert!(to.is_empty());
+
+      let AlertChannel::Email { to } = channel(r#"{"Email":{}}"#);
+      assert!(to.is_empty());
+
+      let AlertChannel::Email { to } = channel(r#"{"Email":{"to":["a@x.com","b@x.com"]}}"#);
+      assert_eq!(to.len(), 2);
+    }
+
+    #[test]
+    fn recipients_are_lowercased_deduplicated_and_bounded() {
+      let allowed = vec!["Ops@Example.com".to_string(), "b@example.com".to_string()];
+      assert_eq!(
+        normalize_alert_recipients(
+          &[
+            " OPS@example.com ".to_string(),
+            "ops@example.com".to_string(),
+            String::new(),
+            "b@example.com".to_string(),
+          ],
+          &allowed
+        ),
+        Ok(vec![
+          "ops@example.com".to_string(),
+          "b@example.com".to_string()
+        ])
+      );
+
+      let many: Vec<String> = (0..MAX_ALERT_RECIPIENTS + 1)
+        .map(|i| {
+          let mut a = String::with_capacity(16);
+          a.push('a');
+          a.push_str(&i.to_string());
+          a.push_str("@example.com");
+          a
+        })
+        .collect();
+      assert_eq!(
+        normalize_alert_recipients(&many, &many),
+        Err(AlertRecipientRejection::TooMany)
+      );
+    }
+
+    #[test]
+    fn a_recipient_the_account_does_not_own_is_refused() {
+      let allowed = vec!["ops@example.com".to_string()];
+      assert_eq!(
+        normalize_alert_recipients(&["stranger@example.com".to_string()], &allowed),
+        Err(AlertRecipientRejection::NotAllowed)
+      );
+      assert_eq!(
+        normalize_alert_recipients(&["not an address".to_string()], &allowed),
+        Err(AlertRecipientRejection::Malformed)
+      );
+    }
+
+    #[test]
+    fn blank_notes_are_absent_and_oversized_notes_are_refused() {
+      assert_eq!(normalize_alert_notes(Some("  \n ")), Ok(None));
+      assert_eq!(normalize_alert_notes(None), Ok(None));
+      assert_eq!(
+        normalize_alert_notes(Some(" check the breaker ")),
+        Ok(Some("check the breaker".to_string()))
+      );
+      let long = "x".repeat(MAX_ALERT_NOTES_BYTES + 1);
+      assert_eq!(normalize_alert_notes(Some(&long)), Err(()));
+    }
+  }
+
+  mod alert_hold_tests {
+    use super::super::*;
+
+    fn threshold(hold_secs: Option<i64>) -> AlertCondition {
+      AlertCondition::Threshold {
+        key: "reset_cause".into(),
+        comparator: Comparator::Eq,
+        value: 16.0,
+        hold_secs,
+      }
+    }
+
+    #[test]
+    fn a_stored_threshold_without_a_hold_loads_as_the_default() {
+      let stored = r#"{"Threshold":{"key":"reset_cause","comparator":"Eq","value":16.0}}"#;
+      let condition: AlertCondition = serde_json::from_str(stored).expect("condition parses");
+      assert_eq!(condition, threshold(None));
+    }
+
+    #[test]
+    fn an_absent_hold_stays_absent_on_the_wire() {
+      let json = serde_json::to_string(&threshold(None)).expect("condition serializes");
+      assert!(!json.contains("hold_secs"));
+      let json = serde_json::to_string(&threshold(Some(0))).expect("condition serializes");
+      assert!(json.contains(r#""hold_secs":0"#));
+    }
+
+    #[test]
+    fn a_hold_is_refused_outside_zero_to_a_day() {
+      assert!(threshold(None).hold_in_range());
+      assert!(threshold(Some(0)).hold_in_range());
+      assert!(threshold(Some(MAX_ALERT_HOLD_SECS)).hold_in_range());
+      assert!(!threshold(Some(-1)).hold_in_range());
+      assert!(!threshold(Some(MAX_ALERT_HOLD_SECS + 1)).hold_in_range());
+    }
+  }
+
+  mod demo_alert_tests {
+    use super::super::*;
+
+    fn threshold() -> AlertCondition {
+      AlertCondition::Threshold {
+        key: "temp_c".into(),
+        comparator: Comparator::Gt,
+        value: 30.0,
+        hold_secs: None,
+      }
+    }
+
+    #[test]
+    fn threshold_projects_the_numbers_a_chart_draws() {
+      let alert = DemoAlert::project(
+        "Too hot".into(),
+        AlertSeverity::Warning,
+        AlertStatus::Firing,
+        &threshold(),
+      );
+
+      assert_eq!(alert.key.as_deref(), Some("temp_c"));
+      assert_eq!(alert.comparator, Some(Comparator::Gt));
+      assert_eq!(alert.value, Some(30.0));
+      assert_eq!(alert.status, AlertStatus::Firing);
+    }
+
+    #[test]
+    fn conditions_with_no_drawable_number_are_still_listed() {
+      for condition in [
+        AlertCondition::MissingReport {
+          max_silence_secs: 600,
+        },
+        AlertCondition::DeviceState {
+          state: ConnectionStateKind::Offline,
+          min_duration_secs: None,
+        },
+        AlertCondition::RateOfChange {
+          key: "temp_c".into(),
+          max_delta: 5.0,
+          window_secs: None,
+        },
+      ] {
+        let alert = DemoAlert::project(
+          "Went quiet".into(),
+          AlertSeverity::Critical,
+          AlertStatus::Ok,
+          &condition,
+        );
+
+        assert_eq!(alert.name, "Went quiet");
+        assert!(alert.key.is_none(), "{condition:?} leaked a key");
+        assert!(alert.comparator.is_none(), "{condition:?} leaked an op");
+        assert!(alert.value.is_none(), "{condition:?} leaked a value");
+      }
+    }
+
+    /// A tripwire rather than a shape assertion. The route serving this type
+    /// is unauthenticated, so any field added here is published to whoever
+    /// asks; comparing the whole key set means a new field fails this test
+    /// and has to be justified here before it can ship.
+    #[test]
+    fn serialized_form_carries_no_account_or_recipient_identifiers() {
+      let json = serde_json::to_value(DemoAlert::project(
+        "Too hot".into(),
+        AlertSeverity::Warning,
+        AlertStatus::Firing,
+        &threshold(),
+      ))
+      .expect("DemoAlert serializes");
+
+      let mut keys: Vec<&str> = json
+        .as_object()
+        .expect("DemoAlert serializes to a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+      keys.sort_unstable();
+
+      assert_eq!(
+        keys,
+        ["comparator", "key", "name", "severity", "status", "value"]
+      );
+    }
+  }
+
+  mod billing_tests {
+    use super::super::{
+      BillingPlan, OrganizationBilling, StripeSubscriptionRow, SubscriptionStatus,
+    };
+
+    // No top-level period fields: this is the shape Stripe sends under API
+    // version 2026-07-29.dahlia and later. Tests that care about the
+    // period fields supply them explicitly, either on an item (current shape)
+    // or at the top level (`legacy_subscription_json`, pre-dahlia shape).
+    fn subscription_json(extra: &str) -> StripeSubscriptionRow {
+      serde_json::from_str(&format!(
+        r#"{{"id":"sub_123","customer":"cus_123","status":"active",
           "cancel_at_period_end":false{extra}}}"#
-    ))
-    .expect("subscription fixture should deserialize")
-  }
+      ))
+      .expect("subscription fixture should deserialize")
+    }
 
-  #[test]
-  fn plan_comes_from_metadata_first() {
-    let row = subscription_json(
-      r#","metadata":{"plan":"growth"},
+    #[test]
+    fn plan_comes_from_metadata_first() {
+      let row = subscription_json(
+        r#","metadata":{"plan":"growth"},
          "items":{"data":[{"price":{"id":"price_1","lookup_key":"scale"}}]}"#,
-    );
-    assert_eq!(row.plan(), Some(BillingPlan::Growth));
-  }
+      );
+      assert_eq!(row.plan(), Some(BillingPlan::Growth));
+    }
 
-  #[test]
-  fn plan_falls_back_to_price_lookup_key() {
-    let row =
-      subscription_json(r#","items":{"data":[{"price":{"id":"price_1","lookup_key":"fleet"}}]}"#);
-    assert_eq!(row.plan(), Some(BillingPlan::Fleet));
-  }
+    #[test]
+    fn plan_falls_back_to_price_lookup_key() {
+      let row =
+        subscription_json(r#","items":{"data":[{"price":{"id":"price_1","lookup_key":"fleet"}}]}"#);
+      assert_eq!(row.plan(), Some(BillingPlan::Fleet));
+    }
 
-  #[test]
-  fn unnamed_or_unknown_plan_stays_none_rather_than_guessing() {
-    assert_eq!(subscription_json("").plan(), None);
-    assert_eq!(
-      subscription_json(r#","metadata":{"plan":"enterprise"}"#).plan(),
-      None
-    );
-    assert_eq!(
-      subscription_json(r#","items":{"data":[{"price":{"id":"price_1"}}]}"#).plan(),
-      None
-    );
-    // Only meters, no licensed tier item: still a refusal to guess.
-    assert_eq!(
-      subscription_json(
-        r#","items":{"data":[
+    #[test]
+    fn unnamed_or_unknown_plan_stays_none_rather_than_guessing() {
+      assert_eq!(subscription_json("").plan(), None);
+      assert_eq!(
+        subscription_json(r#","metadata":{"plan":"enterprise"}"#).plan(),
+        None
+      );
+      assert_eq!(
+        subscription_json(r#","items":{"data":[{"price":{"id":"price_1"}}]}"#).plan(),
+        None
+      );
+      // Only meters, no licensed tier item: still a refusal to guess.
+      assert_eq!(
+        subscription_json(
+          r#","items":{"data":[
           {"price":{"id":"price_1","lookup_key":"message-overage"}},
           {"price":{"id":"price_2","lookup_key":"device-overage-growth"}}]}"#
-      )
-      .plan(),
-      None
-    );
-  }
+        )
+        .plan(),
+        None
+      );
+    }
 
-  #[test]
-  fn plan_and_period_come_from_the_licensed_item_not_slot_zero() {
-    // Checkout puts the metered overage prices on the same subscription,
-    // and Stripe guarantees nothing about item order -- a meter in slot 0
-    // must not decide the tier or the billing period.
-    let row = subscription_json(
-      r#","items":{"data":[
+    #[test]
+    fn plan_and_period_come_from_the_licensed_item_not_slot_zero() {
+      // Checkout puts the metered overage prices on the same subscription,
+      // and Stripe guarantees nothing about item order -- a meter in slot 0
+      // must not decide the tier or the billing period.
+      let row = subscription_json(
+        r#","items":{"data":[
         {"price":{"id":"price_m","lookup_key":"message-overage"},
          "current_period_start":1,"current_period_end":2},
         {"price":{"id":"price_g","lookup_key":"growth"},
          "current_period_start":1754956800,"current_period_end":1757635200},
         {"price":{"id":"price_d","lookup_key":"device-overage-growth"}}]}"#,
-    );
-    assert_eq!(row.plan(), Some(BillingPlan::Growth));
-    assert_eq!(row.period_start(), Some(1754956800));
-    assert_eq!(row.period_end(), Some(1757635200));
-  }
+      );
+      assert_eq!(row.plan(), Some(BillingPlan::Growth));
+      assert_eq!(row.period_start(), Some(1754956800));
+      assert_eq!(row.period_end(), Some(1757635200));
+    }
 
-  #[test]
-  fn period_without_a_licensed_item_falls_back_to_any_item_carrying_it() {
-    // No tier item at all (metadata named the plan instead): the period is
-    // still better read from an item than dropped, since only pre-dahlia
-    // accounts send it at the top level.
-    let row = subscription_json(
-      r#","metadata":{"plan":"scale"},
+    #[test]
+    fn period_without_a_licensed_item_falls_back_to_any_item_carrying_it() {
+      // No tier item at all (metadata named the plan instead): the period is
+      // still better read from an item than dropped, since only pre-dahlia
+      // accounts send it at the top level.
+      let row = subscription_json(
+        r#","metadata":{"plan":"scale"},
          "items":{"data":[
         {"price":{"id":"price_m","lookup_key":"message-overage"},
          "current_period_start":1754956800,"current_period_end":1757635200}]}"#,
-    );
-    assert_eq!(row.plan(), Some(BillingPlan::Scale));
-    assert_eq!(row.period_start(), Some(1754956800));
-    assert_eq!(row.period_end(), Some(1757635200));
-  }
+      );
+      assert_eq!(row.plan(), Some(BillingPlan::Scale));
+      assert_eq!(row.period_start(), Some(1754956800));
+      assert_eq!(row.period_end(), Some(1757635200));
+    }
 
-  #[test]
-  fn row_converts_to_typed_public_variant() {
-    // Current wire shape: period bounds live on the item, not the
-    // subscription. This is the exact shape a real staging webhook
-    // delivered; a fixture with top-level period fields instead would pass
-    // against code that can no longer read a real payload correctly.
-    let billing: OrganizationBilling = subscription_json(
-      r#","metadata":{"plan":"builder"},
+    #[test]
+    fn row_converts_to_typed_public_variant() {
+      // Current wire shape: period bounds live on the item, not the
+      // subscription. This is the exact shape a real staging webhook
+      // delivered; a fixture with top-level period fields instead would pass
+      // against code that can no longer read a real payload correctly.
+      let billing: OrganizationBilling = subscription_json(
+        r#","metadata":{"plan":"builder"},
          "items":{"data":[{"price":{"id":"price_1"},
            "current_period_start":1754956800,"current_period_end":1757635200}]}"#,
-    )
-    .into();
-    assert_eq!(billing.plan, Some(BillingPlan::Builder));
-    assert_eq!(billing.status, SubscriptionStatus::Active);
-    assert_eq!(billing.stripe_customer_id.as_deref(), Some("cus_123"));
-    assert_eq!(billing.stripe_subscription_id.as_deref(), Some("sub_123"));
-    assert_eq!(
-      billing.current_period_start.map(|t| t.unix_timestamp()),
-      Some(1754956800)
-    );
-    assert_eq!(
-      billing.current_period_end.map(|t| t.unix_timestamp()),
-      Some(1757635200)
-    );
-    assert!(billing.status.is_entitled());
-  }
+      )
+      .into();
+      assert_eq!(billing.plan, Some(BillingPlan::Builder));
+      assert_eq!(billing.status, SubscriptionStatus::Active);
+      assert_eq!(billing.stripe_customer_id.as_deref(), Some("cus_123"));
+      assert_eq!(billing.stripe_subscription_id.as_deref(), Some("sub_123"));
+      assert_eq!(
+        billing.current_period_start.map(|t| t.unix_timestamp()),
+        Some(1754956800)
+      );
+      assert_eq!(
+        billing.current_period_end.map(|t| t.unix_timestamp()),
+        Some(1757635200)
+      );
+      assert!(billing.status.is_entitled());
+    }
 
-  #[test]
-  fn period_falls_back_to_subscription_level_for_older_api_versions() {
-    // An account still pinned to a pre-dahlia Stripe API version sends
-    // period bounds only at the top level -- no item carries them at all.
-    let row = subscription_json(
-      r#","current_period_start":1754956800,"current_period_end":1757635200,
+    #[test]
+    fn period_falls_back_to_subscription_level_for_older_api_versions() {
+      // An account still pinned to a pre-dahlia Stripe API version sends
+      // period bounds only at the top level -- no item carries them at all.
+      let row = subscription_json(
+        r#","current_period_start":1754956800,"current_period_end":1757635200,
          "items":{"data":[{"price":{"id":"price_1"}}]}"#,
-    );
-    assert_eq!(row.period_start(), Some(1754956800));
-    assert_eq!(row.period_end(), Some(1757635200));
-  }
+      );
+      assert_eq!(row.period_start(), Some(1754956800));
+      assert_eq!(row.period_end(), Some(1757635200));
+    }
 
-  #[test]
-  fn period_prefers_item_value_over_subscription_level() {
-    // Both present and disagreeing: the item wins, since that's what the
-    // current API version considers authoritative.
-    let row = subscription_json(
-      r#","current_period_start":1,"current_period_end":2,
+    #[test]
+    fn period_prefers_item_value_over_subscription_level() {
+      // Both present and disagreeing: the item wins, since that's what the
+      // current API version considers authoritative.
+      let row = subscription_json(
+        r#","current_period_start":1,"current_period_end":2,
          "items":{"data":[{"price":{"id":"price_1"},
            "current_period_start":1754956800,"current_period_end":1757635200}]}"#,
-    );
-    assert_eq!(row.period_start(), Some(1754956800));
-    assert_eq!(row.period_end(), Some(1757635200));
-  }
+      );
+      assert_eq!(row.period_start(), Some(1754956800));
+      assert_eq!(row.period_end(), Some(1757635200));
+    }
 
-  #[test]
-  fn empty_items_does_not_panic_and_falls_back() {
-    let row = subscription_json(
-      r#","current_period_start":1754956800,"current_period_end":1757635200,
+    #[test]
+    fn empty_items_does_not_panic_and_falls_back() {
+      let row = subscription_json(
+        r#","current_period_start":1754956800,"current_period_end":1757635200,
          "items":{"data":[]}"#,
-    );
-    assert_eq!(row.period_start(), Some(1754956800));
-    assert_eq!(row.period_end(), Some(1757635200));
-    assert_eq!(subscription_json("").period_start(), None);
-    assert_eq!(subscription_json("").period_end(), None);
-  }
+      );
+      assert_eq!(row.period_start(), Some(1754956800));
+      assert_eq!(row.period_end(), Some(1757635200));
+      assert_eq!(subscription_json("").period_start(), None);
+      assert_eq!(subscription_json("").period_end(), None);
+    }
 
-  /// A portal cancel as the live account recorded it: still active, the flag false, `cancel_at`
-  /// on the period end, `canceled_at` and a reason set.
-  const PORTAL_CANCEL: &str = r#","cancel_at":1798925053,"canceled_at":1796249053,
+    /// A portal cancel as the live account recorded it: still active, the flag false, `cancel_at`
+    /// on the period end, `canceled_at` and a reason set.
+    const PORTAL_CANCEL: &str = r#","cancel_at":1798925053,"canceled_at":1796249053,
      "cancellation_details":{"reason":"cancellation_requested"},
      "metadata":{"plan":"builder"},
      "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
        "current_period_start":1796246653,"current_period_end":1798925053}]}"#;
 
-  #[test]
-  fn cancel_at_marks_cancelling() {
-    let row = subscription_json(PORTAL_CANCEL);
-    assert!(!row.cancel_at_period_end);
-    assert!(row.cancelling());
-    let billing: OrganizationBilling = row.into();
-    assert!(billing.cancel_at_period_end);
-    assert_eq!(billing.status, SubscriptionStatus::Active);
-    assert_eq!(
-      billing.current_period_end.map(|t| t.unix_timestamp()),
-      Some(1798925053)
-    );
-  }
-
-  #[test]
-  fn no_cancel_at_not_cancelling() {
-    let row = subscription_json(
-      r#","items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
-           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
-    );
-    assert!(!row.cancelling());
-    let billing: OrganizationBilling = row.into();
-    assert!(!billing.cancel_at_period_end);
-    // An explicit null is what Stripe sends while nothing is scheduled.
-    assert!(!subscription_json(r#","cancel_at":null"#).cancelling());
-  }
-
-  #[test]
-  fn period_end_flag_still_cancelling() {
-    let mut row = subscription_json("");
-    row.cancel_at_period_end = true;
-    assert!(row.cancelling());
-    let billing: OrganizationBilling = row.into();
-    assert!(billing.cancel_at_period_end);
-  }
-
-  #[test]
-  fn cancel_at_past_the_period_end_waits_for_its_period() {
-    // A Dashboard cancel set months out: this period renews, so saying it ends at this
-    // period's end would be false.
-    let row = subscription_json(
-      r#","cancel_at":1830000000,
-         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
-           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
-    );
-    assert!(!row.cancelling());
-    // Before the period end, as a Dashboard "cancel on a date" can set it: still ending.
-    let early = subscription_json(
-      r#","cancel_at":1797000000,
-         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
-           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
-    );
-    assert!(early.cancelling());
-    // No period known: a scheduled cancel is not hidden.
-    assert!(subscription_json(r#","cancel_at":1830000000"#).cancelling());
-  }
-
-  #[test]
-  fn unknown_status_holds_unentitled_instead_of_reading_as_never_subscribed() {
-    let mut row = subscription_json("");
-    row.status = "some_future_state".into();
-    let billing: OrganizationBilling = row.into();
-    assert_eq!(billing.status, SubscriptionStatus::Incomplete);
-    assert!(!billing.status.is_entitled());
-    assert_ne!(billing.status, SubscriptionStatus::None);
-  }
-
-  #[test]
-  fn past_due_stays_entitled_while_stripe_retries() {
-    assert!(SubscriptionStatus::PastDue.is_entitled());
-    assert!(!SubscriptionStatus::Unpaid.is_entitled());
-    assert!(!SubscriptionStatus::Canceled.is_entitled());
-  }
-
-  #[test]
-  fn free_tier_pauses_rather_than_billing_overage() {
-    assert!(!BillingPlan::Perch.bills_overage());
-    assert!(BillingPlan::Builder.bills_overage());
-  }
-
-  #[test]
-  fn every_tier_budgets_the_same_messages_per_device() {
-    // What makes MESSAGES_PER_BILLED_DEVICE the right figure rather than a
-    // chosen one: it is the ladder's own per-device budget, identical on
-    // every rung. A future tier that breaks the ratio has to decide here
-    // whether the constant or the tier is wrong, instead of quietly
-    // selling an extra device a budget the tier never promised.
-    for plan in [
-      BillingPlan::Perch,
-      BillingPlan::Builder,
-      BillingPlan::Growth,
-      BillingPlan::Scale,
-      BillingPlan::Fleet,
-    ] {
+    #[test]
+    fn cancel_at_marks_cancelling() {
+      let row = subscription_json(PORTAL_CANCEL);
+      assert!(!row.cancel_at_period_end);
+      assert!(row.cancelling());
+      let billing: OrganizationBilling = row.into();
+      assert!(billing.cancel_at_period_end);
+      assert_eq!(billing.status, SubscriptionStatus::Active);
       assert_eq!(
-        plan.included_messages() / plan.included_devices(),
-        BillingPlan::MESSAGES_PER_BILLED_DEVICE,
-        "{plan} budgets a different message count per included device"
+        billing.current_period_end.map(|t| t.unix_timestamp()),
+        Some(1798925053)
       );
     }
-  }
 
-  #[test]
-  fn billed_extras_count_only_devices_past_the_included_count() {
-    assert_eq!(BillingPlan::Builder.billed_extra_devices(150), 100);
-    assert_eq!(BillingPlan::Builder.extra_device_messages(150), 3_000_000);
-    // At and below the included count there is nothing billed, so nothing
-    // added.
-    assert_eq!(BillingPlan::Builder.billed_extra_devices(50), 0);
-    assert_eq!(BillingPlan::Builder.extra_device_messages(50), 0);
-    assert_eq!(BillingPlan::Builder.extra_device_messages(3), 0);
-  }
+    #[test]
+    fn no_cancel_at_not_cancelling() {
+      let row = subscription_json(
+        r#","items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+      );
+      assert!(!row.cancelling());
+      let billing: OrganizationBilling = row.into();
+      assert!(!billing.cancel_at_period_end);
+      // An explicit null is what Stripe sends while nothing is scheduled.
+      assert!(!subscription_json(r#","cancel_at":null"#).cancelling());
+    }
 
-  #[test]
-  fn the_free_tier_has_no_billed_extras_at_any_device_count() {
-    // The guard that keeps the free-tier fuse out of reach of the extra
-    // pool. A Perch account cannot legitimately exceed 10 devices at all
-    // (check_device_cap refuses), and even if a count above the cap
-    // reached here it must not widen the allowance the fuse trips on.
-    assert_eq!(BillingPlan::Perch.billed_extra_devices(10_000), 0);
-    assert_eq!(BillingPlan::Perch.extra_device_messages(10_000), 0);
-  }
+    #[test]
+    fn period_end_flag_still_cancelling() {
+      let mut row = subscription_json("");
+      row.cancel_at_period_end = true;
+      assert!(row.cancelling());
+      let billing: OrganizationBilling = row.into();
+      assert!(billing.cancel_at_period_end);
+    }
 
-  #[test]
-  fn plan_ordering_follows_the_tier_ladder() {
-    // The derived Ord rides on variant declaration order; this pins that
-    // order so a reordering refactor can't silently flip every
-    // upgrade/downgrade phrasing in the dashboard.
-    assert!(BillingPlan::Perch < BillingPlan::Builder);
-    assert!(BillingPlan::Builder < BillingPlan::Growth);
-    assert!(BillingPlan::Growth < BillingPlan::Scale);
-    assert!(BillingPlan::Scale < BillingPlan::Fleet);
-  }
+    #[test]
+    fn cancel_at_past_the_period_end_waits_for_its_period() {
+      // A Dashboard cancel set months out: this period renews, so saying it ends at this
+      // period's end would be false.
+      let row = subscription_json(
+        r#","cancel_at":1830000000,
+         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+      );
+      assert!(!row.cancelling());
+      // Before the period end, as a Dashboard "cancel on a date" can set it: still ending.
+      let early = subscription_json(
+        r#","cancel_at":1797000000,
+         "items":{"data":[{"price":{"id":"price_1","lookup_key":"builder"},
+           "current_period_start":1796246653,"current_period_end":1798925053}]}"#,
+      );
+      assert!(early.cancelling());
+      // No period known: a scheduled cancel is not hidden.
+      assert!(subscription_json(r#","cancel_at":1830000000"#).cancelling());
+    }
 
-  #[test]
-  fn plan_change_item_ids_select_by_lookup_key_not_position() {
-    // Meter in slot 0, tier in slot 1: the same ordering trap the plan
-    // resolution guards against, now for the item ids a plan change
-    // re-prices.
-    let row = subscription_json(
-      r#","items":{"data":[
+    #[test]
+    fn unknown_status_holds_unentitled_instead_of_reading_as_never_subscribed() {
+      let mut row = subscription_json("");
+      row.status = "some_future_state".into();
+      let billing: OrganizationBilling = row.into();
+      assert_eq!(billing.status, SubscriptionStatus::Incomplete);
+      assert!(!billing.status.is_entitled());
+      assert_ne!(billing.status, SubscriptionStatus::None);
+    }
+
+    #[test]
+    fn past_due_stays_entitled_while_stripe_retries() {
+      assert!(SubscriptionStatus::PastDue.is_entitled());
+      assert!(!SubscriptionStatus::Unpaid.is_entitled());
+      assert!(!SubscriptionStatus::Canceled.is_entitled());
+    }
+
+    #[test]
+    fn free_tier_pauses_rather_than_billing_overage() {
+      assert!(!BillingPlan::Perch.bills_overage());
+      assert!(BillingPlan::Builder.bills_overage());
+    }
+
+    #[test]
+    fn every_tier_budgets_the_same_messages_per_device() {
+      // What makes MESSAGES_PER_BILLED_DEVICE the right figure rather than a
+      // chosen one: it is the ladder's own per-device budget, identical on
+      // every rung. A future tier that breaks the ratio has to decide here
+      // whether the constant or the tier is wrong, instead of quietly
+      // selling an extra device a budget the tier never promised.
+      for plan in [
+        BillingPlan::Perch,
+        BillingPlan::Builder,
+        BillingPlan::Growth,
+        BillingPlan::Scale,
+        BillingPlan::Fleet,
+      ] {
+        assert_eq!(
+          plan.included_messages() / plan.included_devices(),
+          BillingPlan::MESSAGES_PER_BILLED_DEVICE,
+          "{plan} budgets a different message count per included device"
+        );
+      }
+    }
+
+    #[test]
+    fn billed_extras_count_only_devices_past_the_included_count() {
+      assert_eq!(BillingPlan::Builder.billed_extra_devices(150), 100);
+      assert_eq!(BillingPlan::Builder.extra_device_messages(150), 3_000_000);
+      // At and below the included count there is nothing billed, so nothing
+      // added.
+      assert_eq!(BillingPlan::Builder.billed_extra_devices(50), 0);
+      assert_eq!(BillingPlan::Builder.extra_device_messages(50), 0);
+      assert_eq!(BillingPlan::Builder.extra_device_messages(3), 0);
+    }
+
+    #[test]
+    fn the_free_tier_has_no_billed_extras_at_any_device_count() {
+      // The guard that keeps the free-tier fuse out of reach of the extra
+      // pool. A Perch account cannot legitimately exceed 10 devices at all
+      // (check_device_cap refuses), and even if a count above the cap
+      // reached here it must not widen the allowance the fuse trips on.
+      assert_eq!(BillingPlan::Perch.billed_extra_devices(10_000), 0);
+      assert_eq!(BillingPlan::Perch.extra_device_messages(10_000), 0);
+    }
+
+    #[test]
+    fn plan_ordering_follows_the_tier_ladder() {
+      // The derived Ord rides on variant declaration order; this pins that
+      // order so a reordering refactor can't silently flip every
+      // upgrade/downgrade phrasing in the dashboard.
+      assert!(BillingPlan::Perch < BillingPlan::Builder);
+      assert!(BillingPlan::Builder < BillingPlan::Growth);
+      assert!(BillingPlan::Growth < BillingPlan::Scale);
+      assert!(BillingPlan::Scale < BillingPlan::Fleet);
+    }
+
+    #[test]
+    fn plan_change_item_ids_select_by_lookup_key_not_position() {
+      // Meter in slot 0, tier in slot 1: the same ordering trap the plan
+      // resolution guards against, now for the item ids a plan change
+      // re-prices.
+      let row = subscription_json(
+        r#","items":{"data":[
         {"id":"si_msg","price":{"id":"price_m","lookup_key":"message-overage"}},
         {"id":"si_tier","price":{"id":"price_g","lookup_key":"growth"}},
         {"id":"si_dev","price":{"id":"price_d","lookup_key":"device-overage-growth"}}]}"#,
-    );
-    assert_eq!(row.licensed_item_id(), Some("si_tier"));
-    assert_eq!(row.device_overage_item_id(), Some("si_dev"));
-  }
+      );
+      assert_eq!(row.licensed_item_id(), Some("si_tier"));
+      assert_eq!(row.device_overage_item_id(), Some("si_dev"));
+    }
 
-  #[test]
-  fn missing_items_yield_none_rather_than_grabbing_the_wrong_item() {
-    // A licensed-only subscription (predates the metered composition) has
-    // no device-overage item to re-price; the message-overage item must
-    // never be mistaken for one.
-    let row = subscription_json(
-      r#","items":{"data":[
+    #[test]
+    fn missing_items_yield_none_rather_than_grabbing_the_wrong_item() {
+      // A licensed-only subscription (predates the metered composition) has
+      // no device-overage item to re-price; the message-overage item must
+      // never be mistaken for one.
+      let row = subscription_json(
+        r#","items":{"data":[
         {"id":"si_tier","price":{"id":"price_g","lookup_key":"growth"}},
         {"id":"si_msg","price":{"id":"price_m","lookup_key":"message-overage"}}]}"#,
-    );
-    assert_eq!(row.licensed_item_id(), Some("si_tier"));
-    assert_eq!(row.device_overage_item_id(), None);
-    assert_eq!(subscription_json("").licensed_item_id(), None);
-    assert_eq!(subscription_json("").device_overage_item_id(), None);
+      );
+      assert_eq!(row.licensed_item_id(), Some("si_tier"));
+      assert_eq!(row.device_overage_item_id(), None);
+      assert_eq!(subscription_json("").licensed_item_id(), None);
+      assert_eq!(subscription_json("").device_overage_item_id(), None);
+    }
   }
 }

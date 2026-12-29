@@ -937,7 +937,7 @@ fn imei_problem(imei: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod imei_tests {
+mod tests {
   use super::imei_problem;
 
   #[test]

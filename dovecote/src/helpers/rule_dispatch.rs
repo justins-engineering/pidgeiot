@@ -29,8 +29,6 @@ use crate::helpers::rules::{
   RunStatus, ScriptKind, Skip, build_event, classify, deliverable_recipients, live_input,
   plan_record, read_cap, rule_mail_message, rule_paused_message, script_name, uuid_str,
 };
-#[cfg(test)]
-use crate::helpers::{ResolvedReading, rules::pass_vars};
 
 /// The most one dispatch may take, call and body read together, before it is aborted and counted
 /// as the flock's. The platform's CPU kill can land past it, and then reads as this loss.
@@ -510,6 +508,7 @@ pub(crate) fn take_capped(body: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool 
 mod tests {
   use super::*;
   use crate::helpers::rules::{FIELD_PIGEONS, LiveRule, PASS_BUDGET_MS, uuid_str};
+  use crate::helpers::{ResolvedReading, rules::pass_vars};
   use capsules::{RuleNamedRef, RuleState};
   use serde_json::{Value, json};
   use std::collections::HashMap;

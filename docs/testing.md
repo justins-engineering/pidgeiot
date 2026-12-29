@@ -6,7 +6,9 @@ This file is the only copy. The words in bold are defined in `GLOSSARY.md` under
 ## The three levels
 
 - **Unit test:** calls one product function directly. It reaches no database, network or outside
-  service. Unit tests live inside each product crate.
+  service. Unit tests live inside each product crate, in the file they test, in one
+  `#[cfg(test)] mod tests`, as
+  [the Rust Book](https://doc.rust-lang.org/book/ch11-03-test-organization.html) lays them out.
 - **Integration test:** goes through one entry point of the running product: one route, or one
   dashboard page against the backend. Fast.
 - **System test:** follows a whole customer path across the whole product, from sign-up. Slow. Run

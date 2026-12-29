@@ -264,6 +264,19 @@ mod imp {
   }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+  pub fn breadcrumb_api(_method: &str, _path: &str, _status: Option<u16>) {}
+  pub fn breadcrumb_nav(_path: &str) {}
+  pub fn diagnostics_string() -> Option<String> {
+    None
+  }
+  pub fn install_panic_hook() {}
+  pub fn mark_booted() {}
+}
+
+pub use imp::*;
+
 /// The shim's link-scanner rule is a JS regex and the server's is Rust, so
 /// nothing but running both over the same messages can keep them honest.
 /// The pattern is read out of the file that actually ships rather than
@@ -327,16 +340,3 @@ mod tests {
     }
   }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-mod imp {
-  pub fn breadcrumb_api(_method: &str, _path: &str, _status: Option<u16>) {}
-  pub fn breadcrumb_nav(_path: &str) {}
-  pub fn diagnostics_string() -> Option<String> {
-    None
-  }
-  pub fn install_panic_hook() {}
-  pub fn mark_booted() {}
-}
-
-pub use imp::*;
