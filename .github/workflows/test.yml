@@ -185,10 +185,21 @@ jobs:
           echo "$GITHUB_JOB: $(($(date +%s) - STARTED)) s, ceiling 1200 s for the whole run" |
             tee -a "$GITHUB_STEP_SUMMARY"
 
-      # A job stopped at its time limit counts as cancelled, not failed. Anyone can download these
-      # files, so only the logs folder of the stack is taken, never the secrets beside it.
-      - name: Keep the logs of a failed run
+      # Anyone can download the logs, and scripts/test may have been stopped before it took the
+      # run's secrets out of them. grep exits 1 only when it read every file and found none.
+      - name: Look for a run secret in the logs
+        id: secrets
         if: failure() || cancelled()
+        run: |
+          mkdir -p target/test-runs target/test-stack/logs
+          status=0
+          grep -rlE 'test-stack-[0-9a-f]{48}' target/test-runs target/test-stack/logs || status=$?
+          [ "$status" -eq 1 ]
+
+      # A job stopped at its time limit counts as cancelled, not failed. Only the logs folder of the
+      # stack is taken, never the secrets beside it.
+      - name: Keep the logs of a failed run
+        if: (failure() || cancelled()) && steps.secrets.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ github.job }}-logs
