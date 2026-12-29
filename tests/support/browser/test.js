@@ -4,9 +4,9 @@ import { expect, test as base } from '@playwright/test';
 // A test never calls request.newContext(): the guards below do not see it. check-specs.js fails the
 // run on it, and on page.request and context.request, since a test asks through `request`.
 //
-// Not reported: a WebSocket opened by a worker, and any request of a shared worker, since Playwright
-// shows neither. The resolver switch in playwright.config.js still refuses them, but the test
-// passes.
+// Not reported: a WebSocket opened by a worker, and any request of a shared worker, since
+// Playwright shows neither. The resolver switch in playwright.config.js still refuses them, but
+// the test passes.
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const NETWORK = ['http:', 'https:', 'ws:', 'wss:'];
