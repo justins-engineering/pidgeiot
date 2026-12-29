@@ -1700,12 +1700,13 @@ mod firmware_tests {
 // (`evaluate_scheduled_alerts`, same file) -- see the design doc §2.2/§2.4
 // for why absence-of-signal conditions can't be decided at ingest time.
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub enum Comparator {
   Gt,
   Gte,
   Lt,
   Lte,
+  #[default]
   Eq,
 }
 
@@ -1718,12 +1719,6 @@ impl Comparator {
       Comparator::Lte => observed <= threshold,
       Comparator::Eq => observed == threshold,
     }
-  }
-}
-
-impl Default for Comparator {
-  fn default() -> Self {
-    Comparator::Eq
   }
 }
 
@@ -1955,6 +1950,8 @@ impl AlertRecipientRejection {
 
 /// Trims an alert's notes and drops them entirely when empty, so "no notes"
 /// has one representation. `Err` when past `MAX_ALERT_NOTES_BYTES`.
+// Too long is the only failure, so an error type would say nothing more.
+#[allow(clippy::result_unit_err)]
 pub fn normalize_alert_notes(notes: Option<&str>) -> Result<Option<String>, ()> {
   let Some(notes) = notes.map(str::trim).filter(|n| !n.is_empty()) else {
     return Ok(None);
@@ -1969,8 +1966,9 @@ pub fn normalize_alert_notes(notes: Option<&str>) -> Result<Option<String>, ()> 
 /// through to the notification email's subject/badge color. Stored as plain
 /// `TEXT` in Postgres (not JSONB like `condition`/`channel`), so this has
 /// its own `FromStr`/`as_str` rather than going through `serde_json`.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub enum AlertSeverity {
+  #[default]
   Warning,
   Critical,
 }
@@ -1993,12 +1991,6 @@ impl std::str::FromStr for AlertSeverity {
       "critical" => Ok(AlertSeverity::Critical),
       other => Err(format!("invalid alert severity '{other}'")),
     }
-  }
-}
-
-impl Default for AlertSeverity {
-  fn default() -> Self {
-    AlertSeverity::Warning
   }
 }
 
@@ -2140,8 +2132,9 @@ pub struct AlertDefinitionUpdateRequest {
 /// transition, which a `RateOfChange` takes no sooner than 60 seconds after
 /// its last step. No `*Row` variant needed -- same as `Flock`/`FirmwareImage`,
 /// Postgres hands back native `OffsetDateTime`s directly.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
 pub enum AlertStatus {
+  #[default]
   Ok,
   Firing,
 }
@@ -2164,12 +2157,6 @@ impl std::str::FromStr for AlertStatus {
       "firing" => Ok(AlertStatus::Firing),
       other => Err(format!("invalid alert status '{other}'")),
     }
-  }
-}
-
-impl Default for AlertStatus {
-  fn default() -> Self {
-    AlertStatus::Ok
   }
 }
 
