@@ -302,6 +302,16 @@ install_packages() {
     die 3 "bun install failed in $1; see $STATE/logs/packages-$1.log"
 }
 
+# Git ignores this file, and fancier does not compile without it.
+make_stylesheet() {
+  [ ! -f "$ROOT/fancier/assets/styling/main.css" ] || return 0
+  (
+    cd "$ROOT/fancier"
+    bun install --frozen-lockfile
+    bunx @tailwindcss/cli -i ./assets/tailwind.css -o ./assets/styling/main.css
+  ) || die 3 'the stylesheet of the dashboard could not be made'
+}
+
 pages_are_ours() {
   grep -qs 'localhost:18787' "$PAGES/index.html"
 }
@@ -311,8 +321,10 @@ build_dashboard() {
   check_ports 'the dashboard build' "$PRERENDER_PORT"
   echo "Building the dashboard; its log is $log"
   rm -f "$ROOT/target/test-stack-dashboard.sum"
+  # The release script tests fancier before it makes the stylesheet that fancier needs.
+  make_stylesheet >"$log" 2>&1
   (cd "$ROOT/fancier" && FANCIER_ENV=test DX_TELEMETRY_ENABLED=false TELEMETRY=false \
-    ./scripts/build-release.sh) >"$log" 2>&1 9>&- ||
+    ./scripts/build-release.sh) >>"$log" 2>&1 9>&- ||
     die 3 "the dashboard build failed; see $log"
   pages_are_ours || die 3 "the dashboard build does not name the test backend; see $log"
   echo "$sum" >"$ROOT/target/test-stack-dashboard.sum"

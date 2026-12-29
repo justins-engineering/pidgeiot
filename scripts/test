@@ -70,14 +70,7 @@ run_cargo() {
 
 run_unit() {
   local name=$1 crate began ran=0
-  if [ ! -f "$ROOT/fancier/assets/styling/main.css" ]; then
-    # Git ignores this file, and fancier does not compile without it.
-    (
-      cd "$ROOT/fancier"
-      bun install --frozen-lockfile
-      bunx @tailwindcss/cli -i ./assets/tailwind.css -o ./assets/styling/main.css
-    )
-  fi
+  make_stylesheet
   for crate in capsules dovecote fancier; do
     began=$(now_ms)
     run_cargo "$crate" "$name"
