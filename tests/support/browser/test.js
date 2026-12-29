@@ -1,8 +1,12 @@
 import { expect, test as base } from '@playwright/test';
 
 // Every test imports from here, never from Playwright, so that none can reach another machine.
-// A test never calls request.newContext(), page.request or context.request: the guards below do
-// not see them. check-specs.js fails the run on one.
+// A test never calls request.newContext(): the guards below do not see it. check-specs.js fails the
+// run on it, and on page.request and context.request, since a test asks through `request`.
+//
+// Not reported: a WebSocket opened by a worker, and any request of a shared worker, since Playwright
+// shows neither. The resolver switch in playwright.config.js still refuses them, but the test
+// passes.
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const NETWORK = ['http:', 'https:', 'ws:', 'wss:'];
@@ -28,9 +32,22 @@ globalThis.fetch = async (target, options) => {
   return nodeFetch(target, { ...options, redirect: 'manual' });
 };
 
+// Changes the object itself, so that no other name for it goes around the guard.
+function guardRequests(api, baseURL) {
+  for (const method of ['delete', 'fetch', 'get', 'head', 'patch', 'post', 'put']) {
+    const send = api[method].bind(api);
+    api[method] = async (target, options) => {
+      refuseOutside(new URL(typeof target === 'string' ? target : target.url(), baseURL));
+      return send(target, { ...options, maxRedirects: 0 });
+    };
+  }
+}
+
 export const test = base.extend({
-  stayOnThisMachine: [async ({ context }, use) => {
+  stayOnThisMachine: [async ({ context, baseURL }, use) => {
     const hosts = outside;
+    // Every page of the context has this same object as its page.request.
+    guardRequests(context.request, baseURL);
     // Playwright continues a redirected request without a route; this event still reports it.
     context.on('request', (request) => {
       const url = new URL(request.url());
@@ -52,14 +69,8 @@ export const test = base.extend({
   }, { auto: true }],
 
   request: async ({ request, baseURL }, use) => {
-    const guarded = {};
-    for (const method of ['delete', 'fetch', 'get', 'head', 'patch', 'post', 'put']) {
-      guarded[method] = async (address, options) => {
-        refuseOutside(new URL(address, baseURL));
-        return request[method](address, { ...options, maxRedirects: 0 });
-      };
-    }
-    await use(guarded);
+    guardRequests(request, baseURL);
+    await use(request);
   },
 });
 

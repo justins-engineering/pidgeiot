@@ -6,7 +6,8 @@ const TESTS = join(import.meta.dirname, '..', '..');
 // The host fixture itself, and this list.
 const EXEMPT = ['test.js', 'check-specs.js'].map((name) => join(import.meta.dirname, name));
 
-// Each of these reaches the network, or opens a page, without the host fixture.
+// The host fixture does not cover these, except page.request and context.request, which it guards
+// and this list backs up.
 const BANNED = [
   ['request.newContext', /\brequest\s*\.\s*newContext\b/],
   ['page.request', /\bpage\s*\.\s*request\b/],
