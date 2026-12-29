@@ -324,7 +324,7 @@ build_dashboard() {
   echo "Building the dashboard; its log is $log"
   rm -f "$ROOT/target/test-stack-dashboard.sum"
   # The release script tests fancier before it makes the stylesheet that fancier needs.
-  make_stylesheet >"$log" 2>&1
+  (make_stylesheet) >"$log" 2>&1 || die 3 "the stylesheet could not be made; see $log"
   (cd "$ROOT/fancier" && FANCIER_ENV=test DX_TELEMETRY_ENABLED=false TELEMETRY=false \
     ./scripts/build-release.sh) >>"$log" 2>&1 9>&- ||
     die 3 "the dashboard build failed; see $log"
@@ -338,14 +338,16 @@ start_part() {
   # shellcheck disable=SC2086
   check_ports "$part" ${PORTS[$part]}
   echo "Starting $part"
+  # Compose runs in a subshell: a redirection on the function itself would also hold for the exit
+  # trap of an interrupted run, which then has no lock and no screen.
   case $part in
   kratos)
     write_kratos_config
-    compose up -d kratos >"$STATE/logs/compose-$part.log" 2>&1 9>&- ||
+    (compose up -d kratos) >"$STATE/logs/compose-$part.log" 2>&1 9>&- ||
       die 3 "$part did not start; see $STATE/logs/compose-$part.log"
     ;;
   postgresd | mailslurper | greptimedb)
-    compose up -d "$part" >"$STATE/logs/compose-$part.log" 2>&1 9>&- ||
+    (compose up -d "$part") >"$STATE/logs/compose-$part.log" 2>&1 9>&- ||
       die 3 "$part did not start; see $STATE/logs/compose-$part.log"
     ;;
   stub)
@@ -525,10 +527,24 @@ stop_started() {
   unlock
 }
 
+# A process whose recorded parent is gone is not ours to end, but it still holds its port.
+check_ports_free() {
+  local part port pid held=()
+  for part in "${PARTS[@]}"; do
+    for port in ${PORTS[$part]}; do
+      [ -n "$(ss -ltnH "sport = :$port")" ] || continue
+      pid=$(ss -ltnpH "sport = :$port" | grep -o 'pid=[0-9]*' | sort -u | paste -sd ' ' || true)
+      held+=("port $port of the $part is still held by ${pid:-a process of another user};")
+    done
+  done
+  [ ${#held[@]} -eq 0 ] || die 3 "${held[@]}" 'end it by hand'
+}
+
 take_down() {
   lock
   check_owner
   remove_stack
+  check_ports_free
   unlock
 }
 
