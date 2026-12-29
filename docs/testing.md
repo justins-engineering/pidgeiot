@@ -12,9 +12,32 @@ This file is the only copy. The words in bold are defined in `GLOSSARY.md` under
 - **System test:** follows a whole customer path across the whole product, from sign-up. Slow. Run
   before a deploy. An "end-to-end test" is a system test.
 
-Integration and system tests live in their own crate, which does not depend on `dovecote`,
-`fancier` or `capsules`. A test there that uses a product type does not compile. Browser tests
-are JavaScript under Playwright.
+Tests outside the product crates live under `tests/` at the repository root:
+
+| Folder | Holds |
+|---|---|
+| `tests/api/` | The Rust test crate: integration tests at the API, written with rstest |
+| `tests/pages/` | Playwright: one integration test per dashboard page |
+| `tests/system/` | Playwright: system tests |
+| `tests/support/` | Test helpers for set-up and tear-down |
+
+The test crate does not depend on `dovecote`, `fancier` or `capsules`, so a test there that uses
+a product type does not compile. No saved product data is kept in the repository.
+
+## Browser tests
+
+- Playwright runs on Node: `bunx playwright test`. Bun installs the packages.
+- A test is named for what the customer does, with one step per action, and finds elements by
+  role and visible text.
+- The dashboard under test is a build made the way production's is, served locally through
+  wrangler. `dx serve` is for developing a page and is not what tests judge.
+- Every browser test refuses any request to a host that is not local, and fails if one is
+  attempted.
+- No automatic rerun, and no comparison of pictures.
+- Every page test checks four layout rules on a laptop and a phone screen: the page does not
+  scroll sideways; every button and pill sits inside its card; no control's text is cut off; no
+  button's label wraps onto a second line. A layout fault that no rule caught is a defect, and a
+  fault of a general kind becomes a new rule.
 
 ## The independent check rule
 
@@ -65,8 +88,9 @@ are JavaScript under Playwright.
    suite passes before and after. Wording on a public page needs no test.
 6. Only the owner grants a skip, one change at a time. When something is down the fix may go
    first on his word, and the test that shows the fault is written before the task is closed.
-7. A new test becomes fixed at its **test handover**, when its writer passes it on with the failing
-   output and a sentence or two on what it demands. Before that the writer may change it freely.
+7. A new test becomes fixed at its **test handover**, when its writer passes it on with the
+   failing output and a sentence or two on what it demands. Before that the writer may change it
+   freely.
 
 ## Retries
 
@@ -136,5 +160,5 @@ rules above.
 ## Not decided yet
 
 The command that runs each level, what runs before a merge and before a deploy, the stub for each
-outside service and its live checks, how the fuzzer learns the routes, what a mutant is judged
-by, and whether a page test checks layout.
+outside service and its live checks, how the fuzzer learns the routes, and what a mutant is
+judged by.
