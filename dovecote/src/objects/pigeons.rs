@@ -596,7 +596,6 @@ impl DurableObject for Pigeons {
       "/pigeon/demo/telemetry" => get_telemetry_latest_demo(self, req).await,
       "/pigeon/telemetry-endpoint/update" => update_telemetry_endpoint(self, req).await,
       "/pigeon/authz/check" => check_authorized(self, req).await,
-      "/pigeon/authz/owner" => check_owner(self, req).await,
       "/pigeon/device/logs" => report_logs_device(self, req).await,
       "/pigeon/logs/get" => get_logs(self, req).await,
       "/pigeon/shadow/update" => update_shadow(self, req).await,
@@ -828,7 +827,7 @@ fn authorize_dashboard(
   } else {
     Err(match level {
       AclLevel::Member => Response::error("Forbidden: You do not have access to this Pigeon", 403),
-      AclLevel::Owner => Response::error("Forbidden: Only owners can modify ACL", 403),
+      AclLevel::Owner => Response::error("Forbidden: Only an owner or admin can do this", 403),
     })
   }
 }
@@ -988,12 +987,17 @@ async fn get_detail(pigeons: &Pigeons, req: Request) -> Result<Response> {
     .into_iter()
     .next();
 
-  let Some((acl, _)) = own else {
+  let Some((mut acl, manages)) = own else {
     // Unreachable in practice: is_authorized above already matched one of
     // these same rows for this same principal set.
     console_error!("PigeonAcl lookup found no row for an authorized caller");
     return Response::error("Internal Server Error", 500);
   };
+
+  // The dashboard offers its controls by this role, so it says what the caller may do.
+  if !manages && acl.role == "owner" {
+    acl.role = "member".to_string();
+  }
 
   Response::from_json(&PigeonDetail {
     pigeon,
@@ -1501,6 +1505,25 @@ async fn update(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
     }
   };
 
+  // The board decides which images the pigeon takes, so changing it goes with firmware.
+  if let Some(board) = &row.board
+    && is_owner(pigeons, &req).is_err()
+  {
+    let stored = match read_pigeon_stripped(pigeons) {
+      Ok(pigeon) => pigeon.board,
+      Err(e) => {
+        console_error!("Pigeon UPDATE: board READ error: {e}");
+        return Response::error("Internal Server Error", 500);
+      }
+    };
+    if stored.as_ref() != Some(board) {
+      return Response::error(
+        "Forbidden: Only an owner or admin can change this pigeon's board",
+        403,
+      );
+    }
+  }
+
   // The connector is not writable here: its credentials are minted in this
   // DO, and a caller-supplied one would strand the device behind a PSK
   // terminator that no longer holds its key. `token/refresh` is the only
@@ -1603,7 +1626,7 @@ fn answer_flock_move(pigeons: &Pigeons) -> Result<Response> {
 /// sees changes: it keeps reporting and is billed as usual. A repeated
 /// suspend keeps the first stamp, so the toggle is a safe retry.
 async fn update_suspension(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_owner(pigeons, &req));
+  unwrap_or_return_response!(is_authorized(pigeons, &req));
 
   let body = match req.json::<PigeonSuspensionRequest>().await {
     Ok(data) => data,
@@ -2904,13 +2927,6 @@ async fn check_authorized(pigeons: &Pigeons, req: Request) -> Result<Response> {
   Ok(response)
 }
 
-/// Owner-level sibling of `check_authorized`, for a gateway write that has
-/// to land in Postgres before this DO is asked for the matching change.
-async fn check_owner(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_owner(pigeons, &req));
-  Response::ok("authorized")
-}
-
 /// ACL-gated latest-value read for the dashboard (`GET
 /// /pigeons/:id/telemetry` in `lib.rs`) -- every key currently in this DO's
 /// own latest-value store, unlike the history routes which read
@@ -2942,12 +2958,11 @@ async fn get_telemetry_latest_demo(pigeons: &Pigeons, _req: Request) -> Result<R
 }
 
 /// Dashboard-facing setter for the per-pigeon telemetry forwarding
-/// target. `is_authorized`, not `is_owner` -- any ACL entry may configure
-/// it. A `None` body clears the endpoint: a direct `SET`, not `COALESCE`,
+/// target. A `None` body clears the endpoint: a direct `SET`, not `COALESCE`,
 /// so `None` truly means NULL -- there is no "leave unchanged" for this
 /// single-field route.
 async fn update_telemetry_endpoint(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(is_owner(pigeons, &req));
 
   let body = match req
     .json::<capsules::PigeonTelemetryEndpointUpdateRequest>()
@@ -3163,7 +3178,7 @@ async fn check_firmware_board_compat<'c>(
 /// values kept, since a `null` is how a pigeon removes a flock key; the shadow takes its merge
 /// with the stored flock layer. For a Nidd pigeon it also refuses a merged config one downlink
 /// frame cannot carry, and may push the new target (`plan_nidd_push`) without waiting on
-/// ThingSpace or failing because of it.
+/// ThingSpace or failing because of it. A member may write every key but the firmware ones.
 async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
   unwrap_or_return_response!(is_authorized(pigeons, &req));
 
@@ -3211,7 +3226,13 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   // No await from here to the write: a flock apply that ran during the board check's await is
   // in the layer read below, and none can land between that read and the write. A refusal
   // rolls the hold's mirror write back.
-  let nidd = match write_own_layer(pigeons, &body.target_config, pigeon_layer) {
+  let may_send_firmware = is_owner(pigeons, &req).is_ok();
+  let nidd = match write_own_layer(
+    pigeons,
+    &body.target_config,
+    pigeon_layer,
+    may_send_firmware,
+  ) {
     Ok(nidd) => nidd,
     Err(refused) => {
       if let Some(held) = held {
@@ -3247,6 +3268,18 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   }
 }
 
+/// Whether a pigeon layer write reflashes the device: a new image, a `null` or a removed key that
+/// swaps this pigeon's image for the flock's, or a re-push. A layer written back with these keys
+/// as stored does not.
+fn changes_firmware(
+  stored: &serde_json::Map<String, serde_json::Value>,
+  written: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+  ["firmware", "firmware_repush"]
+    .iter()
+    .any(|key| stored.get(*key) != written.get(*key))
+}
+
 /// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and
 /// answers the pigeon's NIDD identity for the push. `Err` is the response for a write refused or
 /// failed before the target changed.
@@ -3254,6 +3287,7 @@ fn write_own_layer(
   pigeons: &Pigeons,
   target_config: &serde_json::Value,
   pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+  may_send_firmware: bool,
 ) -> std::result::Result<Option<NiddIdentity>, Result<Response>> {
   let layers = match read_layers(&pigeons.sql) {
     Ok(layers) => layers,
@@ -3262,6 +3296,13 @@ fn write_own_layer(
       return Err(Response::error("Internal Server Error", 500));
     }
   };
+  let stored = layers.pigeon_config.as_deref().and_then(parse_layer);
+  if !may_send_firmware && changes_firmware(&stored.unwrap_or_default(), pigeon_layer) {
+    return Err(Response::error(
+      "Forbidden: Only an owner or admin can change this pigeon's firmware",
+      403,
+    ));
+  }
   let effective = capsules::effective_text(&layers.flock_layer(), pigeon_layer);
 
   // One downlink frame carries the whole target, so a config the device could never receive
@@ -4464,8 +4505,8 @@ fn log_downlink(
 #[cfg(test)]
 mod tests {
   use super::{
-    awaiting, build_nidd_endpoint, caller_rows, counts_as_contact, host_without_port,
-    is_device_contact_path, nidd_is_contact,
+    awaiting, build_nidd_endpoint, caller_rows, changes_firmware, counts_as_contact,
+    host_without_port, is_device_contact_path, nidd_is_contact,
   };
   use capsules::{OrgAccess, OrgRole, OrgRoleEntry, PigeonAcl, PigeonHolder, PigeonShadow};
   use uuid::Uuid;
@@ -4557,6 +4598,33 @@ mod tests {
       ),
       [(acl(PERSON, "owner"), true), (acl(ORG, "owner"), true)]
     );
+  }
+
+  #[test]
+  fn only_the_firmware_keys_count_as_sending_firmware() {
+    let changes = |stored: &str, written: &str| {
+      changes_firmware(
+        &serde_json::from_str(stored).unwrap(),
+        &serde_json::from_str(written).unwrap(),
+      )
+    };
+    let image = r#"{"firmware":{"version":"1","sha256":"aa"},"log":"info"}"#;
+    assert!(!changes(
+      image,
+      r#"{"log":"debug","firmware":{"sha256":"aa","version":"1"}}"#
+    ));
+    assert!(!changes("{}", r#"{"telemetry_interval":60}"#));
+    assert!(changes(
+      image,
+      r#"{"firmware":{"version":"2","sha256":"bb"},"log":"info"}"#
+    ));
+    assert!(changes("{}", image));
+    assert!(changes(image, r#"{"log":"info"}"#), "back to the flock's");
+    assert!(changes("{}", r#"{"firmware":null}"#), "out of the flock's");
+    assert!(changes(
+      r#"{"firmware_repush":1}"#,
+      r#"{"firmware_repush":2}"#
+    ));
   }
 
   #[test]

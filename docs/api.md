@@ -54,7 +54,7 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /pigeons/:pigeon_id/detail`](#get-pigeonspigeon_iddetail) | member | Read one pigeon plus the caller's ACL row and shadow |
 | [`PUT /pigeons/:pigeon_id`](#put-pigeonspigeon_id) | member | Partially update a pigeon |
 | [`PUT /pigeons/:pigeon_id/flock`](#put-pigeonspigeon_idflock) | owner + destination flock: manage | Move a pigeon into another flock of the same owner |
-| [`PUT /pigeons/:pigeon_id/suspension`](#put-pigeonspigeon_idsuspension) | owner | Suspend or resume a pigeon's alert evaluation |
+| [`PUT /pigeons/:pigeon_id/suspension`](#put-pigeonspigeon_idsuspension) | member | Suspend or resume a pigeon's alert evaluation |
 | [`DELETE /pigeons/:pigeon_id`](#delete-pigeonspigeon_id) | owner | Deprovision a pigeon and wipe its storage |
 | [`POST /pigeons/batch`](#post-pigeonsbatch) | member (per pigeon) | Fetch up to 48 pigeons by id in one request |
 | [`POST /pigeons/batch/telemetry`](#post-pigeonsbatchtelemetry) | member (per pigeon) | Latest telemetry for up to 48 pigeons in one request |
@@ -75,7 +75,7 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /pigeons/:pigeon_id/telemetry`](#get-pigeonspigeon_idtelemetry) | member | Read the latest value per telemetry key |
 | [`GET /pigeons/:pigeon_id/telemetry/history`](#get-pigeonspigeon_idtelemetryhistory) | member | Query one pigeon's telemetry history |
 | [`GET /flocks/:flock_id/telemetry/history`](#get-flocksflock_idtelemetryhistory) | flock: view | Query telemetry history across a whole flock |
-| [`PUT /pigeons/:pigeon_id/telemetry-endpoint`](#put-pigeonspigeon_idtelemetry-endpoint) | member | Set or clear a line-protocol forwarding target |
+| [`PUT /pigeons/:pigeon_id/telemetry-endpoint`](#put-pigeonspigeon_idtelemetry-endpoint) | owner | Set or clear a line-protocol forwarding target |
 | [`GET /pigeons/:pigeon_id/logs`](#get-pigeonspigeon_idlogs) | member | Download the stored device log chunks |
 | [`PUT /pigeons/:pigeon_id/log-dictionary`](#put-pigeonspigeon_idlog-dictionary) | member | Upload the firmware's log dictionary |
 | [`GET /pigeons/:pigeon_id/log-dictionary`](#get-pigeonspigeon_idlog-dictionary) | member | Read the stored log dictionary |
@@ -83,11 +83,11 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`POST /pigeons/:pigeon_id/alerts`](#post-pigeonspigeon_idalerts) | member | Create an alert scoped to one pigeon |
 | [`GET /pigeons/:pigeon_id/alerts`](#get-pigeonspigeon_idalerts) | member | List a pigeon's own alert definitions |
 | [`GET /pigeons/:pigeon_id/alerts/state`](#get-pigeonspigeon_idalertsstate) | member | Read fired/cleared state for a pigeon's alerts |
-| [`POST /flocks/:flock_id/alerts`](#post-flocksflock_idalerts) | flock: manage | Create an alert covering a whole flock |
+| [`POST /flocks/:flock_id/alerts`](#post-flocksflock_idalerts) | flock: alert | Create an alert covering a whole flock |
 | [`GET /flocks/:flock_id/alerts`](#get-flocksflock_idalerts) | flock: view | List a flock's alert definitions |
 | [`GET /flocks/:flock_id/alerts/state`](#get-flocksflock_idalertsstate) | flock: view | Read fired/cleared state per pigeon in a flock |
-| [`PUT /alerts/:alert_id`](#put-alertsalert_id) | alert owner | Update an alert definition |
-| [`DELETE /alerts/:alert_id`](#delete-alertsalert_id) | alert owner | Delete an alert definition |
+| [`PUT /alerts/:alert_id`](#put-alertsalert_id) | flock: alert | Update an alert definition |
+| [`DELETE /alerts/:alert_id`](#delete-alertsalert_id) | flock: alert | Delete an alert definition |
 | [`GET /flocks/:flock_id/rules`](#get-flocksflock_idrules) | flock: view | List a flock's rules |
 | [`POST /flocks/:flock_id/rules`](#post-flocksflock_idrules) | flock: manage | Create a disabled rule with no code |
 | [`GET /flocks/:flock_id/rules/:rule_id`](#get-flocksflock_idrulesrule_id) | flock: view | Read one rule and its versions |
@@ -192,8 +192,8 @@ Flocks have no separate ACL table. A flock is **exactly one** of:
   `flocks.user_id` becomes provenance (who created/transferred it), not an access grant.
 
 Every gateway flock check funnels through one helper (`helpers/orgs.rs::authorize_flock`), so
-routes below are marked **flock: view** (personal owner, or any org role) or **flock: manage**
-(personal owner, or org owner/admin).
+routes below are marked **flock: view** (personal owner, or any org role), **flock: alert**
+(personal owner, or any org role) or **flock: manage** (personal owner, or org owner/admin).
 
 ### Device authentication (bearer token)
 
@@ -530,9 +530,10 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 | Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | no | no |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
-| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, create alerts, be a transfer target) | yes | yes | no |
-| Org-shared pigeons: member-level routes (read, shadow get/put, telemetry, logs) | yes | yes | yes |
-| Org-shared pigeons: owner-level routes (delete, token refresh, ACL changes, shell) | yes | yes | no |
+| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, be a transfer target) | yes | yes | no |
+| Org-owned flocks: create, change and delete alerts, whoever made them | yes | yes | yes |
+| Org-shared pigeons: member-level routes (read, rename, shadow get/put, telemetry, logs, alerts, suspension) | yes | yes | yes |
+| Org-shared pigeons: owner-level routes (delete, token refresh, shell, firmware, telemetry endpoint, board tag, moving to another flock) | yes | yes | no |
 | View billing overview (`GET /orgs/:id/billing`) | yes | yes | yes |
 | Manage billing (`POST /orgs/:id/billing/checkout`, `POST /orgs/:id/billing/portal`, `PUT /orgs/:id/billing/plan`) | yes | yes | no |
 | View business details (`GET /orgs/:id/business-details`) | yes | yes | yes |
@@ -1386,8 +1387,8 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id> \
 **Auth:** member
 
 Same as above plus `acl` (**only the caller's own ACL row**, not the full list — use
-`GET /pigeons/:pigeon_id/acl` for that — or the organization's row on an organization's pigeon)
-and `shadow`, with its config layers as
+`GET /pigeons/:pigeon_id/acl` for that — or the organization's row on an organization's pigeon,
+its `role` reading `"member"` for a caller without owner-level rights) and `shadow`, with its config layers as
 [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) answers them. Returns
 `capsules::PigeonDetail`.
 
@@ -1398,7 +1399,9 @@ and `shadow`, with its config layers as
 Partial update. Body: `capsules::PigeonUpdateRequest` — every field (`serial`, `name`, `tags`,
 `board`) is optional; omitted fields keep their current value (`COALESCE` semantics, not a full
 replace). Returns the updated `capsules::Pigeon` with the connector token/PSK stripped, same as
-a read route. This is how an existing pigeon gets its `board` tagged after the fact.
+a read route. This is how an existing pigeon gets its `board` tagged after the fact. Changing
+`board` takes an **owner**, since it decides which images the pigeon accepts: a member gets `403`,
+and may send the stored value back.
 
 Neither the **connector** nor **flock membership** is settable here, and both are ignored in
 this body as any unknown field is. A connector's credentials are minted server-side, so
@@ -1454,7 +1457,7 @@ curl -s -X PUT https://api.pidgeiot.com/pigeons/<pigeon_id>/flock \
 
 #### `PUT /pigeons/:pigeon_id/suspension`
 
-**Auth:** owner
+**Auth:** member
 
 Suspends or resumes a pigeon's alert evaluation. Body: `capsules::PigeonSuspensionRequest`
 (`{"suspended": true|false}`). Returns the updated `capsules::Pigeon` with the connector
@@ -1730,6 +1733,9 @@ Body: `capsules::PigeonShadowUpdateRequest` (`{ target_config: <JSON object> }`)
 [Flock config](#flock-config)), and a top-level `null` removes that key, flock's or not. With no
 flock layer the effective config is the body less its `null` keys, as it always was. Answers the
 shadow with its layers, as the `GET` above.
+
+Changing the `firmware` or `firmware_repush` key takes an **owner**: a member gets `403`, and may
+send either back as stored.
 
 Do not write back the `target_config` you just read: it is the effective config, so sending it
 copies every flock key into this pigeon's layer and pins it there. Start from `pigeon_config`.
@@ -2475,7 +2481,7 @@ curl -s "https://api.pidgeiot.com/flocks/<flock_id>/telemetry/history?since=2026
 
 #### `PUT /pigeons/:pigeon_id/telemetry-endpoint`
 
-**Auth:** member
+**Auth:** owner
 
 Sets or clears a per-pigeon forwarding target: when configured, every telemetry report for
 this pigeon is forwarded as an **InfluxDB line protocol v2 HTTP write** (GreptimeDB-compatible)
@@ -2795,12 +2801,10 @@ mail sent, `null` until the first.)
 
 #### `POST /flocks/:flock_id/alerts`
 
-**Auth:** flock: manage
+**Auth:** flock: alert
 
 Same body/response shape as the pigeon-scoped `POST` above, including its `hold_secs` range check,
-with `scope: {"Flock":"<flock_id>"}` in the response. Stricter than pigeon-scoped creation: only a
-flock **manager** (personal owner, or an `owner`/`admin` org role on an org-owned flock) may create
-a flock-scoped alert, whereas any ACL'd pigeon member may create a pigeon-scoped one. Subject to the
+with `scope: {"Flock":"<flock_id>"}` in the response. Subject to the
 same account-wide alert-count entitlement as the pigeon-scoped route (see
 [Per-tier limits](#per-tier-limits)).
 
@@ -2840,17 +2844,17 @@ curl -s https://api.pidgeiot.com/flocks/<flock_id>/alerts/state \
 
 #### `PUT /alerts/:alert_id`
 
-**Auth:** alert owner
+**Auth:** flock: alert
 
 Partial update — an omitted field keeps its current value. Body:
 `capsules::AlertDefinitionUpdateRequest` (`{ name?, condition?, severity?, channel?, notes?,
 enabled? }`). An omitted `notes` keeps the stored notes; an empty string clears them. A
 `condition` replaces the stored one whole, so a `Threshold` sent without `hold_secs` goes back to
 the 60-second default, and one outside `0` to `86400` is refused with `400`.
-Gated by a direct `alert_definitions.user_id` check (whoever created the alert), regardless of
-whether it's pigeon- or flock-scoped — **not** the pigeon's ACL or the flock's ownership. The
-`enabled`-only body is also how the dashboard's list-view toggle flips an alert on/off without a
-full edit.
+An organization's alerts belong to the organization, not to who wrote them: anyone in it may
+change one, and someone who has left may not. On a personal flock only the alert's creator may.
+The `enabled`-only body is also how the dashboard's list-view toggle flips an alert on/off
+without a full edit.
 
 ```sh
 curl -s -X PUT https://api.pidgeiot.com/alerts/<alert_id> \
@@ -2861,9 +2865,9 @@ curl -s -X PUT https://api.pidgeiot.com/alerts/<alert_id> \
 
 #### `DELETE /alerts/:alert_id`
 
-**Auth:** alert owner
+**Auth:** flock: alert
 
-Same ownership gate as `PUT` above. Returns `200` with an empty body. `alert_state` rows for this
+Same gate as `PUT` above. Returns `200` with an empty body. `alert_state` rows for this
 definition cascade-delete via the table's own foreign key.
 
 ### Rules

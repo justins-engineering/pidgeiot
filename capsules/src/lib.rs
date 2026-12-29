@@ -2484,8 +2484,9 @@ impl OrgRole {
 
   /// Whether this role carries org-management rights (rename, invites,
   /// member removal, flock transfer target, owner-level pigeon rights on
-  /// org-shared pigeons). `Member` is read/telemetry-level only -- see the
-  /// permission matrix in `docs/api.md`.
+  /// org-shared pigeons). `Member` reads, sets up alerts, and changes a
+  /// pigeon's settings but not its firmware or where its telemetry goes --
+  /// see the permission matrix in `docs/api.md`.
   pub fn is_manager(&self) -> bool {
     matches!(self, OrgRole::Owner | OrgRole::Admin)
   }

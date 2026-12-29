@@ -983,11 +983,13 @@ pub async fn send_invite_email(
 // --- Flock-level authorization (the single gateway-side authz helper) ---
 
 /// The access level a gateway flock route requires. `View` is
-/// read/telemetry-level; `Manage` is mutation/administration-level. See the
-/// permission matrix in `docs/api.md`.
+/// read/telemetry-level; `Alert` makes alerts; `Manage` is
+/// mutation/administration-level. See the permission matrix in
+/// `docs/api.md`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FlockAction {
   View,
+  Alert,
   Manage,
 }
 
@@ -1000,7 +1002,7 @@ pub enum FlockAction {
 /// - `org_id IS NULL` (personal): only `flocks.user_id == caller` grants
 ///   anything, and it grants `Manage` (which implies `View`).
 /// - `org_id` set (org-owned): only the caller's role IN THAT ORG grants
-///   anything -- `owner`/`admin` grant `Manage`, `member` grants `View`.
+///   anything -- `owner`/`admin` grant `Manage`, `member` grants the rest.
 ///   `flocks.user_id` is provenance, not an access grant, once transferred.
 ///
 /// Returns a `FlockAccess` proof (`Some` = allowed at the requested level)
@@ -1043,7 +1045,7 @@ pub async fn authorize_flock(
     }
     Some(org) => match principal.org_role(&org) {
       Some(role) => match action {
-        FlockAction::View => true,
+        FlockAction::View | FlockAction::Alert => true,
         FlockAction::Manage => role.is_manager(),
       },
       None => false,

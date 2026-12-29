@@ -30,40 +30,39 @@ use crate::helpers::{
   OrgBillingState, PigeonAccess, Principal, SEEN_HEADER, STRIPE_WEBHOOK_SECRET,
   StripeCheckoutSessionRow, StripeInvoiceFailureRow, StripeWebhookEvent, TelemetryHistoryPage,
   TurnstileVerdict, WebhookAction, WebhookClaim, accept_invite, allowed_alert_recipients,
-  apply_subscription, attach_stripe_customer, authenticate_browser, backfill_owner_email,
-  bill_values_poll, build_invite_url, canonical_timezone, change_member_role, check_device_cap,
-  check_flock_alert_cap, check_ingest_fuse, check_org_cap, check_pigeon_alert_cap,
-  check_pigeon_authz, check_seat_cap, claim_webhook_event, constant_time_eq, copy_name,
-  count_billable_messages, create_checkout_session, create_customer, create_dashboard,
-  create_flock_alert, create_invite, create_organization, create_pigeon_alert,
+  apply_subscription, attach_stripe_customer, authenticate_browser, authorize_alert,
+  backfill_owner_email, bill_values_poll, build_invite_url, canonical_timezone, change_member_role,
+  check_device_cap, check_flock_alert_cap, check_ingest_fuse, check_org_cap,
+  check_pigeon_alert_cap, check_pigeon_authz, check_seat_cap, claim_webhook_event,
+  constant_time_eq, copy_name, count_billable_messages, create_checkout_session, create_customer,
+  create_dashboard, create_flock_alert, create_invite, create_organization, create_pigeon_alert,
   create_portal_session, create_user_flock, dashboard_access, delete_alert_definition,
   delete_dashboard, delete_dashboard_state, delete_flock_if_empty, delete_log_dictionary,
   delete_org_guarded, delete_pigeon_pg_db, device_surface_limit, ensure_billing_tables,
   ensure_billing_usage_tables, ensure_business_details_columns, erase_user_error_reports,
   fan_out_to_pigeons, fetch_subscription, flock_shadow_versions, get_db_client,
   get_flock_with_pigeons, get_hyperdrive_conn, get_organization, get_user_flocks,
-  grant_org_acl_via_do, ingest_error_report, insert_pigeon_pg_db, is_alert_owner,
-  is_allowed_coap_service_ip, is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev,
-  list_dashboards, list_demo_pigeon_alerts, list_flock_alert_state, list_flock_alerts,
-  list_flock_firmware, list_org_invites, list_org_members, list_pigeon_alert_state,
-  list_pigeon_alerts, list_user_organizations, load_business_details, load_dashboard,
-  load_dashboard_state, load_org_access, load_org_billing_overview, load_org_billing_state,
-  load_pigeon_holders, load_terms_assent, mark_webhook_event_processed, mint_invite_token,
-  nidd_uplink_via_do, notify_contact_submission, ops_alert_email, org_role_of, parse_seen_header,
-  pigeon_move_shares_owner, plan_business_details, proxy_binary_to_pigeon_do, proxy_to_pigeon_do,
-  proxy_websocket_to_pigeon_do, psk_lookup_via_do, query_telemetry_history_buckets_for_flock,
-  query_telemetry_history_buckets_for_pigeon, query_telemetry_history_for_flock,
-  query_telemetry_history_for_pigeon, raise_message_allowance_floor, readings_from_body,
-  record_consent_event, record_signup, record_terms_assent, remove_member,
-  reset_pigeon_alert_state, resolve_checkout_prices, resolve_dashboard_access, revoke_invite,
-  root_url, seen_header_value, seen_of, send_feedback_email, send_invite_email, send_ops_email,
-  set_seen, sha256_hex, shadow_key_list, stamp_last_seen, store_contact_submission,
-  store_dashboard_state, stored_layout, stripe_configured, sync_customer_tax_identity,
-  update_alert_definition, update_dashboard, update_organization, update_pigeon_pg_db,
-  update_pigeon_suspension_pg_db, update_shadow_pg_db, update_subscription_tier,
-  update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key, values_request,
-  verify_cf_access, verify_device_via_do, verify_turnstile, verify_webhook_signature,
-  webhook_action, write_business_details,
+  grant_org_acl_via_do, ingest_error_report, insert_pigeon_pg_db, is_allowed_coap_service_ip,
+  is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev, list_dashboards, list_demo_pigeon_alerts,
+  list_flock_alert_state, list_flock_alerts, list_flock_firmware, list_org_invites,
+  list_org_members, list_pigeon_alert_state, list_pigeon_alerts, list_user_organizations,
+  load_business_details, load_dashboard, load_dashboard_state, load_org_access,
+  load_org_billing_overview, load_org_billing_state, load_pigeon_holders, load_terms_assent,
+  mark_webhook_event_processed, mint_invite_token, nidd_uplink_via_do, notify_contact_submission,
+  ops_alert_email, org_role_of, parse_seen_header, pigeon_move_shares_owner, plan_business_details,
+  proxy_binary_to_pigeon_do, proxy_to_pigeon_do, proxy_websocket_to_pigeon_do, psk_lookup_via_do,
+  query_telemetry_history_buckets_for_flock, query_telemetry_history_buckets_for_pigeon,
+  query_telemetry_history_for_flock, query_telemetry_history_for_pigeon,
+  raise_message_allowance_floor, readings_from_body, record_consent_event, record_signup,
+  record_terms_assent, remove_member, reset_pigeon_alert_state, resolve_checkout_prices,
+  resolve_dashboard_access, revoke_invite, root_url, seen_header_value, seen_of,
+  send_feedback_email, send_invite_email, send_ops_email, set_seen, sha256_hex, shadow_key_list,
+  stamp_last_seen, store_contact_submission, store_dashboard_state, stored_layout,
+  stripe_configured, sync_customer_tax_identity, update_alert_definition, update_dashboard,
+  update_organization, update_pigeon_pg_db, update_pigeon_suspension_pg_db, update_shadow_pg_db,
+  update_subscription_tier, update_telemetry_endpoint_pg_db, upsert_acl_pg_db, values_limit_key,
+  values_request, verify_cf_access, verify_device_via_do, verify_turnstile,
+  verify_webhook_signature, webhook_action, write_business_details,
 };
 use crate::queue::TelemetryMessage;
 use capsules::consent::{ConsentSource, TermsAssentStatus};
@@ -430,7 +429,7 @@ async fn rule_flock_access(
     return Err(Response::error("Flock ID cannot be empty or invalid", 400).unwrap());
   }
   let refusal = match action {
-    FlockAction::View => "Forbidden: You do not have access to this flock",
+    FlockAction::View | FlockAction::Alert => "Forbidden: You do not have access to this flock",
     FlockAction::Manage => "Forbidden: Only flock managers can change its rules",
   };
   let access = match authorize_flock(client, flock_id, principal, action).await {
@@ -3151,7 +3150,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       // reachable split is a DO row that says suspended while Postgres
       // still evaluates: a hold the dashboard shows and alert mail
       // contradicts, which is what prompts the retry that converges it.
-      // A resume therefore clears Postgres first, behind the DO's owner
+      // A resume therefore clears Postgres first, behind the DO's access
       // check since the ACL lives only there; a suspend stamps the DO
       // first and mirrors after.
       if !payload.suspended {
@@ -3165,7 +3164,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &principal.user_id,
           principal.org_roles_header(),
           &obj_id,
-          "/authz/owner",
+          "/authz/check",
         )
         .await?;
         if probe.status_code() >= 400 {
@@ -4415,9 +4414,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     // vs. flock) is implied by which of the two create/list route pairs
     // was hit, never trusted from the request body -- see
     // capsules::AlertDefinitionCreateRequest's doc comment. Update/delete
-    // are flat `/alerts/:alert_id` routes gated by `is_alert_owner` (a
-    // direct `alert_definitions.user_id` check), since an alert's owner is
-    // unambiguous regardless of its scope.
+    // are flat `/alerts/:alert_id` routes gated by `authorize_alert`, which
+    // reads the scope off the stored alert.
     .post_async(
       "/pigeons/:pigeon_id/alerts",
       |mut req, ctx: RouteContext<()>| async move {
@@ -4605,7 +4603,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &client,
           &flock_id,
           &principal,
-          crate::helpers::FlockAction::Manage,
+          crate::helpers::FlockAction::Alert,
         )
         .await
         else {
@@ -4615,7 +4613,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let Some(flock_access) = owner else {
-          return Response::error("Forbidden: Only flock managers can create alerts", 403)
+          return Response::error("Forbidden: You do not have access to this flock", 403)
             .unwrap()
             .with_cors(&cors);
         };
@@ -4760,13 +4758,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       "/alerts/:alert_id",
       |mut req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
-        // Full session for verified-address channel validation.
-        let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
           return Response::error("Unauthorized", 401)
             .unwrap()
             .with_cors(&cors);
         };
-        let user_id = auth.user_id.clone();
 
         let Some(alert_id) = ctx.param("alert_id").cloned() else {
           return Response::error("Alert ID cannot be empty or invalid", 400)
@@ -4782,14 +4778,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(owner) = is_alert_owner(&client, &alert_id, &user_id).await else {
+        let Ok(access) = authorize_alert(&client, &alert_id, &principal).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
 
-        let Some(alert_access) = owner else {
-          return Response::error("Forbidden: Only the alert owner can update it", 403)
+        let Some(alert_access) = access else {
+          return Response::error("Forbidden: You cannot update this alert", 403)
             .unwrap()
             .with_cors(&cors);
         };
@@ -4797,7 +4793,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // The allowlist is the definition's own scope, so an alert moved
         // between organizations is checked against where it lives now.
         let Ok(allowed) =
-          allowed_alert_recipients(&client, alert_access.scope(), &auth.verified_emails).await
+          allowed_alert_recipients(&client, alert_access.scope(), &principal.verified_emails).await
         else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -4833,9 +4829,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       "/alerts/:alert_id",
       |req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
-        // Alert ownership is a direct user-id check (is_alert_owner) --
-        // no org involvement, so the plain session id suffices here.
-        let Ok(user_id) = require_auth(&req, &ctx.env).await else {
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
           return Response::error("Unauthorized", 401)
             .unwrap()
             .with_cors(&cors);
@@ -4849,14 +4843,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(owner) = is_alert_owner(&client, &alert_id, &user_id).await else {
+        let Ok(access) = authorize_alert(&client, &alert_id, &principal).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
 
-        let Some(alert_access) = owner else {
-          return Response::error("Forbidden: Only the alert owner can delete it", 403)
+        let Some(alert_access) = access else {
+          return Response::error("Forbidden: You cannot delete this alert", 403)
             .unwrap()
             .with_cors(&cors);
         };

@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::rules::deliverable_recipients;
 use super::timezone::{clock_for, org_timezone};
 use crate::helpers::{
-  FlockAccess, PigeonAccess, ResolvedReading, get_db_client, missing_schema_objects, root_url,
+  FlockAccess, PigeonAccess, Principal, ResolvedReading, get_db_client, missing_schema_objects,
+  root_url,
 };
 use capsules::connection_state::{self, ConnectionState};
 use capsules::{
@@ -173,10 +174,9 @@ fn row_to_alert_state(row: &Row) -> AlertState {
   }
 }
 
-/// Proof that `is_alert_owner` already confirmed the requesting user owns
-/// this alert definition (`alert_definitions.user_id`) -- same
-/// "caller must have already checked" guard as `PigeonAccess`/`FlockAccess`,
-/// applied to alert ownership.
+/// Proof that `authorize_alert` already confirmed the requesting user may
+/// change this alert definition -- same "caller must have already checked"
+/// guard as `PigeonAccess`/`FlockAccess`.
 pub struct AlertAccess {
   alert_id: Uuid,
   scope: AlertScope,
@@ -270,48 +270,54 @@ pub async fn allowed_alert_recipients(
   Ok(allowed)
 }
 
-/// Ownership check backing `PUT`/`DELETE /alerts/:alert_id` -- an alert
-/// definition's owner is whoever created it (`alert_definitions.user_id`),
-/// regardless of whether it's pigeon- or flock-scoped, so this is a single
-/// direct check rather than re-resolving pigeon ACL or flock ownership.
-pub async fn is_alert_owner(
+/// Authorizes `PUT`/`DELETE /alerts/:alert_id`. An organization's alerts follow the organization,
+/// so one outlives the member who wrote it and ends their hold on it. Outside one, an alert is its
+/// creator's. `None` is a refusal, an unknown alert included.
+pub async fn authorize_alert(
   client: &Client,
   alert_id_str: &str,
-  user_id_str: &str,
+  principal: &Principal,
 ) -> Result<Option<AlertAccess>> {
   ensure_alert_tables(client).await?;
 
-  let alert_uuid = Uuid::parse_str(alert_id_str)
+  let alert_id = Uuid::parse_str(alert_id_str)
     .map_err(|e| Error::RustError(format!("Invalid alert_id format: {e}")))?;
-  let user_uuid = Uuid::parse_str(user_id_str)
-    .map_err(|e| Error::RustError(format!("Invalid X-User-Id format: {e}")))?;
 
   let row = client
     .query_typed_opt(
-      "SELECT flock_id, pigeon_id FROM alert_definitions WHERE id = $1 AND user_id = $2;",
-      &[(&alert_uuid, Type::UUID), (&user_uuid, Type::UUID)],
+      "SELECT ad.user_id::text AS creator, ad.flock_id, ad.pigeon_id, f.org_id
+       FROM alert_definitions ad
+       LEFT JOIN pigeons p ON p.id = ad.pigeon_id
+       JOIN flocks f ON f.id = COALESCE(ad.flock_id, p.flock_id)
+       WHERE ad.id = $1;",
+      &[(&alert_id, Type::UUID)],
     )
     .await
     .map_err(|e| {
-      console_error!("Alert ownership check query error: {e}");
+      console_error!("Alert authorization query error: {e}");
       Error::RustError("Internal Server Error".into())
     })?;
+  let Some(row) = row else {
+    return Ok(None);
+  };
 
-  Ok(row.map(|row| {
-    let flock_id: Option<Uuid> = row.get("flock_id");
-    let pigeon_id: Option<String> = row.get("pigeon_id");
-    // The table's own CHECK constraint guarantees exactly one is set; the
-    // empty-pigeon fallback mirrors `AlertDefinitionRow`'s conversion.
-    let scope = match (pigeon_id, flock_id) {
-      (Some(id), _) => AlertScope::Pigeon(id),
-      (None, Some(id)) => AlertScope::Flock(id),
-      (None, None) => AlertScope::Pigeon(String::new()),
-    };
-    AlertAccess {
-      alert_id: alert_uuid,
-      scope,
-    }
-  }))
+  let org_id: Option<Uuid> = row.get("org_id");
+  let allowed = match org_id {
+    None => row.get::<_, &str>("creator") == principal.user_id,
+    Some(org) => principal.org_role(&org).is_some(),
+  };
+  if !allowed {
+    return Ok(None);
+  }
+
+  // The table's own CHECK constraint guarantees exactly one is set; the
+  // empty-pigeon fallback mirrors `AlertDefinitionRow`'s conversion.
+  let scope = match (row.get("pigeon_id"), row.get("flock_id")) {
+    (Some(id), _) => AlertScope::Pigeon(id),
+    (None, Some(id)) => AlertScope::Flock(id),
+    (None, None) => AlertScope::Pigeon(String::new()),
+  };
+  Ok(Some(AlertAccess { alert_id, scope }))
 }
 
 /// Creates a pigeon-scoped alert definition. Takes a `PigeonAccess` proof
