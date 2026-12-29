@@ -1,0 +1,25 @@
+[package]
+name = "api-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "support"
+path = "../support/api/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "api"
+path = "main.rs"
+
+# Never add dovecote, fancier or capsules: a test must not judge the product with its own code.
+[dependencies]
+postgres = "0.19"
+# Without its default features, which start processes and pick random seeds.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+rstest = "0.29"
+# `float_roundtrip` reads a long decimal back to the same number it was written from.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+ureq = { version = "3.6", default-features = false }

@@ -3,7 +3,10 @@ members = [
   "dovecote",
   "fancier",
   "capsules",
+  "tests/api",
 ]
+# The API tests need the test stack, so a bare `cargo test` leaves them out.
+default-members = ["dovecote", "fancier", "capsules"]
 resolver = "3"
 
 [workspace.dependencies]
