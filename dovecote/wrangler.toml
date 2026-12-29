@@ -747,3 +747,102 @@ localConnectionString = "postgres://kratos:secret@127.0.0.1:5432/dovecote?sslmod
 [[env.dev.routes]]
 pattern = "127.0.0.1"
 custom_domain = true
+
+# The local test stack (scripts/test), never deployed. Every address is local: scripts/test reads
+# this block and refuses to start otherwise. Its own ports, so it can run beside `--env dev`.
+[env.test.triggers]
+crons = ["*/5 * * * *"]
+
+[env.test.vars]
+KRATOS_BROWSER_URL = "http://127.0.0.1:14433"
+ROOT_URL = "http://localhost:14455"
+DEVICE_API_HOST = "127.0.0.1:18787"
+# The hand-written stub, tests/support/stripe-stub.mjs. Unset would mean the real Stripe.
+STRIPE_API_BASE = "http://127.0.0.1:14242"
+GREPTIMEDB_ENDPOINT = "http://127.0.0.1:14000"
+COAP_DEVICE_HOST = "127.0.0.1"
+COAP_SERVICE_ALLOWED_IPS = "127.0.0.1,::1"
+MQTT_DEVICE_HOST = ""
+DEMO_PIGEON_IDS = ""
+# Both empty, which keeps Verizon off: its address is a constant that no setting can redirect.
+THINGSPACE_CALLBACK_ALLOWED_IPS = ""
+NIDD_ALLOWED_ORG_IDS = ""
+THINGSPACE_LOGIN_EPOCH = "1"
+
+[[env.test.send_email]]
+name = "EMAIL"
+
+[env.test.durable_objects]
+bindings = [
+  { name = "PIGEONS", class_name = "Pigeons" },
+  { name = "THINGSPACE", class_name = "ThingSpaceSession" },
+]
+
+[[env.test.r2_buckets]]
+binding = "FIRMWARE_BUCKET"
+bucket_name = "pidgeiot-firmware-test"
+
+# Limits set high, so that tests and fuzz rules running side by side do not meet them. The periods
+# stay production's, because the product's Retry-After headers state them.
+[[env.test.ratelimits]]
+name = "ERROR_INGEST_LIMITER"
+namespace_id = "1025"
+simple = { limit = 3000, period = 60 }
+
+[[env.test.ratelimits]]
+name = "CONTACT_LIMITER"
+namespace_id = "1026"
+simple = { limit = 3000, period = 60 }
+
+[[env.test.ratelimits]]
+name = "FEEDBACK_LIMITER"
+namespace_id = "1027"
+simple = { limit = 3000, period = 60 }
+
+[[env.test.ratelimits]]
+name = "DEVICE_SHADOW_LIMITER"
+namespace_id = "1028"
+simple = { limit = 3000, period = 60 }
+
+[[env.test.ratelimits]]
+name = "DEVICE_VALUES_LIMITER"
+namespace_id = "1029"
+simple = { limit = 3000, period = 60 }
+
+[[env.test.ratelimits]]
+name = "DEVICE_FIRMWARE_LIMITER"
+namespace_id = "1030"
+simple = { limit = 1000, period = 10 }
+
+[[env.test.ratelimits]]
+name = "DEVICE_AUTH_FAIL_LIMITER"
+namespace_id = "1031"
+simple = { limit = 3000, period = 60 }
+
+# Bound here though dev has none: without it telemetry takes a direct path production never uses.
+[[env.test.queues.producers]]
+queue = "pidgeiot-telemetry-test"
+binding = "TELEMETRY_QUEUE"
+
+[[env.test.queues.consumers]]
+queue = "pidgeiot-telemetry-test"
+max_batch_timeout = 1
+
+[[env.test.queues.producers]]
+queue = "pidgeiot-flock-config-test"
+binding = "FLOCK_CONFIG_QUEUE"
+
+[[env.test.queues.consumers]]
+queue = "pidgeiot-flock-config-test"
+max_retries = 10
+max_batch_timeout = 1
+
+# No localConnectionString: the password is made per run, and scripts/test passes the string in
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_YugabyteDB.
+[[env.test.hyperdrive]]
+binding = "YugabyteDB"
+id = ""
+
+[[env.test.routes]]
+pattern = "127.0.0.1"
+custom_domain = true
