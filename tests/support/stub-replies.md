@@ -40,6 +40,11 @@ then it says only what the documentation says. The date is that of the proof.
 - It ignores `Idempotency-Key`: Stripe answers a repeated key with the first reply, the stub does
   the work again.
 - Prices are made up: each is 10 dollars a month, and a checkout session states no total.
+- Any lookup key gets a price, a misspelled one too; Stripe returns only prices that exist. A
+  billing test checks the keys the backend sent, through `GET /_stub/requests`.
+- It cannot keep a queued reply for `GET /v1/prices` or `GET /v1/billing/meters/{id}` to one test:
+  these requests hold no organization or customer id, so another test's request can take the reply.
+  A test that queues one runs alone.
 - It checks few parameters and ignores one it does not know in a `POST` body. The recorded request
   shows what was sent. An unknown query parameter gets a 501.
 - Nobody can pay on its checkout page. A test stores the subscription with
