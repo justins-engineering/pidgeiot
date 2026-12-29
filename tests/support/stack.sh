@@ -491,8 +491,8 @@ for name in sys.argv[2:]:
       file.seek(0)
       file.write(text)
       file.truncate()
-  except OSError as error:
-    print(f"scripts/test: {error}", file=sys.stderr)
+  except OSError:
+    pass  # check_logs names the file.
 ' "$SECRET_PATTERN"
 }
 
