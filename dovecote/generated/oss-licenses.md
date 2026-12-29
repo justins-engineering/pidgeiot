@@ -715,7 +715,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ````
 
-**Used by:** [curve25519-dalek 4.1.3](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek)
+**Used by:** [curve25519-dalek 4.1.4](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek)
 
 
 </details>
