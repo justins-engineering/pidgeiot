@@ -39,6 +39,14 @@ SECRETS = (
 )
 SECRET_PREFIX = "test-stack-"
 
+# A dotted name or address, a name with a port, or an IPv6 address. One word alone could be
+# anything, so it does not count.
+BARE_HOST = re.compile(
+  r"(//)?(\S+@)?"
+  r"(\[[\da-fA-F:.]+\](:\d*)?|[\w-]+(\.[\w-]+)+\.?(:\d*)?|[\w-]+:\d+)([/?#].*)?"
+  r"|[\da-fA-F]*:[\da-fA-F.]*:[\da-fA-F:.]*"
+)
+
 faults = []
 
 
@@ -106,7 +114,12 @@ def check_routes(where, block):
 def check_unlisted(where, names, listed):
   """Guards an address that nobody has added to the lists above yet."""
   for key, value in names.items():
-    if key not in listed and "://" in str(value) and not is_local(value):
+    if key in listed:
+      continue
+    # A value can hold several, in a list or with commas between.
+    parts = re.split(r"[\s,'\"]+", str(value))
+    hosts = [part for part in parts if BARE_HOST.fullmatch(part)]
+    if ("://" in str(value) and not is_local(value)) or not all(map(is_local, hosts)):
       faults.append(f"{where}: {key} is not a local address")
 
 
@@ -135,8 +148,8 @@ def check_backend(path):
     if names.get(key) and not is_local(names[key]):
       faults.append(f"{where}: {key} is not a local address")
   for key in EMPTY:
-    if names.get(key):
-      faults.append(f"{where}: {key} must be empty")
+    if names.get(key) != "":
+      faults.append(f"{where}: {key} must be there and empty")
   for key in ABSENT:
     if key in names:
       faults.append(f"{where}: {key} must not be there")
