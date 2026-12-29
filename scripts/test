@@ -17,7 +17,7 @@ What to run: a file such as tests/api/device_shadow.rs or tests/pages/flocks.spe
 with a line (flocks.spec.js:12) if need be, or a part of a Rust test's name.
 
 Exit code: 0 all passed, 1 a test failed or was skipped under tests/, 2 wrong usage or nothing ran,
-3 the test stack did not start.
+3 the test stack did not start, or a secret of the run could not be taken out of a log.
 USAGE
 }
 
@@ -186,6 +186,7 @@ run_level() {
   # A test left out is a test that did not pass.
   if [ "$LEVEL" != unit ] && [ "$SKIPPED" -gt 0 ]; then mark 1; fi
   if [ -n "$last" ] || [ "$RESULT" -ne 0 ]; then stop_started; fi
+  redact_logs || true
   report_level
   [ "$RESULT" -eq 0 ] || exit "$RESULT"
 }
@@ -217,6 +218,8 @@ finish() {
     cat "$RUN/report.txt" 2>/dev/null
     echo "Logs: $RUN"
   fi
+  # Last, so that it stands below a report that may say "passed".
+  (check_logs) || code=3
   exit "$code"
 }
 

@@ -155,6 +155,9 @@ check_images() {
   [ -z "$strangers" ] || die 3 "infra/docker-compose.yml does not use this image: $strangers"
 }
 
+# Every secret of a run has this form, so one search finds them all.
+SECRET_PATTERN='test-stack-[0-9a-f]{48}'
+
 new_secret() {
   local random
   random=$(openssl rand -hex 24) || die 3 'openssl could not make a secret'
@@ -286,7 +289,9 @@ same_sum() {
 start_process() {
   local part=$1 folder=$2 pid
   shift 2
-  (cd "$folder" && exec setsid "$@") </dev/null >"$STATE/logs/$part.log" 2>&1 9>&- &
+  : >"$STATE/logs/$part.log"
+  # Appending, so that the process writes on at the right place after redact_logs shortens the file.
+  (cd "$folder" && exec setsid "$@") </dev/null >>"$STATE/logs/$part.log" 2>&1 9>&- &
   pid=$!
   echo "$part $pid $(start_time "$pid")" >>"$STATE/pids"
 }
@@ -462,10 +467,51 @@ start_stack() {
   unlock
 }
 
+# The folders whose files a failed run on GitHub hands to anyone: the logs and this run's own.
+log_folders() {
+  local folder
+  for folder in "$STATE/logs" "${RUN:-}"; do
+    if [ -n "$folder" ] && [ -d "$folder" ]; then echo "$folder"; fi
+  done
+}
+
+# Kratos logs the header that carries the hook secret. The files are changed in place, because a
+# part that stays up still writes to its own.
+redact_logs() {
+  local folders
+  mapfile -t folders < <(log_folders)
+  [ ${#folders[@]} -gt 0 ] || return 0
+  { LC_ALL=C grep -rlZE "$SECRET_PATTERN" "${folders[@]}" || true; } |
+    xargs -0r python3 -I -c '
+import re, sys
+for name in sys.argv[2:]:
+  try:
+    with open(name, "r+b") as file:
+      text = re.sub(sys.argv[1].encode(), b"test-stack-REDACTED", file.read())
+      file.seek(0)
+      file.write(text)
+      file.truncate()
+  except OSError as error:
+    print(f"scripts/test: {error}", file=sys.stderr)
+' "$SECRET_PATTERN"
+}
+
+check_logs() {
+  local folders found status=0
+  redact_logs || true
+  mapfile -t folders < <(log_folders)
+  [ ${#folders[@]} -gt 0 ] || return 0
+  found=$(LC_ALL=C grep -rlE "$SECRET_PATTERN" "${folders[@]}") || status=$?
+  [ -z "$found" ] || die 3 "a secret of the run is still in: $found"
+  # 1 is "not found". Anything else means that a file could not be read.
+  [ "$status" -eq 1 ] || die 3 'the logs could not be searched for a secret of the run'
+}
+
 # A container's log goes with it, so it is copied out first.
 save_log() {
   if is_container "$1" && [ -d "$STATE/logs" ]; then
     compose logs --no-color --no-log-prefix "$1" >"$STATE/logs/$1.log" 2>&1 || true
+    redact_logs || true
   fi
 }
 
@@ -489,6 +535,7 @@ stop_part() {
     kill -KILL -- "-$pid" 2>/dev/null || true
   fi
   [ ! -f "$STATE/pids" ] || sed -i "/^$part /d" "$STATE/pids"
+  redact_logs || true
 }
 
 # Takes everything down and forgets it, but for the logs and the built dashboard.
@@ -545,6 +592,7 @@ take_down() {
   check_owner
   remove_stack
   check_ports_free
+  check_logs
   unlock
 }
 
