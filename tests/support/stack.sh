@@ -113,8 +113,8 @@ check_owner() {
     die 3 'docker does not answer'
   while read -r folder; do
     if [ -n "$folder" ] && [ "$folder" != "$ROOT/infra" ]; then
-      die 3 "the test stack of ${folder%/infra} is there, on port ${PORTS[postgresd]} and up;" \
-        'take it down from that checkout first'
+      die 3 "the test stack of ${folder%/infra} is there and holds port ${PORTS[postgresd]}" \
+        'and others; take it down from that checkout first'
     fi
   done <<<"$folders"
 }
@@ -173,6 +173,8 @@ write_settings() {
     umask 077
     mkdir -p "$STATE/logs"
     chmod 700 "$STATE"
+    # A log of the stack before this one would mislead.
+    rm -f "$STATE/logs/"*
     cat >"$STATE/env" <<SETTINGS
 export TEST_API_URL=http://127.0.0.1:18787
 export TEST_DASHBOARD_URL=http://localhost:14455

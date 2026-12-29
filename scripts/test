@@ -112,7 +112,7 @@ run_playwright() {
     jq -r '.stats | "\(.expected) \(.unexpected + .flaky) \(.skipped)"' "$json"
   )
   add_counts "$passed" "$failed" "$skipped"
-  jq -r --arg folder "tests/$project/" '.. | objects | select(has("specs")) | .specs[]
+  jq -r '.. | objects | select(has("specs")) | .specs[]
     | "\([.tests[].results[].duration] | add // 0 | round)\t\(.file)  \(.title)"' "$json" |
     sed "s#\t#&tests/#" >>"$TIMES"
   if [ $((passed + failed + skipped)) -eq 0 ] &&
@@ -259,7 +259,11 @@ main() {
   if [ "$level" = up ]; then
     start_stack
     STARTED=()
-    echo "The test stack is up, started in $STACK_SECONDS s"
+    if [ "$STACK_SECONDS" -eq 0 ]; then
+      echo 'The test stack was up already'
+    else
+      echo "The test stack is up, started in $STACK_SECONDS s"
+    fi
     return
   fi
 
