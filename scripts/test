@@ -256,8 +256,8 @@ main() {
   esac
 
   trap finish EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'interrupt 130' INT
+  trap 'interrupt 143' TERM
 
   if [ "$level" = up ]; then
     start_stack

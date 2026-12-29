@@ -42,6 +42,9 @@ RESTARTED=()
 # Whether this run wrote the settings files for a stack that is not up yet.
 PREPARED=
 STACK_SECONDS=0
+# Set while a started process is not on record yet, and the exit code of a signal in that moment.
+UNRECORDED=
+INTERRUPTED=
 
 # One run at a time may start or stop a part, whichever checkout it is in.
 lock() {
@@ -69,20 +72,22 @@ is_container() {
   esac
 }
 
-# The start time of a live process, which tells it from a later one with the same pid.
+# Puts the start time of a live process, which tells it from a later one with the same pid, into
+# START_TIME. It starts no program of its own, since Ctrl-C would end that one too.
 start_time() {
   local stat
-  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  START_TIME=
+  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
   # The program's name comes first, in brackets, and may hold spaces.
   read -ra stat <<<"${stat##*) }"
-  [ "${stat[0]}" != Z ] && echo "${stat[19]}"
+  [ "${stat[0]}" != Z ] && START_TIME=${stat[19]}
 }
 
 live_pid() {
   local part pid started
   [ -f "$STATE/pids" ] || return 1
   while read -r part pid started _; do
-    if [ "$part" = "$1" ] && [ "$(start_time "$pid")" = "$started" ]; then
+    if [ "$part" = "$1" ] && start_time "$pid" && [ "$START_TIME" = "$started" ]; then
       echo "$pid"
       return
     fi
@@ -96,13 +101,14 @@ live_pid() {
 # while any of the session lives. So the rest is still ours after the leader has gone, unless the
 # number has a new owner or the machine has started again since.
 session_pids() {
-  local part pid started boot now
+  local part pid started boot this_boot
   [ -f "$STATE/pids" ] || return 0
+  read -r this_boot <"$BOOT_ID"
   while read -r part pid started boot; do
-    [ "$part" = "$1" ] && [ "$boot" = "$(cat "$BOOT_ID")" ] || continue
-    now=$(start_time "$pid" || true)
-    if [ -z "$now" ] || [ "$now" = "$started" ]; then
-      ps -o pid=,stat= -s "$pid" | awk '$2 !~ /^Z/ { print $1 }'
+    [ "$part" = "$1" ] && [ "$boot" = "$this_boot" ] || continue
+    if ! start_time "$pid" || [ "$START_TIME" = "$started" ]; then
+      # The pid too: until setsid has run, the process is still in the session of its parent.
+      ps -o pid=,stat= -s "$pid" -p "$pid" | awk '$2 !~ /^Z/ { print $1 }'
     fi
   done <"$STATE/pids"
 }
@@ -304,15 +310,29 @@ same_sum() {
   [ "$2" = "$(cat "$ROOT/target/test-stack-$1.sum" 2>/dev/null)" ]
 }
 
+# Handles a signal. Ending the run before a new process is on record would leave that one behind.
+interrupt() {
+  if [ -n "$UNRECORDED" ]; then
+    INTERRUPTED=$1
+  else
+    exit "$1"
+  fi
+}
+
 # Its own session, so its pid is also its group's and Ctrl-C does not reach it.
 start_process() {
-  local part=$1 folder=$2 pid
+  local part=$1 folder=$2 pid boot
   shift 2
+  read -r boot <"$BOOT_ID"
+  UNRECORDED=yes
   : >"$STATE/logs/$part.log"
   # Appending, so that the process writes on at the right place after redact_logs shortens the file.
   (cd "$folder" && exec setsid "$@") </dev/null >>"$STATE/logs/$part.log" 2>&1 9>&- &
   pid=$!
-  echo "$part $pid $(start_time "$pid") $(cat "$BOOT_ID")" >>"$STATE/pids"
+  start_time "$pid" || true
+  echo "$part $pid ${START_TIME:-gone} $boot" >>"$STATE/pids"
+  UNRECORDED=
+  [ -z "$INTERRUPTED" ] || exit "$INTERRUPTED"
 }
 
 # The switches stop wrangler's own calls to outside hosts.
