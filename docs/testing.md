@@ -1,0 +1,140 @@
+# Testing policy
+
+The rules every test of `dovecote`, `fancier` and `capsules` follows, and every change to them.
+This file is the only copy. The words in bold are defined in `GLOSSARY.md` under Testing.
+
+## The three levels
+
+- **Unit test:** calls one product function directly. It reaches no database, network or outside
+  service. Unit tests live inside each product crate.
+- **Integration test:** goes through one entry point of the running product: one route, or one
+  dashboard page against the backend. Fast.
+- **System test:** follows a whole customer path across the whole product, from sign-up. Slow. Run
+  before a deploy. An "end-to-end test" is a system test.
+
+Integration and system tests live in their own crate, which does not depend on `dovecote`,
+`fancier` or `capsules`. A test there that uses a product type does not compile. Browser tests
+are JavaScript under Playwright.
+
+## The independent check rule
+
+1. The expected value never comes from the product's code. It is written out in the test, or
+   worked out by the test's own code or an outside tool (openssl, jq, psql) from what the test
+   sent. No imported constant, and a round trip alone is not a test. The fault is called a
+   **circular check**.
+2. Integration and system tests reach the product only through an entry point a customer or a
+   device uses (a route, a page, a mail), or by their own SQL against the store. A response is
+   read as raw JSON. Reading a write back through a public route is allowed.
+3. Test helpers for set-up and tear-down live with the tests, are written apart from the product
+   and are never copied from it.
+4. A system test sets up through the customer's own routes. An integration test generally uses
+   shared data the helpers made once for the run, and a test that needs otherwise says why.
+5. Everyday tests use mocks and stubs and reach no outside service. A named few **live checks**
+   hit a real service's test mode, on request or on a slow schedule. A stub replays what a live
+   check recorded, and a stub with no recording behind it is marked unproven.
+6. Unit tests written from now on follow line 1.
+7. A schema derived from `capsules` may generate requests for a fuzzer but never judges a
+   response.
+8. The product carries no test-only route or hook that a test checks through. Waiting on the
+   app's ready flag is not a check and is fine.
+9. The running product carries no switch that shifts its clock. A unit test passes the time in as
+   an argument. An integration test ages its data with its own SQL. Billing time uses Stripe's
+   test clocks in a live check.
+
+| | Allowed | Forbidden |
+|---|---|---|
+| Integration test at the API | Sends a shadow with brightness 40 as the owner, reads the device's shadow route with the run's token, finds 40 in the raw JSON. | Parses the reply with a `capsules` type, or makes the token with dovecote's signer. |
+| Integration test in a browser | On the shared account, opens the billing page and finds the text "Builder" in the plan pill, inside its card. | Takes the expected label from fancier's own label function, or builds the address with fancier's route printer. |
+
+## Test first
+
+1. In a build workflow one agent writes the test from the request and the public surface alone,
+   without the planned change. Another writes the code and may not edit that test. A small change
+   made in one session may have one author, if the test is written and seen to fail before the
+   code is touched.
+2. The test writer's report quotes the failing output. The failing line is the test's own
+   assertion, or the missing route or function when the thing does not exist yet. A connection
+   error or a set-up failure does not count.
+3. Before a merge a checker runs the new test against the code without the change and sees it
+   fail, then with the change and sees it pass. The test and its code land in one commit.
+4. A test comes first when a change alters what a customer or a device sees, sends or has stored:
+   a new route or page, a changed response, a change to what is stored or billed, a change to how
+   a page behaves, and every defect fix. For a defect the first step is a test that shows the
+   fault.
+5. A refactor, a dependency update, formatting, comments and docs need no new test, but the whole
+   suite passes before and after. Wording on a public page needs no test.
+6. Only the owner grants a skip, one change at a time. When something is down the fix may go
+   first on his word, and the test that shows the fault is written before the task is closed.
+7. A new test becomes fixed at its **test handover**, when its writer passes it on with the failing
+   output and a sentence or two on what it demands. Before that the writer may change it freely.
+
+## Retries
+
+1. A **retry** is one edit to the product's code made to fix a failing test, plus one run of that
+   test on the local machine.
+2. Nothing is pushed until the failing test passes locally. A CI failure on something that passed
+   locally comes back to the local machine and starts its own count.
+3. Three retries per failing test. The count follows the test across agents and workflows.
+4. Nobody changes a failing test: no edit to the assertion or the expected value, no skip, delete
+   or rename, no widened tolerance or timeout, no change to the data it sends. A test believed
+   wrong goes to the owner with the reason, uses no retry, and changes only on his word.
+5. After the third failed retry the work stops on its own branch as it stood. Nothing is merged,
+   pushed or deployed and no edit is undone. The report holds the test's name and failing output,
+   the three edits and why each was tried, the suspected cause and one recommended next step.
+6. A **rerun** is not a retry. One rerun with no edit is allowed. A test that fails again is a
+   real failure and the count starts. A test that then passes is an **unsteady test** and is named
+   in the report. The test runner has no automatic rerun.
+7. A fault found in code whose tests pass gets its own failing test first, then its own count. It
+   is not fixed in passing. Three such faults in one piece of work stop the work.
+
+## What enforces it
+
+- The test crate's dependency list keeps product code out of integration and system tests.
+- Every code change starts from one saved build workflow with these steps fixed in it: read the
+  retry record; the test writer writes the test and hands it over; the workflow records a
+  checksum of each handed-over test file; the coder makes the test pass in three retries at
+  most; the checker sees the test fail without the change and pass with it, compares the
+  checksums and runs the whole suite; a short report follows. Work in which a handed-over test
+  changed is refused, even when every test passes.
+- The retry record is kept outside this repository and is written by the workflow, not by the
+  agent making the fix.
+
+The build workflow and the test crate do not exist yet. Until they do, a session follows these
+steps by hand.
+
+## The backfill
+
+Tests for what already exists are written in this order. Each new test is written fresh, by the
+rules above.
+
+| | What | Level |
+|---|---|---|
+| 1 | The path a paying customer walks: sign up, pay, create a pigeon, the device reports and reads its shadow, the dashboard shows it, a shadow change reaches the device | system |
+| 2 | Device routes: token refresh and everything under `/device/` | integration, API |
+| 3 | Billing routes, the Stripe webhook and business details | integration, API |
+| 4 | Firmware routes and the step that assigns an image to a pigeon | integration, API |
+| 5 | Internal routes | integration, API |
+| 6 | Signed-in pages and the sign-in, invite and error pages | integration, browser |
+| 7 | Pigeons and flocks | integration, API |
+| 8 | Organizations, terms, members and invites | integration, API |
+| 9 | Alerts | integration, API |
+| 10 | Rules | integration, API |
+| 11 | Dashboards and saved dashboard state | integration, API |
+| 12 | Public forms, the demo routes, the well-known files | integration, API |
+| 13 | Public pages, each only checked to load | integration, browser |
+
+- From step 3 on, a mutation run judges each group's tests when they are written, and the gaps
+  are filled before the next group. Fuzzing is aimed first at routes that take input from a
+  device or the open internet.
+- Old tests that call a product function against a real database fit neither level. They are
+  replaced as their group is reached. An old test is removed only in the change that adds its
+  replacement.
+- A circular unit test found on the way is rewritten with its expected value written out, or
+  removed if an integration test now covers it.
+- `scripts/nidd-synthetic.sh` keeps running until the backfill has covered its routes.
+
+## Not decided yet
+
+The command that runs each level, what runs before a merge and before a deploy, the stub for each
+outside service and its live checks, how the fuzzer learns the routes, what a mutant is judged
+by, and whether a page test checks layout.
