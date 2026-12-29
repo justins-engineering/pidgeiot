@@ -1,0 +1,97 @@
+//! Plain blocking HTTP that keeps a reply as the raw text it was.
+
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use serde_json::Value;
+use ureq::Agent;
+use ureq::http::Request;
+
+use crate::stack;
+
+static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+  Agent::config_builder()
+    .http_status_as_error(false)
+    .max_redirects(0)
+    // The default takes a proxy from the environment, which would carry requests off the machine.
+    .proxy(None)
+    .timeout_global(Some(Duration::from_secs(30)))
+    // Reusing a connection the server has closed meanwhile would fail a request that is fine.
+    .max_idle_age(Duration::from_secs(1))
+    .build()
+    .into()
+});
+
+/// What came back, unread. It has no `Debug`, because a reply can hold a token.
+pub struct Reply {
+  /// The HTTP status.
+  pub status: u16,
+  /// The body as it arrived.
+  pub text: String,
+  /// The `Set-Cookie` headers.
+  pub set_cookies: Vec<String>,
+  /// The method and the path, for messages. A query can hold a secret and is left out.
+  request: String,
+}
+
+impl Reply {
+  /// The body as raw JSON.
+  pub fn json(&self) -> Value {
+    serde_json::from_str(&self.text).unwrap_or_else(|_| {
+      panic!(
+        "{} answered {} with a body that is not JSON",
+        self.request, self.status
+      )
+    })
+  }
+
+  /// Stops a set-up step that was not answered with the status its documentation gives.
+  pub fn expect_status(self, status: u16) -> Self {
+    assert_eq!(self.status, status, "the status of {}", self.request);
+    self
+  }
+}
+
+/// Sends one request, and stops the test if its host is not this machine.
+///
+/// A `body` goes as JSON. Without one the request is sent empty.
+pub fn send(method: &str, address: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Reply {
+  let uri = stack::refuse_unless_local("the address of a request", address);
+  let request = format!("{method} {}", uri.path());
+
+  let mut builder = Request::builder().method(method).uri(uri);
+  for (name, value) in headers {
+    builder = builder.header(*name, *value);
+  }
+  let result = match body {
+    Some(json) => {
+      let built = builder
+        .header("Content-Type", "application/json")
+        .body(json.to_string());
+      AGENT.run(built.expect("the headers of a request are valid"))
+    }
+    None => AGENT.run(
+      builder
+        .body(())
+        .expect("the headers of a request are valid"),
+    ),
+  };
+
+  let mut response = result.unwrap_or_else(|error| panic!("{request} got no answer: {error}"));
+  let set_cookies = response
+    .headers()
+    .get_all("Set-Cookie")
+    .iter()
+    .filter_map(|value| value.to_str().ok().map(str::to_owned))
+    .collect();
+  let text = response
+    .body_mut()
+    .read_to_string()
+    .unwrap_or_else(|error| panic!("{request} broke off its answer: {error}"));
+  Reply {
+    status: response.status().as_u16(),
+    text,
+    set_cookies,
+    request,
+  }
+}
