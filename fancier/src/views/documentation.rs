@@ -171,19 +171,24 @@ pub fn DocumentationPage() -> Element {
           div {
             h3 { class: "text-xl font-bold mb-2", "One organization per customer" }
             p { class: "text-base-content/70 leading-relaxed mb-4",
-              "A small shop serving several customers can give each one an organization of its own:"
+              "If you serve several customers, each one can have an organization of its own, which it owns and pays for:"
             }
             ol { class: "space-y-2 text-base-content/70 leading-relaxed list-decimal ml-5 mb-4",
               li {
-                "Create the customer's organization on the Organizations page and choose its plan. Billing belongs to an organization, so each customer has its own plan and its own bill. An account can own one organization on the free tier; each further one needs a paid plan."
+                "The customer signs up, creates its organization on the Organizations page, and chooses a plan. Billing belongs to an organization, so each customer has its own plan and its own bill. An account can own one organization on the free tier, and each further one needs a paid plan. The free tier's one seat is the customer's, so inviting you needs Builder or above."
               }
               li {
-                "Create the customer's flocks, register their devices as pigeons, and move the flocks into the organization with Transfer to org."
+                "The customer invites you by email as an admin, so you can register devices, manage firmware, and move flocks into the organization."
               }
               li {
-                "Invite the customer's people by email: member for someone who watches devices and edits their config, admin for someone who will register devices or manage billing. The free tier's one seat is yours, so inviting anyone needs Builder or above."
+                "You create the customer's flocks, register their devices as pigeons, and move the flocks into the organization with Transfer to org. From then on, your access to them comes from the organization."
               }
-              li { "Keep yourself an owner, so you can still look after the devices." }
+              li {
+                "The customer invites its own people: member for someone who watches devices and edits their config, admin for someone who registers devices or manages billing."
+              }
+              li {
+                "When your work is done, the customer removes you or you leave. The flocks, the devices, and their history stay with the organization."
+              }
             }
             p { class: "text-base-content/70 leading-relaxed",
               "Each organization sees only its own flocks, so one customer never sees another's devices, while your own Flocks and Dashboard pages show the flocks of every organization you belong to. There is no parent account above the organizations: each one is set up and billed on its own. See "
