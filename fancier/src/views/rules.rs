@@ -1317,7 +1317,7 @@ pub fn RuleView(flock_id: Uuid, rule_id: Uuid) -> Element {
                           busy: busy(),
                           open_versions,
                           note: versions_note,
-                          on_deploy: move |version| deploy(version),
+                          on_deploy: deploy,
                         }
                       }
                     }
@@ -1350,7 +1350,7 @@ pub fn RuleView(flock_id: Uuid, rule_id: Uuid) -> Element {
                         busy: busy(),
                         open_versions,
                         note: versions_note,
-                        on_deploy: move |version| deploy(version),
+                        on_deploy: deploy,
                       }
                     }
                   }

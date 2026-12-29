@@ -64,7 +64,7 @@ pub fn OrgView(org_id: Uuid) -> Element {
       .and_then(|s| s.identity.map(|i| i.id))
       .and_then(|id| Uuid::parse_str(&id).ok())
   });
-  let me: Option<Uuid> = me_resource.read().clone().flatten();
+  let me: Option<Uuid> = (*me_resource.read()).flatten();
 
   let detail = detail_state.read().clone();
 
