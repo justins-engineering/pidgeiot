@@ -179,7 +179,11 @@ pub fn format_invite_email(invite: &InviteEmail<'_>, clock: Clock<'_>) -> EmailM
     (None, Some(email)) => Some(email),
     (None, None) => None,
   };
-  let role = invite.role.as_str();
+  let role = invite.role.label();
+  let standing = match invite.role {
+    OrgRole::Viewer => "with view-only access".to_string(),
+    _ => format!("as {} {role}", article(role)),
+  };
   let expires = clock.minutes(invite.expires_at);
 
   let who = match &inviter {
@@ -193,23 +197,17 @@ pub fn format_invite_email(invite: &InviteEmail<'_>, clock: Clock<'_>) -> EmailM
 
   let doc = Document {
     subject: format!("[PidgeIoT] Invitation to join {org}"),
-    preheader: format!(
-      "{who} invited you to join {org} as {} {role}.",
-      article(role)
-    ),
+    preheader: format!("{who} invited you to join {org} {standing}."),
     chip: Some(Chip {
       label: "Invitation",
       tone: Tone::Brand,
     }),
     title: format!("Join {org} on PidgeIoT"),
     lead: vec![
+      format!("{who} has invited you to join the organization {org} {standing}."),
       format!(
-        "{who} has invited you to join the organization {org} as {} {role}.",
-        article(role)
-      ),
-      format!(
-        "As {} {role} you can {}.",
-        article(role),
+        "{} you can {}.",
+        capitalize(&standing),
         role_powers(&invite.role)
       ),
     ],
@@ -1180,6 +1178,27 @@ mod tests {
       assert!(part.contains("https://pidgeiot.com/invite?token=Q3VyaW91cyBiaXJk-x_Y"));
       assert!(part.contains("If you weren"));
       assert!(part.contains("ask Ana Ruiz (ana@example.com) to send a new one"));
+    }
+  }
+
+  #[test]
+  fn a_view_only_invite_says_so() {
+    let message = format_invite_email(
+      &InviteEmail {
+        role: OrgRole::Viewer,
+        ..invite(Some("Ana Ruiz"), None, "Acme Sensors")
+      },
+      Clock::utc(),
+    );
+    for part in [&message.text, &message.html] {
+      for line in [
+        "Ana Ruiz has invited you to join the organization Acme Sensors with view-only access.",
+        "With view-only access you can view the organization",
+        "View-only",
+      ] {
+        assert!(part.contains(line), "{part}");
+      }
+      assert!(!part.to_lowercase().contains("viewer"), "{part}");
     }
   }
 
