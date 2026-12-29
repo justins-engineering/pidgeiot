@@ -16,7 +16,9 @@ pub fn fuzz<S: Strategy>(strategy: &S, rule: impl Fn(S::Value) -> TestCaseResult
 /// Turns the two variables into proptest's settings.
 pub fn settings(cases: Option<&str>, seed: Option<&str>) -> Config {
   let cases = cases.map_or(64, |text| {
-    text.parse().expect("TEST_FUZZ_CASES must be a whole number")
+    text
+      .parse()
+      .expect("TEST_FUZZ_CASES must be a whole number")
   });
   assert!(cases > 0, "TEST_FUZZ_CASES is 0, which would check nothing");
   let rng_seed = match seed {
