@@ -733,8 +733,7 @@ pub async fn check_telemetry_alerts_batch(
 
   let rows = client
     .query_typed(
-      &format!(
-        "SELECT ad.id, ad.user_id, ad.flock_id, ad.pigeon_id, ad.name,
+      "SELECT ad.id, ad.user_id, ad.flock_id, ad.pigeon_id, ad.name,
                 ad.condition::text AS condition, ad.severity,
                 ad.channel::text AS channel, ad.notes, ad.enabled, ad.created_at,
                 ad.updated_at
@@ -742,8 +741,7 @@ pub async fn check_telemetry_alerts_batch(
          LEFT JOIN pigeons p ON p.id = $1
          WHERE ad.enabled = true
            AND p.suspended_at IS NULL
-           AND (ad.pigeon_id = $1 OR (ad.flock_id IS NOT NULL AND ad.flock_id = p.flock_id));"
-      ),
+           AND (ad.pigeon_id = $1 OR (ad.flock_id IS NOT NULL AND ad.flock_id = p.flock_id));",
       &[(&pigeon_id, Type::TEXT)],
     )
     .await
