@@ -111,6 +111,25 @@ a product type does not compile. No saved product data is kept in the repository
 7. A fault found in code whose tests pass gets its own failing test first, then its own count. It
    is not fixed in passing. Three such faults in one piece of work stop the work.
 
+## Mutation testing
+
+A mutation run makes one small change to the product's code at a time and runs the unit tests. A
+change no test notices has survived. Mutation testing is for the unit tests: it finds the ones
+that agree with the code or check nothing. Fuzzing is what tests the API.
+
+1. A mutant is judged by the unit tests only, in `dovecote`, `capsules` and `fancier`.
+2. A survivor in code a unit test runs means that test is too weak or circular. The test is
+   rewritten with its expected value written out, or the survivor is set aside with a one-line
+   reason. The set-asides go to the owner, who can overturn any.
+3. A survivor in code no unit test runs is listed and needs no action. That code is the
+   integration tests' job.
+4. Only the code in question is mutated: a group's code at the backfill, and the changed lines
+   for an ordinary change.
+5. For an ordinary change it runs once, locally, in the checker's step before a merge. It does
+   not run in CI or on a schedule.
+6. No percentage is a goal.
+7. The run's copy of the tree lives outside the repository and holds no ignored file.
+
 ## What enforces it
 
 - The test crate's dependency list keeps product code out of integration and system tests.
@@ -147,9 +166,9 @@ rules above.
 | 12 | Public forms, the demo routes, the well-known files | integration, API |
 | 13 | Public pages, each only checked to load | integration, browser |
 
-- From step 3 on, a mutation run judges each group's tests when they are written, and the gaps
-  are filled before the next group. Fuzzing is aimed first at routes that take input from a
-  device or the open internet.
+- From step 3 on, each group's routes are fuzzed once its integration tests are written, first
+  the routes that take input from a device or the open internet, and a mutation run judges the
+  unit tests of the group's code.
 - Old tests that call a product function against a real database fit neither level. They are
   replaced as their group is reached. An old test is removed only in the change that adds its
   replacement.
@@ -160,5 +179,4 @@ rules above.
 ## Not decided yet
 
 The command that runs each level, what runs before a merge and before a deploy, the stub for each
-outside service and its live checks, how the fuzzer learns the routes, and what a mutant is
-judged by.
+outside service and its live checks, and how the fuzzer learns the routes.
