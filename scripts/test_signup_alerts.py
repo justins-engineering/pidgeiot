@@ -5,9 +5,11 @@
 
 Skips without the dev dovecote on loopback. The secret checks need `KRATOS_HOOK_SECRET` in
 `dovecote/.dev.vars`. With `OPS_ALERT_EMAIL` there too, each run queues two signup alerts, reads
-them back from the dev Postgres container and sends six feedback mails.
+them back from the dev Postgres container, empties `feedback_hours` there and sends about 70
+feedback mails, which wrangler writes to files.
 """
 
+import glob
 import json
 import os
 import subprocess
@@ -48,15 +50,39 @@ def signup(email="alert-check@example.com"):
   return {"identity_id": str(uuid.uuid4()), "email": email}
 
 
-def queued_flag(identity_id):
-  """The flag `signup_events` holds for an account, read from the dev Postgres itself."""
+def sql(query):
+  """Runs a statement in the dev Postgres itself."""
   service = "label=com.docker.compose.service=postgresd"
   found = subprocess.run(["docker", "ps", "-qf", service],
                          capture_output=True, check=True, text=True)
-  query = f"SELECT coalesce(flag, 'none') FROM signup_events WHERE identity_id = '{identity_id}'"
   psql = ["docker", "exec", found.stdout.split()[0], "psql", "-U", "kratos", "-d", "dovecote",
           "-Atc", query]
   return subprocess.run(psql, capture_output=True, check=True, text=True).stdout.strip()
+
+
+def queued_flag(identity_id):
+  """The flag `signup_events` holds for an account."""
+  return sql("SELECT coalesce(flag, 'none') FROM signup_events "
+             f"WHERE identity_id = '{identity_id}'")
+
+
+def mailed_since(start, text):
+  """How many mails wrangler wrote from `start` on hold `text`."""
+  paths = glob.glob(os.path.join(ROOT, "dovecote", ".wrangler", "tmp", "email", "**", "*.txt"),
+                    recursive=True)
+  mails = 0
+  for path in paths:
+    if os.path.getmtime(path) >= start:
+      with open(path, encoding="utf-8") as mail:
+        mails += text in mail.read()
+  return mails
+
+
+def post_from_anywhere(message):
+  """Posts feedback from an address nobody has used, and returns the status."""
+  run = uuid.uuid4().hex
+  address = {"CF-Connecting-IP": f"2001:db8:{run[:4]}:{run[4:8]}::1"}
+  return call("POST", "/feedback", {"message": message, "page_context": "/"}, address)[0]
 
 
 def setUpModule():
@@ -109,6 +135,41 @@ class SignupHook(unittest.TestCase):
 
 
 class Feedback(unittest.TestCase):
+  def setUp(self):
+    self.empty_hours()
+    self.addCleanup(self.empty_hours)
+
+  def empty_hours(self):
+    # The table is absent until dovecote's first feedback post on an older dev database.
+    if dev_var("OPS_ALERT_EMAIL") and sql("SELECT to_regclass('feedback_hours')"):
+      sql("DELETE FROM feedback_hours")
+
+  def fill_the_hour(self):
+    if not dev_var("OPS_ALERT_EMAIL"):
+      self.skipTest("dovecote/.dev.vars holds no OPS_ALERT_EMAIL, so no feedback is counted")
+    # The posts must share one clock hour.
+    left = 3600 - time.time() % 3600
+    if left < 60:
+      time.sleep(left + 1)
+    answers = [post_from_anywhere("fill the hour") for _ in range(33)]
+    self.assertEqual(answers, [202] * 30 + [503] * 3)
+
+  def test_an_hour_takes_thirty_posts_from_everyone_together(self):
+    start = time.time()
+    self.fill_the_hour()
+    self.assertEqual(mailed_since(start, "fill the hour"), 30)
+    self.assertEqual(mailed_since(start, "mailed 30 feedback posts this hour"), 1)
+    sql("UPDATE feedback_hours SET hour = hour - interval '1 hour'")
+    self.assertEqual(post_from_anywhere("next hour"), 202)
+
+  def test_a_failed_count_lets_a_post_through(self):
+    self.fill_the_hour()
+    sql("ALTER TABLE feedback_hours RENAME TO feedback_hours_away")
+    try:
+      self.assertEqual(post_from_anywhere("no count"), 202)
+    finally:
+      sql("ALTER TABLE feedback_hours_away RENAME TO feedback_hours")
+
   def test_one_address_is_limited(self):
     post = {"message": "limit check", "page_context": "/"}
     # `wrangler dev` believes this header, which Cloudflare sets itself in production. New
@@ -116,8 +177,6 @@ class Feedback(unittest.TestCase):
     run = uuid.uuid4().hex
     one, other = ({"CF-Connecting-IP": f"2001:db8:{run[i:i + 4]}:{run[i + 4:i + 8]}::1"}
                   for i in (0, 8))
-    # Each run spends 6 of the hour's 30 posts where OPS_ALERT_EMAIL is set. Past them the
-    # answer is 503 until the next hour.
     # The dev limiter's windows start on the minute, and the posts must share one.
     left = 60 - time.time() % 60
     if left < 10:
