@@ -75,6 +75,9 @@ _Avoid_: Retry
 A test that fails and then passes on a rerun.
 _Avoid_: Flaky test, intermittent test
 
+**Regression test**:
+A test that pins a fault which once got through, with the input that showed it written out.
+
 **Test first**:
 The rule that a test showing the wanted behaviour is written and seen to fail before the code
 that makes it pass.

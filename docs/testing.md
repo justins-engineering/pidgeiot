@@ -111,6 +111,34 @@ a product type does not compile. No saved product data is kept in the repository
 7. A fault found in code whose tests pass gets its own failing test first, then its own count. It
    is not fixed in passing. Three such faults in one piece of work stop the work.
 
+## Fuzzing
+
+Fuzzing is the machine check at the API. It is done with rules: a rule is a generator of inputs
+for a route plus a statement of what must hold for every input. The rules live in `tests/api`
+and use proptest.
+
+Every route:
+
+1. No crash: no input makes the backend answer with a 5xx.
+2. No reach across: a device's token works only for its own pigeon, a signed-in user acts only
+   inside their own organization, and a caller with no session or token is refused.
+3. A refusal changes nothing: after a refused request, what is stored is what was stored before.
+
+Device routes, billing routes and routes open to the internet, as well:
+
+4. What was accepted is what is kept: it reads back exactly as the test sent it.
+5. What is counted is what was sent: the messages billed and the usage shown equal what the test
+   sent, worked out by the test's own arithmetic.
+
+- An input that breaks a rule is cut down to the smallest one that still fails and written out as
+  a plain, named integration test. That is a **regression test**. Seed files are not kept.
+- The short run goes with the integration tests on every change: the same 64 inputs per rule,
+  from a fixed seed, so it cannot fail for a reason unrelated to the change.
+- The long run is weekly and local: 10,000 new inputs per rule, one hour at most.
+- The local stack for tests runs under its own `test` environment in `dovecote/wrangler.toml`,
+  with the rate limits set high. One test per limiter proves it still refuses.
+- Requests are sent one at a time. Two requests racing each other are not covered.
+
 ## Mutation testing
 
 A mutation run makes one small change to the product's code at a time and runs the unit tests. A
@@ -179,4 +207,4 @@ rules above.
 ## Not decided yet
 
 The command that runs each level, what runs before a merge and before a deploy, the stub for each
-outside service and its live checks, and how the fuzzer learns the routes.
+outside service and its live checks.
