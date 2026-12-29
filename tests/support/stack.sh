@@ -351,10 +351,11 @@ install_packages() {
 # Git ignores this file, and fancier does not compile without it.
 make_stylesheet() {
   [ ! -f "$ROOT/fancier/assets/styling/main.css" ] || return 0
+  # Joined, because "set -e" does not hold on the left of "||".
   (
-    cd "$ROOT/fancier"
-    bun install --frozen-lockfile
-    bunx @tailwindcss/cli -i ./assets/tailwind.css -o ./assets/styling/main.css
+    cd "$ROOT/fancier" &&
+      bun install --frozen-lockfile &&
+      bunx @tailwindcss/cli -i ./assets/tailwind.css -o ./assets/styling/main.css
   ) || die 3 'the stylesheet of the dashboard could not be made'
 }
 
