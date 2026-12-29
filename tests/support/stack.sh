@@ -108,7 +108,8 @@ session_pids() {
     [ "$part" = "$1" ] && [ "$boot" = "$this_boot" ] || continue
     if ! start_time "$pid" || [ "$START_TIME" = "$started" ]; then
       # The pid too: until setsid has run, the process is still in the session of its parent.
-      ps -o pid=,stat= -s "$pid" -p "$pid" | awk '$2 !~ /^Z/ { print $1 }'
+      # Finding none is a failure to ps, and must not hide the lines that follow.
+      { ps -o pid=,stat= -s "$pid" -p "$pid" || true; } | awk '$2 !~ /^Z/ { print $1 }'
     fi
   done <"$STATE/pids"
 }
@@ -334,6 +335,8 @@ interrupt() {
 start_process() {
   local part=$1 folder=$2 pid boot
   shift 2
+  # What an earlier start left of the part goes first, since its record goes too.
+  stop_part "$part"
   read -r boot <"$BOOT_ID"
   UNRECORDED=yes
   : >"$STATE/logs/$part.log"
