@@ -6,6 +6,8 @@ TOOLS=$ROOT/target/test-tools
 PAGES=$ROOT/target/dx/fancier/release/web/public
 LOCK=${XDG_RUNTIME_DIR:-/tmp}/pidgeiot-test-stack.lock
 
+BOOT_ID=/proc/sys/kernel/random/boot_id
+
 # In the order they start.
 PARTS=(postgresd kratos mailslurper greptimedb stub backend dashboard)
 declare -A PORTS=(
@@ -79,13 +81,30 @@ start_time() {
 live_pid() {
   local part pid started
   [ -f "$STATE/pids" ] || return 1
-  while read -r part pid started; do
+  while read -r part pid started _; do
     if [ "$part" = "$1" ] && [ "$(start_time "$pid")" = "$started" ]; then
       echo "$pid"
       return
     fi
   done <"$STATE/pids"
   return 1
+}
+
+# The processes left of a part, its recorded leader or not. $1 = part.
+#
+# start_process makes the recorded pid a session, and the kernel gives that number to no new process
+# while any of the session lives. So the rest is still ours after the leader has gone, unless the
+# number has a new owner or the machine has started again since.
+session_pids() {
+  local part pid started boot now
+  [ -f "$STATE/pids" ] || return 0
+  while read -r part pid started boot; do
+    [ "$part" = "$1" ] && [ "$boot" = "$(cat "$BOOT_ID")" ] || continue
+    now=$(start_time "$pid" || true)
+    if [ -z "$now" ] || [ "$now" = "$started" ]; then
+      ps -o pid=,stat= -s "$pid" | awk '$2 !~ /^Z/ { print $1 }'
+    fi
+  done <"$STATE/pids"
 }
 
 part_up() {
@@ -293,7 +312,7 @@ start_process() {
   # Appending, so that the process writes on at the right place after redact_logs shortens the file.
   (cd "$folder" && exec setsid "$@") </dev/null >>"$STATE/logs/$part.log" 2>&1 9>&- &
   pid=$!
-  echo "$part $pid $(start_time "$pid")" >>"$STATE/pids"
+  echo "$part $pid $(start_time "$pid") $(cat "$BOOT_ID")" >>"$STATE/pids"
 }
 
 # The switches stop wrangler's own calls to outside hosts.
@@ -516,7 +535,7 @@ save_log() {
 }
 
 stop_part() {
-  local part=$1 pid
+  local part=$1 pids
   if is_container "$part"; then
     save_log "$part"
     if [ "$part" = kratos ]; then
@@ -526,13 +545,16 @@ stop_part() {
     fi
     return
   fi
-  if pid=$(live_pid "$part"); then
-    kill -TERM -- "-$pid"
+  mapfile -t pids < <(session_pids "$part")
+  if [ ${#pids[@]} -gt 0 ]; then
+    # One of them may end by itself in the meantime.
+    kill -TERM "${pids[@]}" 2>/dev/null || true
     for _ in {1..50}; do
-      kill -0 -- "-$pid" 2>/dev/null || break
+      mapfile -t pids < <(session_pids "$part")
+      [ ${#pids[@]} -gt 0 ] || break
       sleep 0.2
     done
-    kill -KILL -- "-$pid" 2>/dev/null || true
+    [ ${#pids[@]} -eq 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
   fi
   [ ! -f "$STATE/pids" ] || sed -i "/^$part /d" "$STATE/pids"
   redact_logs || true
@@ -574,7 +596,7 @@ stop_started() {
   unlock
 }
 
-# A process whose recorded parent is gone is not ours to end, but it still holds its port.
+# A process this checkout did not record is not ours to end, but it still holds its port.
 check_ports_free() {
   local part port pid held=()
   for part in "${PARTS[@]}"; do
