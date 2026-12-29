@@ -208,7 +208,7 @@ check_what() {
 # Runs on every way out, Ctrl-C included.
 finish() {
   local code=$?
-  trap '' INT TERM
+  trap '' INT TERM HUP
   set +e
   # In a subshell, so that a failure to stop cannot hide the report.
   (stop_started)
@@ -258,6 +258,8 @@ main() {
   trap finish EXIT
   trap 'interrupt 130' INT
   trap 'interrupt 143' TERM
+  # A closed terminal.
+  trap 'interrupt 129' HUP
 
   if [ "$level" = up ]; then
     start_stack
