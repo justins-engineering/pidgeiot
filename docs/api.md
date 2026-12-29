@@ -2683,19 +2683,19 @@ longer crosses at least 60 seconds after the last one that did, such as the next
 by reading and sends the same mails as its readings sent one at a time, though a mail can quote a
 later reading of the same run.
 
-`capsules::AlertChannel` is `{"Email":{"to":[]}}` (deliver to the owning flock's stored
-`owner_email`) or `{"Email":{"to":["you@example.com","oncall@example.com"]}}` — up to
+`capsules::AlertChannel` is `{"Email":{"to":[]}}` (deliver to a personal flock's stored
+`owner_email`, or to every current owner of the organization that holds the flock) or `{"Email":{"to":["you@example.com","oncall@example.com"]}}` — up to
 `capsules::MAX_ALERT_RECIPIENTS` (8) explicit addresses. **Each recipient gets its own copy** of
 the message, so a bounce for one costs only that delivery and nobody learns who else is on the
 alert; the fired/cleared transition is still decided once per (definition, pigeon), so the
 debounce fires for the whole list or for none of it.
 
 Every address has to be one the platform already ties to this account — the caller's own
-**verified** Kratos addresses, the owning flock's `owner_email`, or the stored address of a
+**verified** Kratos addresses, a personal flock's `owner_email`, or the stored address of a
 member of the organization that owns that flock. Anything else refuses the whole request with
 `400`, so open signup can't turn alert mail into an arbitrary spam relay; the same check runs
 again at send time against the flock and its organization, and drops a recipient that has since
-lost its claim. Addresses are lowercased and de-duplicated on write. For compatibility with
+lost its claim. When none is left, the mail goes where an empty list would. Addresses are lowercased and de-duplicated on write. For compatibility with
 definitions written before the list, `to` also accepts `null` or a single bare string.
 
 `notes` is free text the operator writes for whoever reads the notification — which breaker to

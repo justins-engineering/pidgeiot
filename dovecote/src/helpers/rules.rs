@@ -1228,19 +1228,19 @@ pub fn plan_record(
 }
 
 /// The send-time recipient recheck alert mail and rule mail share: the definition's own list, each
-/// address kept only while it is still the flock owner's or an organization member's, and the
-/// owner when none is left. `members` is a comma-separated list. Returns the addresses and how
+/// address kept only while it is still an owner's or an organization member's, and the owners when
+/// none is left. `owners` and `members` are comma-separated lists. Returns the addresses and how
 /// many were dropped.
 pub fn deliverable_recipients(
   to: &[String],
-  owner: Option<&str>,
+  owners: Option<&str>,
   members: Option<&str>,
 ) -> (Vec<String>, usize) {
-  let owner_only: Vec<String> = owner.iter().map(|o| (*o).to_string()).collect();
   let known = |address: &str| {
-    owner
+    owners
       .into_iter()
-      .chain(members.into_iter().flat_map(|list| list.split(',')))
+      .chain(members)
+      .flat_map(|list| list.split(','))
       .any(|known| known.trim().eq_ignore_ascii_case(address))
   };
   let kept: Vec<String> = to
@@ -1251,7 +1251,8 @@ pub fn deliverable_recipients(
     .collect();
   let refused = to.len() - kept.len();
   if kept.is_empty() {
-    (owner_only, refused)
+    let owners = owners.into_iter().flat_map(|list| list.split(','));
+    (owners.map(str::to_string).collect(), refused)
   } else {
     (kept, refused)
   }
