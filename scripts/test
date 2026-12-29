@@ -213,7 +213,10 @@ finish() {
   # In a subshell, so that a failure to stop cannot hide the report.
   (stop_started)
   if [ -n "${RUN:-}" ]; then
-    [ -z "$LEVEL" ] || echo "$LEVEL   DID NOT FINISH (exit code $code)" >>"$RUN/report.txt"
+    if [ -n "$LEVEL" ]; then
+      echo "$LEVEL   DID NOT FINISH (exit code $code)   $PASSED passed, $FAILED failed," \
+        "$SKIPPED skipped so far" >>"$RUN/report.txt"
+    fi
     echo
     cat "$RUN/report.txt" 2>/dev/null
     echo "Logs: $RUN"
