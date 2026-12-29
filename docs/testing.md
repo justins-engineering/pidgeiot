@@ -263,8 +263,8 @@ alone.
 - The retry record is kept outside this repository and is written by the workflow, not by the
   agent making the fix.
 
-The build workflow, the test crate and the scripts above do not exist yet. Until they do, a
-session follows these steps by hand.
+The build workflow and the scripts above do not exist yet. Until they do, a session follows these
+steps by hand, and runs `tests/api` as `tests/support/api.rs` says.
 
 ## The backfill
 

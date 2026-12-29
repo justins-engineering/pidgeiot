@@ -2699,11 +2699,25 @@ pub struct FlockTransferRequest {
   pub org_id: Uuid,
 }
 
-/// One entry of the internal `X-Org-Roles` header (gateway -> Durable
-/// Object): the caller's org memberships as compact JSON
-/// (`[{"id":"<uuid>","role":"owner"}]`), forwarded alongside `X-User-Id` so
-/// the DO's ACL check can match org-granted `pigeon_acl` rows without its
-/// own Postgres round trip. Internal wire shape, never exposed to clients.
+/// Whose flock a pigeon is in.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PigeonHolder {
+  Person,
+  Org(Uuid),
+}
+
+/// The internal `X-Org-Roles` header (gateway -> Durable Object), forwarded alongside
+/// `X-User-Id` so the DO's access check needs no Postgres round trip of its own. Never exposed
+/// to clients.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct OrgAccess {
+  /// `None` when Postgres did not answer or has no row for the pigeon.
+  pub holder: Option<PigeonHolder>,
+  pub roles: Vec<OrgRoleEntry>,
+}
+
+/// One of the caller's org memberships in [`OrgAccess`].
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct OrgRoleEntry {
   pub id: Uuid,

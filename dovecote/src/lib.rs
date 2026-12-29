@@ -47,9 +47,9 @@ use crate::helpers::{
   list_dashboards, list_demo_pigeon_alerts, list_flock_alert_state, list_flock_alerts,
   list_flock_firmware, list_org_invites, list_org_members, list_pigeon_alert_state,
   list_pigeon_alerts, list_user_organizations, load_business_details, load_dashboard,
-  load_dashboard_state, load_org_billing_overview, load_org_billing_state, load_org_roles,
-  load_terms_assent, mark_webhook_event_processed, mint_invite_token, nidd_uplink_via_do,
-  notify_contact_submission, ops_alert_email, org_role_of, parse_seen_header,
+  load_dashboard_state, load_org_access, load_org_billing_overview, load_org_billing_state,
+  load_pigeon_holders, load_terms_assent, mark_webhook_event_processed, mint_invite_token,
+  nidd_uplink_via_do, notify_contact_submission, ops_alert_email, org_role_of, parse_seen_header,
   pigeon_move_shares_owner, plan_business_details, proxy_binary_to_pigeon_do, proxy_to_pigeon_do,
   proxy_websocket_to_pigeon_do, psk_lookup_via_do, query_telemetry_history_buckets_for_flock,
   query_telemetry_history_buckets_for_pigeon, query_telemetry_history_for_flock,
@@ -72,7 +72,7 @@ use capsules::{
   BillingPlanChangeRequest, BillingSessionUrl, Dashboard, DashboardCreateRequest,
   DashboardUpdateRequest, FirmwareTarget, FirmwareUploadQuery, FlockConfigUpdateRequest,
   FlockCreateRequest, JsonString, MAX_DASHBOARD_STATE_BYTES, MAX_TELEMETRY_BATCH_BYTES,
-  MAX_TELEMETRY_BATCH_PIGEONS, OrgRole, OrganizationBusinessDetailsRequest,
+  MAX_TELEMETRY_BATCH_PIGEONS, OrgAccess, OrgRole, OrganizationBusinessDetailsRequest,
   OrganizationCreateRequest, OrganizationDetail, OrganizationInviteAcceptRequest,
   OrganizationInviteCreateRequest, OrganizationInviteCreated, OrganizationMemberRoleUpdateRequest,
   OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail, PigeonFlockUpdateRequest,
@@ -492,41 +492,51 @@ pub async fn require_auth(req: &Request, env: &Env) -> worker::Result<String> {
 }
 
 /// Validates the Kratos cookie AND loads the caller's org-membership set
-/// in one Postgres query (`load_org_roles`), producing the `Principal`
+/// in one Postgres query (`load_org_access`), with the holder of the pigeon
+/// a `/pigeons/:id` route names, producing the `Principal`
 /// every org-aware route forwards to Durable Objects as `X-User-Id` +
 /// `X-Org-Roles` and hands to `authorize_flock`.
 ///
 /// A failed org-membership load (PG blip, tables not migrated) degrades to
-/// an empty org set -- fail-closed for org-granted access, fail-open for
-/// personal access -- rather than failing the whole request. Pure-DO
+/// an empty org set and no known holder -- fail-closed for org-granted
+/// access, fail-open for a pigeon only its owner is listed on -- rather
+/// than failing the whole request. Pure-DO
 /// pigeon routes have no Postgres dependency otherwise; a Hyperdrive
 /// outage must not 500 a personal pigeon read that never needed Postgres.
 pub async fn require_principal(req: &Request, env: &Env) -> worker::Result<Principal> {
   let auth = require_auth_session(req, env).await?;
 
-  let org_roles = match get_db_client(env).await {
-    Ok(client) => match load_org_roles(&client, &auth.user_id).await {
-      Ok(roles) => roles,
+  let path = req.path();
+  let pigeon_id = pigeon_id_in_path(&path);
+
+  let access = match get_db_client(env).await {
+    Ok(client) => match load_org_access(&client, &auth.user_id, pigeon_id.as_deref()).await {
+      Ok(access) => access,
       Err(e) => {
         console_error!(
           "Org membership load failed for user {} (degrading to personal-only access): {e}",
           auth.user_id
         );
-        Vec::new()
+        OrgAccess::default()
       }
     },
     Err(e) => {
       console_error!("Org membership load skipped: Hyperdrive connection failed: {e}");
-      Vec::new()
+      OrgAccess::default()
     }
   };
 
-  Ok(Principal::new(
-    auth.user_id,
-    auth.email,
-    auth.verified_emails,
-    org_roles,
-  ))
+  Ok(
+    Principal::new(auth.user_id, auth.email, auth.verified_emails, access.roles)
+      .with_holder(access.holder),
+  )
+}
+
+/// The pigeon a `/pigeons/:id...` path names, in the lowercase Postgres stores: the Durable
+/// Object namespace also accepts an uppercase id.
+fn pigeon_id_in_path(path: &str) -> Option<String> {
+  let id = path.strip_prefix("/pigeons/")?.split('/').next()?;
+  Some(id.to_ascii_lowercase())
 }
 
 /// The 400 body when an owner already holds `capsules::MAX_DASHBOARDS_PER_OWNER` dashboards.
@@ -2235,11 +2245,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
       // An id the caller cannot reach is simply absent from the response (docs/api.md) -- the
       // client renders the difference as unavailable, so the reason only ever exists in the log.
+      let holders = load_pigeon_holders(&ctx.env, &pigeon_ids).await;
       let responses = fan_out_to_pigeons(
         &pigeon_namespace,
         pigeon_ids,
-        &principal.user_id,
-        principal.org_roles_header(),
+        &principal,
+        &holders,
         "/pigeon/get",
       )
       .await;
@@ -2291,11 +2302,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       };
 
+      let holders = load_pigeon_holders(&ctx.env, &request.ids).await;
       let responses = fan_out_to_pigeons(
         &pigeon_namespace,
         request.ids,
-        &principal.user_id,
-        principal.org_roles_header(),
+        &principal,
+        &holders,
         "/pigeon/telemetry/get",
       )
       .await;

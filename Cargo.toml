@@ -3,6 +3,7 @@ members = [
   "dovecote",
   "fancier",
   "capsules",
+  "tests/api",
 ]
 resolver = "3"
 

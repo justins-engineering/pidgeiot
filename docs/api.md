@@ -160,23 +160,30 @@ Every ACL row is `{ entity_id: <user UUID>, role: <string> }`. Only the literal 
 string is accepted but is currently only meaningful as "has access" (`is_authorized` doesn't
 distinguish between non-owner roles). A pigeon's creator is inserted as `"owner"` automatically
 on creation. Routes below are marked **owner** (must hold the `"owner"` role) or **member**
-(any ACL row for that pigeon is enough).
+(any ACL row for that pigeon is enough). A pigeon in an organization's flock follows the caller's
+role in that organization instead, as the next part says.
 
 A request with no valid session cookie gets `401 Unauthorized`, and so does a session whose
-identity has no verified address. A valid session with no ACL row for the target pigeon gets
+identity has no verified address. A valid session with no access to the target pigeon gets
 `403 Forbidden`.
 
-**Organizations (task #12).** Alongside the per-user ACL rows, a pigeon may carry an ACL row
-whose `entity_id` is an **organization id** — that's how org-shared access works (no new
-table). After validating the session, the gateway loads the caller's org memberships in one
-Postgres query (`require_principal`, `dovecote/src/lib.rs`) and forwards them to the Durable
-Object as an internal `X-Org-Roles` header (compact JSON, `[{"id":"<org uuid>","role":"owner"}]`)
-alongside `X-User-Id`. The DO's single authorization helper
-(`objects/pigeons.rs::authorize_dashboard`) then treats the caller as the principal set
-`{user_id} ∪ {org ids}`: a per-user ACL row behaves exactly as before, and an org ACL row
-grants rights capped by the caller's role *in that org* — see the
-[permission matrix](#organizations) below. If the org-membership load fails (Postgres blip),
-the request degrades to personal-only access rather than failing.
+**Organizations (task #12).** After validating the session, the gateway loads the caller's org
+memberships and the pigeon's holder in one Postgres query (`require_principal`,
+`dovecote/src/lib.rs`) and forwards them to the Durable Object as an internal `X-Org-Roles`
+header (compact JSON,
+`{"holder":{"org":"<org uuid>"},"roles":[{"id":"<org uuid>","role":"owner"}]}`) alongside
+`X-User-Id`. The DO's single authorization helper (`objects/pigeons.rs::authorize_dashboard`)
+then answers by who holds the pigeon:
+
+- **An organization's pigeon** counts only the caller's role in that organization, as the
+  [permission matrix](#organizations) below says. The person who registered it has no rights of
+  their own, so removing them from the organization ends their access. Their ACL row stays
+  stored and opens nothing.
+- **A person's pigeon** counts its ACL rows. A row's `entity_id` can be an **organization id**,
+  and that row grants rights capped by the caller's role in that org.
+- **Holder unknown**, because Postgres did not answer or has no mirror row for the pigeon: the
+  caller's own ACL row counts only when it is the pigeon's only row. The request goes on without
+  org access rather than failing, and a pigeon that also lists someone else answers `403`.
 
 Flocks have no separate ACL table. A flock is **exactly one** of:
 
@@ -493,10 +500,10 @@ Postgres `pigeon_acl` mirror is then synced best-effort per the usual convention
 updated `capsules::Flock` (now carrying `org_id`), or `404` when the flock was deleted while
 the transfer ran.
 
-Note the flock's pre-existing per-user ACL rows are untouched — the transferring owner keeps
-any direct pigeon access they already had. Org-granted access, by contrast, lives and dies
-with the membership row: remove a member and their org-derived access goes with it, within the
-[propagation window](#organizations) that applies to every membership change.
+The flock's per-user ACL rows stay stored, but from here on only a role in the organization
+opens its pigeons, for the person who transferred it too. Remove a member and their access goes
+with them, within the [propagation window](#organizations) that applies to every membership
+change.
 
 ```sh
 curl -s -X POST https://api.pidgeiot.com/flocks/<flock_id>/transfer \
@@ -534,14 +541,13 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 Last-owner protection: an org must always retain at least one `owner` — demoting or removing
 the only owner is refused with `409`, regardless of who asks.
 
-The pigeon-side mapping, precisely: an org-shared pigeon carries a `pigeon_acl` row
-`{ entity_id: <org id>, role: "owner" }`. A caller's effective rights through that row are
-capped by their role in the org — `owner`/`admin` may exercise the row's full (owner-level)
-rights; `member` is capped at member-level. Per-user ACL rows are unaffected.
+The pigeon-side mapping, precisely: `owner`/`admin` have owner-level rights on every pigeon in
+the organization's flocks, and `member` has member-level rights. Per-user ACL rows on those
+pigeons are ignored.
 
 **A membership change takes about 75 seconds to reach authorization, not one request.** Both
 role reads on the gateway are plain `SELECT`s issued through Hyperdrive: the per-request
-principal set (`load_org_roles`) and the single-org check every `/orgs/*` route makes
+principal set (`load_org_access`) and the single-org check every `/orgs/*` route makes
 (`org_role_of`). Hyperdrive answers an identical query from its own cache for roughly a
 minute, so adding a member, removing one, and changing a role all reach the authorization
 path within about 75 seconds of the row being written, and until then the caller keeps the
@@ -1219,8 +1225,8 @@ Creates a pigeon inside a flock. Since task #12 this is gated on the **target fl
 personal flock's owner, or an org owner/admin for an org-owned flock (pre-org behavior never
 checked flock ownership at all — a latent gap this closed). A pigeon created inside an
 org-owned flock is seeded with **both** ACL rows: the creator's own `owner` row and the org's
-`owner` row (so every org member gets role-mapped access immediately, and the org's access
-survives the creator leaving). Body: `capsules::PigeonCreateRequest`
+`owner` row. While the organization holds the flock only a role in it counts, so the creator's
+row opens nothing. Body: `capsules::PigeonCreateRequest`
 (`{ flock_id, serial?, name?, tags?, connector, board? }`) — `connector` is one of
 `{"Https": {"endpoint": "", "token": ""}}`, `{"Coap": {"endpoint": "", "token": ""}}` or
 `{"Mqtt": {"endpoint": "", "token": ""}}`; the
@@ -1380,7 +1386,8 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id> \
 **Auth:** member
 
 Same as above plus `acl` (**only the caller's own ACL row**, not the full list — use
-`GET /pigeons/:pigeon_id/acl` for that) and `shadow`, with its config layers as
+`GET /pigeons/:pigeon_id/acl` for that — or the organization's row on an organization's pigeon)
+and `shadow`, with its config layers as
 [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) answers them. Returns
 `capsules::PigeonDetail`.
 
@@ -1643,7 +1650,7 @@ routes require the caller to already hold the `"owner"` role on this pigeon.
 **Auth:** owner
 
 Lists every ACL entry for the pigeon (`Vec<capsules::PigeonAcl>`), not just the caller's own
-row.
+row. On an organization's pigeon the list is the organization's row alone, since no other counts.
 
 ```sh
 curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/acl \
@@ -1656,7 +1663,8 @@ curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/acl \
 
 Upserts an ACL entry (insert, or update the role if `entity_id` already has one). Body:
 `capsules::PigeonAclUpdateRequest` (`{ entity_id, role }`). Returns the entry you just set as
-`capsules::PigeonAcl`.
+`capsules::PigeonAcl`. `409` on an organization's pigeon: people get access to it by joining the
+organization.
 
 ```sh
 curl -s -X POST https://api.pidgeiot.com/pigeons/<pigeon_id>/acl \
@@ -2549,7 +2557,7 @@ per-flock, because pigeons in one flock may run different builds.
 The JSON document is stored verbatim in R2 (`log-dictionaries/<pigeon_id>.json`, under the same
 bucket as firmware images); dovecote validates it parses as JSON but otherwise treats the
 schema as opaque — Zephyr's tooling and the dashboard's decoder are the consumers, not the
-backend. All three routes are **member**-gated (any ACL row on the pigeon), same bar as
+backend. All three routes are **member**-gated, same bar as
 `GET /pigeons/:pigeon_id/logs`.
 
 **Upload only a sanitized dictionary.** `database_gen.py` collects the image's whole static
@@ -5016,7 +5024,8 @@ Every request/response shape above is defined in `capsules/src/lib.rs`:
   `OrganizationDetail`, `OrganizationInvite`, `OrganizationInviteCreated`,
   `OrganizationCreateRequest`, `OrganizationRenameRequest`,
   `OrganizationMemberRoleUpdateRequest`, `OrganizationInviteCreateRequest`,
-  `OrganizationInviteAcceptRequest`, `OrgRoleEntry` (internal `X-Org-Roles` header entry)
+  `OrganizationInviteAcceptRequest`, `OrgAccess`, `PigeonHolder` and `OrgRoleEntry` (the
+  internal `X-Org-Roles` header)
 - `OrganizationBusinessDetails`, `OrganizationBusinessDetailsRequest`, `TaxIdType`,
   `TaxIdStatus`, `MAX_TAX_ID_CHARS`, `MAX_BUSINESS_NAME_CHARS` — `capsules/src/tax_id.rs`,
   which also holds the shared format rules (`prepare_tax_id`, `parse_eu_vat`) and the

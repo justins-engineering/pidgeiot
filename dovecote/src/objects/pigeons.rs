@@ -21,11 +21,12 @@ use crate::queue::TelemetryMessage;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsules::{
   CoapConfig, Connector, FirmwareTarget, HttpsConfig, MAX_FIRMWARE_BYTES, MAX_LOG_CHUNK_BYTES,
-  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, Pigeon, PigeonAcl,
-  PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail, PigeonLogChunk, PigeonLogChunkRow,
-  PigeonRow, PigeonShadow, PigeonShadowReportRequest, PigeonShadowRow, PigeonShadowUpdateRequest,
-  PigeonShadowView, PigeonShadowViewRow, PigeonSuspensionRequest, PigeonUpdateRequest,
-  TelemetryEndpoint, parse_layer, unwrap_or_return_response,
+  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, OrgAccess, Pigeon,
+  PigeonAcl, PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail, PigeonHolder,
+  PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow, PigeonShadowReportRequest,
+  PigeonShadowRow, PigeonShadowUpdateRequest, PigeonShadowView, PigeonShadowViewRow,
+  PigeonSuspensionRequest, PigeonUpdateRequest, TelemetryEndpoint, parse_layer,
+  unwrap_or_return_response,
 };
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -795,15 +796,7 @@ enum AclLevel {
 /// gateway-side counterpart is `helpers/orgs.rs::authorize_flock`), so a
 /// future central-authz swap stays contained to one function.
 ///
-/// Principal set: `X-User-Id` (the Kratos identity the gateway resolved)
-/// plus every org id in the gateway-injected `X-Org-Roles` header. A
-/// `pigeon_acl` row matches when its `entity_id` equals any principal --
-/// org-shared pigeons simply carry a row whose `entity_id` IS the org id.
-///
-/// For org-matched rows the caller's role in the org caps what the row
-/// confers: `owner`/`admin` may exercise up to the row's own role,
-/// `member` is capped at member-level regardless. Full matrix in
-/// `docs/api.md`.
+/// The rule itself is `caller_rows`; the full matrix is in `docs/api.md`.
 ///
 /// Both headers are internal, gateway-set values (this DO is never
 /// internet-reachable; `proxy_to_pigeon_do` builds them from the validated
@@ -817,14 +810,6 @@ fn authorize_dashboard(
     return Err(Response::error("Request missing 'X-User-Id'", 400));
   };
 
-  let org_roles: Vec<capsules::OrgRoleEntry> = req
-    .headers()
-    .get("X-Org-Roles")
-    .ok()
-    .flatten()
-    .and_then(|raw| serde_json::from_str(&raw).ok())
-    .unwrap_or_default();
-
   let rows = pigeons
     .sql
     .exec("SELECT entity_id, role FROM pigeon_acl;", None)
@@ -834,24 +819,9 @@ fn authorize_dashboard(
 
   let user_uuid = uuid::Uuid::parse_str(&requesting_user).ok();
 
-  let allowed = rows.iter().any(|row| {
-    if Some(row.entity_id) == user_uuid {
-      // Direct per-user grant.
-      return match level {
-        AclLevel::Member => true,
-        AclLevel::Owner => row.role == "owner",
-      };
-    }
-    // Org grant: the row's entity_id must be an org the caller belongs
-    // to, and the caller's role in that org caps what the row confers.
-    let Some(entry) = org_roles.iter().find(|e| e.id == row.entity_id) else {
-      return false;
-    };
-    match level {
-      AclLevel::Member => true,
-      AclLevel::Owner => row.role == "owner" && entry.role.is_manager(),
-    }
-  });
+  let allowed = caller_rows(&rows, user_uuid, &org_access(req))
+    .iter()
+    .any(|(_, manages)| *manages || level == AclLevel::Member);
 
   if allowed {
     Ok(())
@@ -861,6 +831,59 @@ fn authorize_dashboard(
       AclLevel::Owner => Response::error("Forbidden: Only owners can modify ACL", 403),
     })
   }
+}
+
+fn org_access(req: &Request) -> OrgAccess {
+  req
+    .headers()
+    .get("X-Org-Roles")
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_default()
+}
+
+/// The row an organization holds its pigeon by, whether or not this DO has it stored.
+fn org_row(org_id: uuid::Uuid) -> PigeonAcl {
+  PigeonAcl {
+    entity_id: org_id,
+    role: "owner".to_string(),
+  }
+}
+
+/// The rows the caller reaches this pigeon through, their own first, each with whether it
+/// reaches owner level.
+///
+/// An organization's pigeon counts only the caller's role in that organization: the row of the
+/// person who registered it, or of a guest, stays stored and opens nothing. A person's pigeon
+/// counts every row. With the holder unknown a personal row counts only when it is alone, because
+/// an organization's pigeon normally carries the organization's row beside it.
+fn caller_rows(
+  rows: &[PigeonAcl],
+  user: Option<uuid::Uuid>,
+  access: &OrgAccess,
+) -> Vec<(PigeonAcl, bool)> {
+  let role_in = |org_id: uuid::Uuid| {
+    let entry = access.roles.iter().find(|e| e.id == org_id);
+    entry.map(|e| e.role)
+  };
+  if let Some(PigeonHolder::Org(org_id)) = access.holder {
+    let role = role_in(org_id);
+    return role
+      .map(|role| (org_row(org_id), role.is_manager()))
+      .into_iter()
+      .collect();
+  }
+  let own_counts = access.holder.is_some() || rows.len() == 1;
+  let own = rows
+    .iter()
+    .filter(|row| own_counts && Some(row.entity_id) == user)
+    .map(|row| (row.clone(), row.role == "owner"));
+  let through_org = rows.iter().filter_map(|row| {
+    let role = role_in(row.entity_id)?;
+    Some((row.clone(), row.role == "owner" && role.is_manager()))
+  });
+  own.chain(through_org).collect()
 }
 
 /// Thin wrappers -- all real logic lives in `authorize_dashboard`.
@@ -943,17 +966,6 @@ async fn get_detail(pigeons: &Pigeons, req: Request) -> Result<Response> {
     return Response::error("Request missing 'X-User-Id'", 400);
   };
 
-  // The caller's "own" ACL row: their per-user row when one exists, else
-  // the org row their access came through -- an org-granted caller may
-  // have no per-user row at all.
-  let org_roles: Vec<capsules::OrgRoleEntry> = req
-    .headers()
-    .get("X-Org-Roles")
-    .ok()
-    .flatten()
-    .and_then(|raw| serde_json::from_str(&raw).ok())
-    .unwrap_or_default();
-
   let rows = match pigeons
     .sql
     .exec("SELECT entity_id, role FROM pigeon_acl;", None)
@@ -972,17 +984,11 @@ async fn get_detail(pigeons: &Pigeons, req: Request) -> Result<Response> {
   };
 
   let user_uuid = uuid::Uuid::parse_str(&requesting_user).ok();
-  let acl = rows
-    .iter()
-    .find(|r| Some(r.entity_id) == user_uuid)
-    .or_else(|| {
-      rows
-        .iter()
-        .find(|r| org_roles.iter().any(|e| e.id == r.entity_id))
-    })
-    .cloned();
+  let own = caller_rows(&rows, user_uuid, &org_access(&req))
+    .into_iter()
+    .next();
 
-  let Some(acl) = acl else {
+  let Some((acl, _)) = own else {
     // Unreachable in practice: is_authorized above already matched one of
     // these same rows for this same principal set.
     console_error!("PigeonAcl lookup found no row for an authorized caller");
@@ -1678,6 +1684,13 @@ async fn get_acl(pigeons: &Pigeons, req: Request) -> Result<Response> {
 async fn update_acl(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
   unwrap_or_return_response!(is_owner(pigeons, &req));
 
+  if let Some(PigeonHolder::Org(_)) = org_access(&req).holder {
+    return Response::error(
+      "Conflict: An organization holds this Pigeon. Add people to the organization instead",
+      409,
+    );
+  }
+
   let acl = match req.json::<PigeonAclUpdateRequest>().await {
     Ok(data) => data,
     Err(e) => {
@@ -1740,6 +1753,10 @@ async fn grant_acl_internal(pigeons: &Pigeons, mut req: Request) -> Result<Respo
 
 async fn list_acl(pigeons: &Pigeons, req: Request) -> Result<Response> {
   unwrap_or_return_response!(is_owner(pigeons, &req));
+
+  if let Some(PigeonHolder::Org(org_id)) = org_access(&req).holder {
+    return Response::from_json(&[org_row(org_id)]);
+  }
 
   match pigeons
     .sql
@@ -4447,10 +4464,100 @@ fn log_downlink(
 #[cfg(test)]
 mod tests {
   use super::{
-    awaiting, build_nidd_endpoint, counts_as_contact, host_without_port, is_device_contact_path,
-    nidd_is_contact,
+    awaiting, build_nidd_endpoint, caller_rows, counts_as_contact, host_without_port,
+    is_device_contact_path, nidd_is_contact,
   };
-  use capsules::PigeonShadow;
+  use capsules::{OrgAccess, OrgRole, OrgRoleEntry, PigeonAcl, PigeonHolder, PigeonShadow};
+  use uuid::Uuid;
+
+  const PERSON: Uuid = Uuid::from_u128(1);
+  const GUEST: Uuid = Uuid::from_u128(2);
+  const ORG: Uuid = Uuid::from_u128(3);
+  const OTHER_ORG: Uuid = Uuid::from_u128(4);
+
+  fn acl(entity_id: Uuid, role: &str) -> PigeonAcl {
+    PigeonAcl {
+      entity_id,
+      role: role.to_string(),
+    }
+  }
+
+  fn access(holder: Option<PigeonHolder>, roles: &[(Uuid, OrgRole)]) -> OrgAccess {
+    let roles = roles
+      .iter()
+      .map(|(id, role)| OrgRoleEntry {
+        id: *id,
+        role: *role,
+      })
+      .collect();
+    OrgAccess { holder, roles }
+  }
+
+  #[test]
+  fn an_unknown_holder_counts_a_personal_row_only_when_it_is_alone() {
+    let unknown = access(None, &[]);
+    let alone = [acl(PERSON, "owner")];
+    assert_eq!(
+      caller_rows(&alone, Some(PERSON), &unknown),
+      [(acl(PERSON, "owner"), true)]
+    );
+    let shared = [acl(PERSON, "owner"), acl(ORG, "owner")];
+    assert_eq!(caller_rows(&shared, Some(PERSON), &unknown), []);
+  }
+
+  #[test]
+  fn an_organizations_pigeon_counts_only_a_role_in_that_organization() {
+    let holder = Some(PigeonHolder::Org(ORG));
+    let rows = [
+      acl(PERSON, "owner"),
+      acl(OTHER_ORG, "owner"),
+      acl(ORG, "owner"),
+    ];
+    let elsewhere = access(holder, &[(OTHER_ORG, OrgRole::Owner)]);
+    assert_eq!(caller_rows(&rows, Some(PERSON), &elsewhere), []);
+    let member = access(holder, &[(ORG, OrgRole::Member)]);
+    assert_eq!(
+      caller_rows(&rows, Some(PERSON), &member),
+      [(acl(ORG, "owner"), false)]
+    );
+    // The organization's own row can be missing: granting it is a separate, best-effort write.
+    let admin = access(holder, &[(ORG, OrgRole::Admin)]);
+    assert_eq!(
+      caller_rows(&[acl(PERSON, "owner")], Some(GUEST), &admin),
+      [(acl(ORG, "owner"), true)]
+    );
+  }
+
+  #[test]
+  fn a_persons_pigeon_counts_every_row_and_caps_an_organizations_by_role() {
+    let holder = Some(PigeonHolder::Person);
+    let guest = [acl(PERSON, "owner"), acl(GUEST, "member")];
+    assert_eq!(
+      caller_rows(&guest, Some(GUEST), &access(holder, &[])),
+      [(acl(GUEST, "member"), false)]
+    );
+    let lent = [
+      acl(PERSON, "owner"),
+      acl(ORG, "owner"),
+      acl(OTHER_ORG, "member"),
+    ];
+    let roles = [(ORG, OrgRole::Member), (OTHER_ORG, OrgRole::Admin)];
+    assert_eq!(
+      caller_rows(&lent, Some(GUEST), &access(holder, &roles)),
+      [
+        (acl(ORG, "owner"), false),
+        (acl(OTHER_ORG, "member"), false)
+      ]
+    );
+    assert_eq!(
+      caller_rows(
+        &lent,
+        Some(PERSON),
+        &access(holder, &[(ORG, OrgRole::Admin)])
+      ),
+      [(acl(PERSON, "owner"), true), (acl(ORG, "owner"), true)]
+    );
+  }
 
   #[test]
   fn nidd_contact_outcomes() {
