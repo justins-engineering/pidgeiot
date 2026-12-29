@@ -298,6 +298,10 @@ checksum() {
     sha256sum
 }
 
+stub_sum() {
+  checksum tests/support/stripe-stub.mjs
+}
+
 backend_sum() {
   checksum dovecote capsules Cargo.toml Cargo.lock
 }
@@ -308,6 +312,13 @@ dashboard_sum() {
 
 same_sum() {
   [ "$2" = "$(cat "$ROOT/target/test-stack-$1.sum" 2>/dev/null)" ]
+}
+
+inputs_changed() {
+  case $1 in
+  stub | backend | dashboard) ! same_sum "$1" "$("$1_sum")" ;;
+  *) return 1 ;;
+  esac
 }
 
 # Handles a signal. Ending the run before a new process is on record would leave that one behind.
@@ -396,7 +407,9 @@ start_part() {
       die 3 "$part did not start; see $STATE/logs/compose-$part.log"
     ;;
   stub)
+    sum=$(stub_sum)
     TEST_STRIPE_STUB_PORT=14242 start_process stub "$ROOT" node tests/support/stripe-stub.mjs
+    echo "$sum" >"$ROOT/target/test-stack-stub.sum"
     ;;
   backend)
     install_packages dovecote
@@ -465,7 +478,7 @@ check_kratos_ports() {
   done
 }
 
-# Starts what is not running, and restarts the backend or the dashboard if its inputs changed.
+# Starts what is not running, and restarts the stub, backend or dashboard if its inputs changed.
 start_stack() {
   local part missing=() began=$SECONDS
   lock
@@ -473,8 +486,7 @@ start_stack() {
   for part in "${PARTS[@]}"; do
     if ! part_up "$part"; then
       missing+=("$part")
-    elif { [ "$part" = backend ] && ! same_sum backend "$(backend_sum)"; } ||
-      { [ "$part" = dashboard ] && ! same_sum dashboard "$(dashboard_sum)"; }; then
+    elif inputs_changed "$part"; then
       echo "The inputs of the $part changed"
       stop_part "$part"
       missing+=("$part")
