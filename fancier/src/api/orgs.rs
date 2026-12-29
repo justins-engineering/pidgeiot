@@ -16,11 +16,11 @@
 
 use crate::api::{fetch_json, fetch_json_any_status};
 use capsules::{
-  Flock, FlockTransferRequest, OrgRole, Organization, OrganizationBusinessDetails,
+  Flock, FlockTransferRequest, OrgNotice, OrgRole, Organization, OrganizationBusinessDetails,
   OrganizationBusinessDetailsRequest, OrganizationCreateRequest, OrganizationDetail,
   OrganizationInviteAcceptRequest, OrganizationInviteCreateRequest, OrganizationInviteCreated,
   OrganizationMember, OrganizationMemberRoleUpdateRequest, OrganizationMembership,
-  OrganizationUpdateRequest,
+  OrganizationNotice, OrganizationUpdateRequest,
 };
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -113,6 +113,12 @@ pub async fn create(request: &OrganizationCreateRequest) -> Result<Organization,
 pub async fn detail(org_id: Uuid) -> Option<OrganizationDetail> {
   let response = fetch_json("GET", &format!("/orgs/{org_id}"), None).await?;
   parse(response).await
+}
+
+/// `None` as well when the answer could not be read: nothing is claimed about a plan unasked.
+pub async fn notice(org_id: Uuid) -> Option<OrgNotice> {
+  let response = fetch_json("GET", &format!("/orgs/{org_id}/notice"), None).await?;
+  parse::<OrganizationNotice>(response).await?.notice
 }
 
 pub async fn rename(org_id: Uuid, name: &str) -> Option<Organization> {

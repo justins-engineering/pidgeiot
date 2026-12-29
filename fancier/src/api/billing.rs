@@ -1,12 +1,12 @@
 //! Billing API client -- see `docs/api.md`'s "Billing" section for the
-//! wire surface and the permission split (overview is member-visible;
-//! checkout/portal are manager-only).
+//! wire surface and the permission split (overview is for owners and
+//! admins; checkout, portal and plan changes are for owners).
 //!
 //! Like orgs, nothing here is cached in `LocalSession`: the billing panel
 //! owns its data via `use_resource`, and the two session mints return a
 //! Stripe-hosted URL the caller immediately navigates the whole tab to --
 //! there is nothing to cache. `Err` carries the server's own message so
-//! the panel can show why a mint was refused (non-manager, no billing
+//! the panel can show why a mint was refused (not an owner, no billing
 //! account yet, no current-version Terms assent on file, Stripe
 //! unreachable). Every call site renders that message beside the button it
 //! came from, which is what makes the 409 readable rather than generic.

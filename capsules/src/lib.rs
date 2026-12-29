@@ -2484,6 +2484,14 @@ impl OrgRole {
     }
   }
 
+  /// What people are told the role is called.
+  pub fn label(&self) -> &'static str {
+    match self {
+      OrgRole::Viewer => "view-only",
+      named => named.as_str(),
+    }
+  }
+
   /// Whether this role carries org-management rights (rename, invites,
   /// member removal, flock transfer target, owner-level pigeon rights on
   /// org-shared pigeons). `Member` reads, sets up alerts, and changes a

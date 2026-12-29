@@ -142,7 +142,7 @@ fn OrgCard(membership: OrganizationMembership) -> Element {
         div { class: "flex items-center justify-between mt-3 text-sm",
           div {
             span { class: "font-bold", "Your role: " }
-            span { class: "badge badge-outline badge-accent", "{membership.role}" }
+            span { class: "badge badge-outline badge-accent", "{membership.role.label()}" }
           }
           span { class: "text-base-content/70",
             {

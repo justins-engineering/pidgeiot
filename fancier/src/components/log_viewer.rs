@@ -233,6 +233,8 @@ async fn refresh_logs(
 #[component]
 pub fn LogViewer(
   pigeon_id: String,
+  /// Whether the caller may store and remove the log dictionary.
+  can_change: bool,
   /// This pigeon's own `telemetry_interval` (seconds) -- same self-calibrated
   /// auto-refresh cadence `GraphCard` uses (`connection_state::
   /// poll_interval_ms`), so the log viewer and telemetry graphs on the same
@@ -403,13 +405,15 @@ pub fn LogViewer(
                 "Decoding with the uploaded log dictionary."
               }
             }
-            div { class: "grow" }
-            DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
-            button {
-              class: "btn btn-ghost btn-sm text-error",
-              title: "Remove the stored dictionary",
-              onclick: move |_| confirm_remove_dict.set(true),
-              Icon { icon: LdTrash2, width: 16, height: 16 }
+            if can_change {
+              div { class: "grow" }
+              DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
+              button {
+                class: "btn btn-ghost btn-sm text-error",
+                title: "Remove the stored dictionary",
+                onclick: move |_| confirm_remove_dict.set(true),
+                Icon { icon: LdTrash2, width: 16, height: 16 }
+              }
             }
           }
         },
@@ -417,12 +421,15 @@ pub fn LogViewer(
           Alert { variant: AlertVariant::Info, persistent: true,
             div { class: "flex flex-col gap-2",
               span {
-                "Chunks are raw Zephyr dictionary-log binary. Upload this firmware build's "
-                code { class: "text-xs", "log_dictionary.json" }
-                " (from the build directory, e.g. "
-                code { class: "text-xs", "build/zephyr/log_dictionary.json" }
-                ") to decode them right here. It must come from the exact build the device is running. "
-                "Alternatively, download raw chunks and decode offline with Zephyr's "
+                "Chunks are raw Zephyr dictionary-log binary. "
+                if can_change {
+                  "Upload this firmware build's "
+                  code { class: "text-xs", "log_dictionary.json" }
+                  " (from the build directory, e.g. "
+                  code { class: "text-xs", "build/zephyr/log_dictionary.json" }
+                  ") to decode them right here. It must come from the exact build the device is running. "
+                }
+                "To decode them offline, download the raw chunks and use Zephyr's "
                 code { class: "text-xs", "log_parser.py" }
                 " ("
                 a {
@@ -434,7 +441,9 @@ pub fn LogViewer(
                 }
                 ")."
               }
-              DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
+              if can_change {
+                DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
+              }
             }
           }
         },
@@ -442,11 +451,16 @@ pub fn LogViewer(
           Alert { variant: AlertVariant::Error, persistent: true,
             div { class: "flex flex-col gap-2",
               span {
-                "A log dictionary is stored for this pigeon, but it can't be used: {e}. Upload a replacement "
-                code { class: "text-xs", "log_dictionary.json" }
-                " from the running build."
+                "A log dictionary is stored for this pigeon, but it can't be used: {e}."
+                if can_change {
+                  " Upload a replacement "
+                  code { class: "text-xs", "log_dictionary.json" }
+                  " from the running build."
+                }
               }
-              DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
+              if can_change {
+                DictionaryUpload { pigeon_id: pigeon_id.clone(), dict_state }
+              }
             }
           }
         },

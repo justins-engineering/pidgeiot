@@ -109,6 +109,20 @@ pub mod rule_dry_run_view;
 
 pub mod rule_builder_form;
 
+/// Whether the caller can change a flock's alerts: anyone who reaches the flock but a viewer.
+pub fn can_change_flock(session: &crate::LocalSession, flock_id: uuid::Uuid) -> bool {
+  use dioxus::prelude::ReadableExt;
+  match session.flocks.read().get(&flock_id).map(|f| f.org_id) {
+    Some(None) => true,
+    Some(Some(org)) => session
+      .orgs
+      .read()
+      .get(&org)
+      .is_some_and(|m| m.role != capsules::OrgRole::Viewer),
+    None => false,
+  }
+}
+
 /// Whether the caller can manage a flock: its own personal flock, or an org flock where it is an
 /// owner or admin. dovecote makes the same check and has the last word.
 pub fn can_manage_flock(session: &crate::LocalSession, flock_id: uuid::Uuid) -> bool {

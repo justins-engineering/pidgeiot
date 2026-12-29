@@ -15,14 +15,14 @@ pub enum Viewer {
   Unread,
   /// Signed in, manages no organization and belongs to none: on the free tier.
   NoOrg,
-  /// Manages no organization but belongs to one, whose plan this page cannot know.
+  /// Owns no organization but belongs to one, whose plan this page cannot know.
   MemberOnly,
-  /// Manages exactly one organization; `overview` is `None` when it could not be read.
+  /// Owns exactly one organization; `overview` is `None` when it could not be read.
   OneOrg {
     org_id: Uuid,
     overview: Option<OrganizationBillingOverview>,
   },
-  /// Manages several, each on its own plan: the Organizations page picks one.
+  /// Owns several, each on its own plan: the Organizations page picks one.
   SeveralOrgs,
 }
 

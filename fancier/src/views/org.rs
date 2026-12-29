@@ -15,15 +15,16 @@ use crate::helpers::org_detail;
 use crate::helpers::payment_note;
 use crate::helpers::timezone::{suggested_zone, zone_options};
 use crate::helpers::{sleep_ms, url_query_param};
+use crate::models::AlertVariant;
 use crate::{Create, Route, api};
 use capsules::{
-  BillingPlan, Flock, MAX_BUSINESS_NAME_CHARS, MAX_TAX_ID_CHARS, OrgRole,
+  BillingPlan, Flock, MAX_BUSINESS_NAME_CHARS, MAX_TAX_ID_CHARS, OrgNotice, OrgRole,
   OrganizationBillingOverview, OrganizationBusinessDetails, OrganizationBusinessDetailsRequest,
   OrganizationDetail, OrganizationInviteCreated, OrganizationUpdateRequest, TaxIdStatus, TaxIdType,
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdArrowLeft, LdCopy, LdX};
+use dioxus_free_icons::icons::ld_icons::{LdArrowLeft, LdCopy, LdInfo, LdX};
 use ory_kratos_client_wasm::apis::configuration::Configuration;
 use ory_kratos_client_wasm::apis::frontend_api::to_session;
 use serde::Deserialize;
@@ -86,7 +87,7 @@ pub fn OrgView(org_id: Uuid) -> Element {
             h1 { class: "text-xl font-bold grow", "{d.organization.name}" }
             // As tall as Rename (btn-sm). Secondary, not accent: accent text is 1.25:1 on the
             // light theme's base.
-            span { class: "{LABEL_PILL} badge-secondary h-8 text-xs", "{d.caller_role}" }
+            span { class: "{LABEL_PILL} badge-secondary h-8 text-xs", "{d.caller_role.label()}" }
             if d.caller_role.is_manager() {
               button {
                 class: "btn btn-outline btn-sm",
@@ -112,12 +113,15 @@ pub fn OrgView(org_id: Uuid) -> Element {
 
       match detail {
         Some(Some(d)) => rsx! {
+          NoticeSection { org_id }
           FlocksSection { org_id }
-          MembersSection {
-            detail: d.clone(),
-            me,
-            detail_state,
-            action_error,
+          if d.caller_role != OrgRole::Viewer {
+            MembersSection {
+              detail: d.clone(),
+              me,
+              detail_state,
+              action_error,
+            }
           }
           if d.caller_role.is_manager() {
             InvitesSection {
@@ -127,10 +131,12 @@ pub fn OrgView(org_id: Uuid) -> Element {
               invite_created,
             }
           }
-          BillingSection {
-            org_id,
-            caller_role: d.caller_role,
-            action_error,
+          if d.caller_role.is_manager() {
+            BillingSection {
+              org_id,
+              caller_role: d.caller_role,
+              action_error,
+            }
           }
           TimeZoneSection {
             org_id,
@@ -138,9 +144,8 @@ pub fn OrgView(org_id: Uuid) -> Element {
             stored: d.organization.timezone.clone(),
             detail_state,
           }
-          BusinessDetailsSection {
-            org_id,
-            caller_role: d.caller_role,
+          if d.caller_role == OrgRole::Owner {
+            BusinessDetailsSection { org_id }
           }
           OrgDangerZone {
             org_id,
@@ -170,6 +175,33 @@ pub fn OrgView(org_id: Uuid) -> Element {
           created,
           on_close: move |_| invite_created.set(None),
         }
+      }
+    }
+  }
+}
+
+/// Whether the organization has run into its plan's limits, which is all that a member learns
+/// about the plan.
+#[component]
+fn NoticeSection(org_id: Uuid) -> Element {
+  let notice = use_resource(move || async move { api::orgs::notice(org_id).await });
+  let text = match notice.read().clone().flatten() {
+    Some(OrgNotice::Paused) => {
+      "This organization is paused: it has used this month's messages, and its devices' reports \
+       are refused until next month. An owner can change the plan."
+    }
+    Some(OrgNotice::AtLimit) => {
+      "This organization holds as many devices as its plan allows. An owner can change the plan."
+    }
+    None => return rsx! {},
+  };
+  rsx! {
+    section { id: "org-notice", class: "mb-10",
+      div {
+        role: "status",
+        class: "alert alert-soft {AlertVariant::Warning.theme_classes()}",
+        Icon { icon: LdInfo, title: "Notice" }
+        span { "{text}" }
       }
     }
   }
@@ -219,6 +251,21 @@ fn FlocksSection(org_id: Uuid) -> Element {
   }
 }
 
+/// The roles someone may give another person: only an owner makes an owner.
+fn offered_roles(caller_role: OrgRole) -> &'static [OrgRole] {
+  const ROLES: [OrgRole; 4] = [
+    OrgRole::Owner,
+    OrgRole::Admin,
+    OrgRole::Member,
+    OrgRole::Viewer,
+  ];
+  if caller_role == OrgRole::Owner {
+    &ROLES
+  } else {
+    &ROLES[1..]
+  }
+}
+
 #[component]
 fn MembersSection(
   detail: OrganizationDetail,
@@ -257,6 +304,9 @@ fn MembersSection(
                   let is_me = me == Some(member.user_id);
                   let member_user_id = member.user_id;
                   let member_role = member.role;
+                  // Only an owner changes, removes or makes an owner.
+                  let within_reach = caller_role == OrgRole::Owner
+                      || (caller_role.is_manager() && member_role != OrgRole::Owner);
                   rsx! {
                     tr { key: "{member_user_id}-{rows_generation}", class: "hover",
                       td {
@@ -269,9 +319,7 @@ fn MembersSection(
                         div { class: "font-mono text-xs text-base-content/50", "{member.user_id}" }
                       }
                       td {
-                        // Role changes are owner-only (docs/api.md matrix) --
-                        // everyone else sees a plain badge.
-                        if caller_role == OrgRole::Owner {
+                        if within_reach {
                           select {
                             class: "select select-bordered select-sm",
                             onchange: move |evt| async move {
@@ -290,16 +338,16 @@ fn MembersSection(
                                     }
                                 }
                             },
-                            option { value: "owner", selected: member_role == OrgRole::Owner, "owner" }
-                            option { value: "admin", selected: member_role == OrgRole::Admin, "admin" }
-                            option {
-                              value: "member",
-                              selected: member_role == OrgRole::Member,
-                              "member"
+                            for role in offered_roles(caller_role) {
+                              option {
+                                value: "{role}",
+                                selected: member_role == *role,
+                                "{role.label()}"
+                              }
                             }
                           }
                         } else {
-                          span { class: "badge badge-outline", "{member_role}" }
+                          span { class: "badge badge-outline", "{member_role.label()}" }
                         }
                       }
                       td { class: "text-sm text-base-content/70",
@@ -319,11 +367,10 @@ fn MembersSection(
                         }
                       }
                       td { class: "text-right",
-                        // Server-enforced rules (docs/api.md): managers may
-                        // remove (admins never owners), last-owner removal
-                        // always refused. Leaving is the caller acting on
-                        // themselves, so it lives in the danger zone.
-                        if !is_me && caller_role.is_manager() {
+                        // The server refuses to remove the last owner. Leaving is
+                        // the caller acting on themselves, so it lives in the
+                        // danger zone.
+                        if !is_me && within_reach {
                           button {
                             class: "btn btn-ghost btn-xs text-error",
                             onclick: {
@@ -433,22 +480,11 @@ fn InvitesSection(
             class: "select select-bordered",
             name: "role",
             onchange: move |evt| role.set(evt.value().parse().unwrap_or(OrgRole::Member)),
-            option {
-              value: "member",
-              selected: role() == OrgRole::Member,
-              "member"
-            }
-            option {
-              value: "admin",
-              selected: role() == OrgRole::Admin,
-              "admin"
-            }
-            // Inviting at owner level is itself owner-only (docs/api.md).
-            if caller_role == OrgRole::Owner {
+            for offered in offered_roles(caller_role) {
               option {
-                value: "owner",
-                selected: role() == OrgRole::Owner,
-                "owner"
+                value: "{offered}",
+                selected: role() == *offered,
+                "{offered.label()}"
               }
             }
           }
@@ -487,7 +523,7 @@ fn InvitesSection(
                       tr { class: "hover",
                         td { class: "font-semibold", "{invite.email}" }
                         td {
-                          span { class: "badge badge-outline", "{invite.role}" }
+                          span { class: "badge badge-outline", "{invite.role.label()}" }
                         }
                         td { class: "text-sm text-base-content/70",
                           {
@@ -666,7 +702,7 @@ history.replaceState(history.state, "", url);
 const PAYMENT_POLL_MS: i32 = 5_000;
 const PAYMENT_POLLS: u32 = 24;
 
-/// What the Billing section offers a manager while the org has no live subscription.
+/// What the Billing section offers an owner while the org has no live subscription.
 #[derive(Debug, PartialEq)]
 enum UnpaidOffer {
   /// Checkout for each paid plan, as before.
@@ -808,7 +844,7 @@ fn BillingPanel(
         div { class: "alert alert-success text-sm", "{notice}" }
       }
 
-      if caller_role.is_manager() {
+      if caller_role == OrgRole::Owner {
         if !o.entitled && offer == UnpaidOffer::Upgrade {
           PurchaseTermsNotice {}
         }
@@ -946,9 +982,7 @@ fn BillingPanel(
 ///
 /// Sits beside billing rather than in account settings because it belongs
 /// to the org: the org is what Stripe bills, and one person can belong to
-/// two orgs with two different registrations. Members can read it (a VAT
-/// number is on every invoice its owner issues, and a member who spots a
-/// typo should be able to say so); only managers can change it.
+/// two orgs with two different registrations. Owners alone see and change it.
 /// Asks the browser what zones it knows and which one it is in. Kept to
 /// one round trip because both answers come from the same `Intl` and are
 /// wanted at the same moment.
@@ -1101,7 +1135,7 @@ fn TimeZoneSection(
 }
 
 #[component]
-fn BusinessDetailsSection(org_id: Uuid, caller_role: OrgRole) -> Element {
+fn BusinessDetailsSection(org_id: Uuid) -> Element {
   // Fetched once; a save replaces it with the PUT response, which is the
   // one read guaranteed to show the saved registration (see the module
   // comment).
@@ -1128,7 +1162,6 @@ fn BusinessDetailsSection(org_id: Uuid, caller_role: OrgRole) -> Element {
         Some(Some(d)) => rsx! {
           BusinessDetailsPanel {
             org_id,
-            caller_role,
             details: d,
             on_saved: move |saved| details.set(Some(Some(saved))),
           }
@@ -1187,7 +1220,6 @@ fn tax_status_detail(details: &OrganizationBusinessDetails) -> Option<String> {
 #[component]
 fn BusinessDetailsPanel(
   org_id: Uuid,
-  caller_role: OrgRole,
   details: OrganizationBusinessDetails,
   on_saved: EventHandler<OrganizationBusinessDetails>,
 ) -> Element {
@@ -1200,7 +1232,6 @@ fn BusinessDetailsPanel(
 
   let (badge_class, badge_label) = tax_status_badge(details.tax_id_status);
   let status_detail = tax_status_detail(&details);
-  let editable = caller_role.is_manager();
 
   rsx! {
     div { class: "bg-base-100 border border-base-content/10 rounded-box p-4 flex flex-col gap-4",
@@ -1216,129 +1247,111 @@ fn BusinessDetailsPanel(
         p { class: "text-xs text-base-content/60", "{detail}" }
       }
 
-      if editable {
-        div { class: "flex flex-col gap-3",
-          label { class: "form-control w-full",
-            span { class: "label-text text-sm mb-1 block", "Registered business name" }
-            input {
-              class: "input input-bordered w-full",
-              r#type: "text",
-              maxlength: MAX_BUSINESS_NAME_CHARS as i64,
-              placeholder: "The legal entity on your invoices",
-              value: "{business_name}",
-              oninput: move |e| business_name.set(e.value()),
-            }
+      div { class: "flex flex-col gap-3",
+        label { class: "form-control w-full",
+          span { class: "label-text text-sm mb-1 block", "Registered business name" }
+          input {
+            class: "input input-bordered w-full",
+            r#type: "text",
+            maxlength: MAX_BUSINESS_NAME_CHARS as i64,
+            placeholder: "The legal entity on your invoices",
+            value: "{business_name}",
+            oninput: move |e| business_name.set(e.value()),
           }
+        }
 
-          div { class: "flex flex-col sm:flex-row gap-3",
-            label { class: "form-control",
-              span { class: "label-text text-sm mb-1 block", "Tax ID type" }
-              // The selection is carried by the option, not a `value` on
-              // the select: a select's attributes are applied before its
-              // options exist, so a value set at mount matches nothing and
-              // the browser falls back to the first option.
-              select {
-                class: "select select-bordered",
-                onchange: move |e| {
-                    if let Ok(parsed) = e.value().parse::<TaxIdType>() {
-                        tax_id_type.set(parsed);
-                    }
-                },
-                for kind in TaxIdType::ALL {
-                  option {
-                    value: "{kind.as_str()}",
-                    selected: *kind == tax_id_type(),
-                    "{kind.label()}"
+        div { class: "flex flex-col sm:flex-row gap-3",
+          label { class: "form-control",
+            span { class: "label-text text-sm mb-1 block", "Tax ID type" }
+            // The selection is carried by the option, not a `value` on
+            // the select: a select's attributes are applied before its
+            // options exist, so a value set at mount matches nothing and
+            // the browser falls back to the first option.
+            select {
+              class: "select select-bordered",
+              onchange: move |e| {
+                  if let Ok(parsed) = e.value().parse::<TaxIdType>() {
+                      tax_id_type.set(parsed);
                   }
+              },
+              for kind in TaxIdType::ALL {
+                option {
+                  value: "{kind.as_str()}",
+                  selected: *kind == tax_id_type(),
+                  "{kind.label()}"
                 }
               }
             }
-            label { class: "form-control grow",
-              span { class: "label-text text-sm mb-1 block", "Tax ID" }
-              input {
-                class: "input input-bordered w-full font-mono",
-                r#type: "text",
-                maxlength: MAX_TAX_ID_CHARS as i64,
-                disabled: tax_id_type() == TaxIdType::None,
-                placeholder: match tax_id_type() {
-                    TaxIdType::EuVat => "IE6388047V",
-                    TaxIdType::None => "Choose a type first",
-                    _ => "Your registration number",
-                },
-                value: "{tax_id}",
-                oninput: move |e| tax_id.set(e.value()),
-              }
-            }
           }
-
-          p { class: "text-xs text-base-content/50",
-            "EU VAT IDs are checked against the European Commission's VIES service. If VIES \
-             can't be reached, we save the ID anyway and keep checking."
-          }
-
-          if let Some(err) = error.read().as_ref() {
-            div { class: "alert alert-error text-sm", "{err}" }
-          }
-          if let Some(msg) = notice.read().as_ref() {
-            div { class: "alert alert-success text-sm", "{msg}" }
-          }
-
-          div {
-            button {
-              class: "btn btn-primary btn-sm",
-              disabled: busy(),
-              onclick: move |_| async move {
-                  busy.set(true);
-                  error.set(None);
-                  notice.set(None);
-                  let kind = tax_id_type();
-                  let request = OrganizationBusinessDetailsRequest {
-                      business_name: Some(business_name()),
-                      tax_id: if kind == TaxIdType::None { None } else { Some(tax_id()) },
-                      tax_id_type: kind,
-                  };
-                  match api::orgs::set_business_details(org_id, &request).await {
-                      Ok(saved) => {
-                          notice
-                              .set(
-                                  Some(
-                                      match saved.tax_id_status {
-                                          TaxIdStatus::Pending => {
-                                              "Saved. VIES didn't answer, so verification is still pending."
-                                                  .to_string()
-                                          }
-                                          _ => "Saved.".to_string(),
-                                      },
-                                  ),
-                              );
-                          business_name.set(saved.business_name.clone().unwrap_or_default());
-                          tax_id.set(saved.tax_id.clone().unwrap_or_default());
-                          tax_id_type.set(saved.tax_id_type);
-                          on_saved.call(saved);
-                      }
-                      Err(msg) => error.set(Some(msg)),
-                  }
-                  busy.set(false);
+          label { class: "form-control grow",
+            span { class: "label-text text-sm mb-1 block", "Tax ID" }
+            input {
+              class: "input input-bordered w-full font-mono",
+              r#type: "text",
+              maxlength: MAX_TAX_ID_CHARS as i64,
+              disabled: tax_id_type() == TaxIdType::None,
+              placeholder: match tax_id_type() {
+                  TaxIdType::EuVat => "IE6388047V",
+                  TaxIdType::None => "Choose a type first",
+                  _ => "Your registration number",
               },
-              "Save details"
+              value: "{tax_id}",
+              oninput: move |e| tax_id.set(e.value()),
             }
           }
         }
-      } else {
-        div { class: "text-sm text-base-content/70 flex flex-col gap-1",
-          div {
-            "Business name: "
-            span { class: "font-semibold",
-              "{details.business_name.clone().unwrap_or_else(|| \"not set\".to_string())}"
-            }
+
+        p { class: "text-xs text-base-content/50",
+          "EU VAT IDs are checked against the European Commission's VIES service. If VIES \
+           can't be reached, we save the ID anyway and keep checking."
+        }
+
+        if let Some(err) = error.read().as_ref() {
+          div { class: "alert alert-error text-sm", "{err}" }
+        }
+        if let Some(msg) = notice.read().as_ref() {
+          div { class: "alert alert-success text-sm", "{msg}" }
+        }
+
+        div {
+          button {
+            class: "btn btn-primary btn-sm",
+            disabled: busy(),
+            onclick: move |_| async move {
+                busy.set(true);
+                error.set(None);
+                notice.set(None);
+                let kind = tax_id_type();
+                let request = OrganizationBusinessDetailsRequest {
+                    business_name: Some(business_name()),
+                    tax_id: if kind == TaxIdType::None { None } else { Some(tax_id()) },
+                    tax_id_type: kind,
+                };
+                match api::orgs::set_business_details(org_id, &request).await {
+                    Ok(saved) => {
+                        notice
+                            .set(
+                                Some(
+                                    match saved.tax_id_status {
+                                        TaxIdStatus::Pending => {
+                                            "Saved. VIES didn't answer, so verification is still pending."
+                                                .to_string()
+                                        }
+                                        _ => "Saved.".to_string(),
+                                    },
+                                ),
+                            );
+                        business_name.set(saved.business_name.clone().unwrap_or_default());
+                        tax_id.set(saved.tax_id.clone().unwrap_or_default());
+                        tax_id_type.set(saved.tax_id_type);
+                        on_saved.call(saved);
+                    }
+                    Err(msg) => error.set(Some(msg)),
+                }
+                busy.set(false);
+            },
+            "Save details"
           }
-          div {
-            "Tax ID: "
-            span { class: "font-mono",
-              "{details.tax_id.clone().unwrap_or_else(|| \"not set\".to_string())}"
-            }
-          }
-          p { class: "text-xs text-base-content/50", "Only owners and admins can change these." }
         }
       }
     }
@@ -1376,7 +1389,7 @@ fn InviteLinkReveal(created: OrganizationInviteCreated, on_close: EventHandler<(
           }
         }
         p { class: "pt-2 text-xs text-base-content/50",
-          "Single-use, expires in 7 days. Whoever opens it and signs in joins as {created.invite.role}."
+          "Single-use, expires in 7 days. Whoever opens it and signs in joins as {created.invite.role.label()}."
         }
         div { class: "modal-action",
           button { class: "btn btn-primary", onclick: move |_| on_close.call(()), "Done" }
