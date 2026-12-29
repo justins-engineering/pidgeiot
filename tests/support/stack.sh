@@ -45,6 +45,8 @@ STACK_SECONDS=0
 # Set while a started process is not on record yet, and the exit code of a signal in that moment.
 UNRECORDED=
 INTERRUPTED=
+# Processes that a record named and that were not ours to end.
+LEFT_ALONE=()
 
 # One run at a time may start or stop a part, whichever checkout it is in.
 lock() {
@@ -95,23 +97,56 @@ live_pid() {
   return 1
 }
 
-# The processes left of a part, its recorded leader or not. $1 = part.
+# The live processes of a session, and those with that pid when $2 is "leader" too.
+live_processes() {
+  # Finding none is a failure to ps.
+  { ps -o pid=,stat= -s "$1" ${2:+-p "$1"} || true; } | awk '$2 !~ /^Z/ { print $1 }'
+}
+
+# Whether a process carries the mark that start_process gave to what this run started.
+is_marked() {
+  local run
+  [ -s "$STATE/run" ] || return 1
+  read -r run <"$STATE/run"
+  grep -qsxzF "PIDGEIOT_TEST_STACK_RUN=$run" "/proc/$1/environ"
+}
+
+# Puts what is left of a part into OURS, its recorded leader or not, and into STRANGERS what is in
+# the session on record but was not started here. $1 = part.
 #
-# start_process makes the recorded pid a session, and the kernel gives that number to no new process
-# while any of the session lives. So the rest is still ours after the leader has gone, unless the
-# number has a new owner or the machine has started again since.
-session_pids() {
-  local part pid started boot this_boot
+# start_process makes the recorded pid a session. Once all of that session has ended the number is
+# free, and a stranger may have it. So without our leader only the mark says what is ours.
+find_processes() {
+  local part pid started boot this_boot process
+  OURS=()
+  STRANGERS=()
   [ -f "$STATE/pids" ] || return 0
   read -r this_boot <"$BOOT_ID"
   while read -r part pid started boot; do
     [ "$part" = "$1" ] && [ "$boot" = "$this_boot" ] || continue
-    if ! start_time "$pid" || [ "$START_TIME" = "$started" ]; then
+    if start_time "$pid" && [ "$START_TIME" = "$started" ]; then
       # The pid too: until setsid has run, the process is still in the session of its parent.
-      # Finding none is a failure to ps, and must not hide the lines that follow.
-      { ps -o pid=,stat= -s "$pid" -p "$pid" || true; } | awk '$2 !~ /^Z/ { print $1 }'
+      mapfile -t OURS < <(live_processes "$pid" leader)
+      continue
     fi
+    for process in $(live_processes "$pid"); do
+      if is_marked "$process"; then OURS+=("$process"); else STRANGERS+=("$process"); fi
+    done
   done <"$STATE/pids"
+}
+
+# Names the processes in STRANGERS. $1 = part.
+name_strangers() {
+  local process
+  [ ${#STRANGERS[@]} -gt 0 ] || return 0
+  # A process of ours loses its mark a moment before it is gone.
+  sleep 0.2
+  for process in "${STRANGERS[@]}"; do
+    start_time "$process" || continue
+    LEFT_ALONE+=("$process")
+    echo "scripts/test: left process $process ($(ps -o comm= -p "$process" || true)) alone: it is" \
+      "in the session on record for the $1, but this stack did not start it" >&2
+  done
 }
 
 part_up() {
@@ -204,6 +239,8 @@ write_settings() {
     chmod 700 "$STATE"
     # A log of the stack before this one would mislead.
     rm -f "$STATE/logs/"*
+    # The mark of this run's processes. It is no secret.
+    cat /proc/sys/kernel/random/uuid >"$STATE/run"
     cat >"$STATE/env" <<SETTINGS
 export TEST_API_URL=http://127.0.0.1:18787
 export TEST_DASHBOARD_URL=http://localhost:14455
@@ -333,15 +370,17 @@ interrupt() {
 
 # Its own session, so its pid is also its group's and Ctrl-C does not reach it.
 start_process() {
-  local part=$1 folder=$2 pid boot
+  local part=$1 folder=$2 pid boot run
   shift 2
   # What an earlier start left of the part goes first, since its record goes too.
   stop_part "$part"
   read -r boot <"$BOOT_ID"
+  read -r run <"$STATE/run"
   UNRECORDED=yes
   : >"$STATE/logs/$part.log"
   # Appending, so that the process writes on at the right place after redact_logs shortens the file.
-  (cd "$folder" && exec setsid "$@") </dev/null >>"$STATE/logs/$part.log" 2>&1 9>&- &
+  (cd "$folder" && PIDGEIOT_TEST_STACK_RUN=$run exec setsid "$@") \
+    </dev/null >>"$STATE/logs/$part.log" 2>&1 9>&- &
   pid=$!
   start_time "$pid" || true
   echo "$part $pid ${START_TIME:-gone} $boot" >>"$STATE/pids"
@@ -571,7 +610,7 @@ save_log() {
 }
 
 stop_part() {
-  local part=$1 pids
+  local part=$1
   if is_container "$part"; then
     save_log "$part"
     if [ "$part" = kratos ]; then
@@ -581,17 +620,18 @@ stop_part() {
     fi
     return
   fi
-  mapfile -t pids < <(session_pids "$part")
-  if [ ${#pids[@]} -gt 0 ]; then
+  find_processes "$part"
+  if [ ${#OURS[@]} -gt 0 ]; then
     # One of them may end by itself in the meantime.
-    kill -TERM "${pids[@]}" 2>/dev/null || true
+    kill -TERM "${OURS[@]}" 2>/dev/null || true
     for _ in {1..50}; do
-      mapfile -t pids < <(session_pids "$part")
-      [ ${#pids[@]} -gt 0 ] || break
+      find_processes "$part"
+      [ ${#OURS[@]} -gt 0 ] || break
       sleep 0.2
     done
-    [ ${#pids[@]} -eq 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
+    [ ${#OURS[@]} -eq 0 ] || kill -KILL "${OURS[@]}" 2>/dev/null || true
   fi
+  name_strangers "$part"
   [ ! -f "$STATE/pids" ] || sed -i "/^$part /d" "$STATE/pids"
   redact_logs || true
 }
@@ -651,6 +691,8 @@ take_down() {
   remove_stack
   check_ports_free
   check_logs
+  [ ${#LEFT_ALONE[@]} -eq 0 ] ||
+    die 3 "the test stack is down, but for what was left alone: ${LEFT_ALONE[*]}"
   unlock
 }
 
