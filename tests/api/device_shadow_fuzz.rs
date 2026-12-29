@@ -3,6 +3,8 @@
 //! Each rule has a customer of its own, because it creates pigeons and the free plan stops at ten.
 
 use std::cell::Cell;
+use std::io::Write;
+use std::ops::Range;
 
 use proptest::prelude::*;
 use rstest::rstest;
@@ -12,19 +14,26 @@ use support::{Customer, Pigeon, Timed, fuzz, new_customer, new_pigeon, timed};
 /// The largest whole number JavaScript, and so the backend, holds exactly together with all below.
 const LARGEST_WHOLE: i64 = 1 << 53;
 
-/// Never a 5xx, and what was accepted reads back as it was sent.
+/// Versions as small as a real device's, which the backend has no reason to refuse.
+const SMALL_VERSIONS: Range<i64> = 0..1000;
+
+/// Never a 5xx, a report with a small version is accepted, and what was accepted reads back as it
+/// was sent.
 #[rstest]
 fn a_reported_config_reads_back_as_sent(#[from(timed)] _timed: Timed, new_customer: Customer) {
   let pigeon = new_pigeon(&new_customer);
+  let sent = Cell::new(0);
   let accepted = Cell::new(0);
 
-  fuzz(&(json_object(), whole_number()), |(config, version)| {
+  fuzz(&(json_object(), version()), |(config, version)| {
+    sent.set(sent.get() + 1);
     let report = json!({ "current_config": config, "current_version": version });
     let reply = pigeon.send("POST", "/shadow", Some(&report));
     match reply.status {
       200..=299 => accepted.set(accepted.get() + 1),
       429 => prop_assert!(false, "the rate limiter answered, so nothing was checked"),
-      400..=499 => return Ok(()),
+      // The documentation names no largest version, so only a large one may be called invalid.
+      400 | 422 if !SMALL_VERSIONS.contains(&version) => return Ok(()),
       status => prop_assert!(false, "the report was answered with {status}"),
     }
 
@@ -44,8 +53,15 @@ fn a_reported_config_reads_back_as_sent(#[from(timed)] _timed: Timed, new_custom
     Ok(())
   });
 
+  // Written straight to stderr, since the test runner hides what a passing test prints.
+  let (sent, accepted) = (sent.get(), accepted.get());
+  writeln!(
+    std::io::stderr(),
+    "{accepted} of {sent} reports were accepted and read back"
+  )
+  .expect("stderr is open");
   assert!(
-    accepted.get() > 0,
+    accepted > 0,
     "every report was refused, so nothing was read back"
   );
 }
@@ -60,7 +76,7 @@ fn a_report_with_a_wrong_token_changes_nothing(
   let neighbour = new_pigeon(&new_customer);
   let own_report = json!({ "current_config": { "brightness": 40 }, "current_version": 1 });
 
-  let input = (wrong_token(), json_object(), whole_number());
+  let input = (wrong_token(), json_object(), version());
   fuzz(&input, |(wrong, config, version)| {
     // Every input starts from the same state, so one that got through cannot fail those after it.
     let own = pigeon.send("POST", "/shadow", Some(&own_report));
@@ -131,7 +147,12 @@ fn wrong_token() -> impl Strategy<Value = WrongToken> {
   ]
 }
 
-/// Whole numbers the backend can hold exactly. Half are small, as a real version is.
+/// A reported version. Few are large, because a refused report leaves its config unchecked.
+fn version() -> impl Strategy<Value = i64> {
+  prop_oneof![7 => SMALL_VERSIONS, 1 => -LARGEST_WHOLE..=LARGEST_WHOLE]
+}
+
+/// Whole numbers the backend can hold exactly. Half are small.
 fn whole_number() -> impl Strategy<Value = i64> {
   prop_oneof![0..1000i64, -LARGEST_WHOLE..=LARGEST_WHOLE]
 }
