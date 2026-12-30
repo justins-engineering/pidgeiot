@@ -10,6 +10,7 @@ mod alert_refusals;
 mod alert_scope;
 mod alerts;
 mod batch_bad_ids;
+mod batch_holders;
 mod dashboard_access;
 mod dashboard_fuzz;
 mod dashboard_layout;
