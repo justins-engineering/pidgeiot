@@ -156,12 +156,11 @@ as an internal `X-User-Id` header — the DO never talks to Kratos itself; it ju
 against its own local **ACL table** (`pigeon_acl`, one per pigeon, living inside that pigeon's
 Durable Object — not a global table).
 
-Every ACL row is `{ entity_id: <user UUID>, role: <string> }`. Only the literal role value
-`"owner"` is special-cased server-side (`is_owner` in `objects/pigeons.rs`); any other role
-string is accepted but is currently only meaningful as "has access" (`is_authorized` doesn't
-distinguish between non-owner roles). A pigeon's creator is inserted as `"owner"` automatically
-on creation. Routes below are marked **owner** (must hold the `"owner"` role) or **member**
-(any ACL row for that pigeon is enough). A pigeon in an organization's flock follows the caller's
+Every ACL row is `{ entity_id: <user UUID>, role: <string> }`. Two role values mean something
+server-side: `"owner"` may do everything and `"viewer"` may only read. Any other string is accepted
+and means a member. A pigeon's creator is inserted as `"owner"` automatically on creation. Routes
+below are marked **owner** (must hold the `"owner"` role), **member** (any ACL row for that pigeon
+but a `"viewer"` one), or **viewer** (any ACL row). A pigeon in an organization's flock follows the caller's
 role in that organization instead, as the next part says.
 
 A request with no valid session cookie gets `401 Unauthorized`, and so does a session whose
@@ -1662,7 +1661,7 @@ curl -s -X POST https://api.pidgeiot.com/pigeons/<pigeon_id>/shell \
 
 ### ACL
 
-Roles are free-form strings; `"owner"` is the only one dovecote treats specially. Both ACL
+Roles are free-form strings, of which `"owner"` and `"viewer"` mean something to dovecote. Both ACL
 routes require the caller to already hold the `"owner"` role on this pigeon.
 
 #### `GET /pigeons/:pigeon_id/acl`

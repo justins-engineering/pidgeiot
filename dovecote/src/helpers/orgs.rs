@@ -591,6 +591,11 @@ pub async fn change_member_role(
   new_role: OrgRole,
   caller_role: OrgRole,
 ) -> Result<std::result::Result<OrganizationMember, &'static str>> {
+  const OWNERS_ONLY: &str = "Forbidden: only an owner can add or change an owner";
+  if caller_role != OrgRole::Owner && new_role == OrgRole::Owner {
+    return Ok(Err(OWNERS_ONLY));
+  }
+
   let tx = client.transaction().await.map_err(|e| {
     console_error!("Member role transaction error: {e}");
     Error::RustError("Internal Server Error".into())
@@ -612,8 +617,8 @@ pub async fn change_member_role(
     return Ok(Err("Not Found: no such member in this organization"));
   };
 
-  if caller_role != OrgRole::Owner && (current == OrgRole::Owner || new_role == OrgRole::Owner) {
-    return Ok(Err("Forbidden: only an owner can add or change an owner"));
+  if caller_role != OrgRole::Owner && current == OrgRole::Owner {
+    return Ok(Err(OWNERS_ONLY));
   }
 
   if current == OrgRole::Owner && new_role != OrgRole::Owner {
