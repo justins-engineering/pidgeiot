@@ -506,6 +506,9 @@ CREATE TABLE IF NOT EXISTS organization_activity (
 CREATE INDEX IF NOT EXISTS idx_organization_activity_org
   ON organization_activity(org_id, at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_organization_activity_at ON organization_activity(at);
+-- The one that drops invited people's addresses after 7 days.
+CREATE INDEX IF NOT EXISTS idx_organization_activity_address
+  ON organization_activity(at) WHERE subject LIKE '%@%';
 
 -- An organization's firmware catalog belongs to it, and only a personal flock's to the flock:
 -- one of the two ids is set. `released` marks an image its maker offers to the organizations

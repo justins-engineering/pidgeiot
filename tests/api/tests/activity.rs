@@ -448,6 +448,51 @@ fn the_record_is_read_newest_first_a_page_at_a_time() {
 }
 
 #[test]
+fn an_invited_persons_address_is_kept_for_seven_days() {
+  let owner = Person::new("owner");
+  let org = Org::new(&owner);
+  for (action, subject, age) in [
+    ("invite_created", "created@example.com", "7 days 1 minute"),
+    ("invite_revoked", "revoked@example.com", "7 days 2 minutes"),
+    (
+      "invite_accepted",
+      "accepted@example.com",
+      "7 days 3 minutes",
+    ),
+    ("invite_created", "recent@example.com", "6 days 23 hours"),
+    ("member_role", "member@example.com", "8 days"),
+  ] {
+    store()
+      .execute(
+        "INSERT INTO organization_activity (org_id, user_id, action, subject, at)
+         VALUES ($1::text::uuid, $2::text::uuid, $3, $4, now() - $5::text::interval)",
+        &[&org.id, &owner.id, &action, &subject, &age],
+      )
+      .expect("entry stored");
+  }
+  let kept = [
+    Some("recent@example.com"),
+    None,
+    None,
+    None,
+    Some("member@example.com"),
+  ];
+  let entries = activity_of(&owner, &org);
+  let shown: Vec<Option<&str>> = entries.iter().map(|e| e["subject"].as_str()).collect();
+  assert_eq!(shown, kept);
+
+  sweep();
+  let rows = store()
+    .query(
+      "SELECT subject FROM organization_activity WHERE org_id = $1::text::uuid ORDER BY at DESC",
+      &[&org.id],
+    )
+    .expect("rows");
+  let left: Vec<Option<&str>> = rows.iter().map(|row| row.get(0)).collect();
+  assert_eq!(left, kept);
+}
+
+#[test]
 fn an_entry_is_kept_for_twelve_months() {
   let owner = Person::new("owner");
   let org = Org::new(&owner);

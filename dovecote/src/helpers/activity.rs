@@ -2,7 +2,8 @@
 //!
 //! `main` opens an entry before the router runs and closes it with the answer's status, so one
 //! place covers every route [`change_of`] names. A sensitive change that cannot be recorded is
-//! refused; any other goes on.
+//! refused; any other goes on. An entry outlives the invited address it names, which goes after 7
+//! days.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,7 +20,11 @@ use crate::require_auth_session;
 /// Entries on one page of the record.
 const PAGE: usize = 50;
 
-/// Entries removed per sweep, so a backlog cannot hold up the cron it rides on.
+/// The changes whose subject is the address of someone who may have no account. An invitation is
+/// kept 7 days, and its address in the record no longer.
+const INVITED: &[&str] = &["invite_created", "invite_revoked", "invite_accepted"];
+
+/// Entries removed or changed per sweep, so a backlog cannot hold up the cron it rides on.
 const SWEEP_LIMIT: i64 = 5_000;
 
 /// The longest subject or detail kept, in characters.
@@ -39,6 +44,7 @@ async fn ensure_activity_table(client: &Client) -> Result<()> {
       "organization_activity",
       "idx_organization_activity_org",
       "idx_organization_activity_at",
+      "idx_organization_activity_address",
     ],
     &[],
   )
@@ -61,7 +67,9 @@ async fn ensure_activity_table(client: &Client) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_organization_activity_org
           ON organization_activity(org_id, at DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_organization_activity_at ON organization_activity(at);",
+        CREATE INDEX IF NOT EXISTS idx_organization_activity_at ON organization_activity(at);
+        CREATE INDEX IF NOT EXISTS idx_organization_activity_address
+          ON organization_activity(at) WHERE subject LIKE '%@%';",
       )
       .await
       .map_err(db_error("Activity table creation"))?;
@@ -636,7 +644,8 @@ pub async fn read_activity(
   let limit = PAGE as i64 + 1;
   let rows = client
     .query_typed(
-      "SELECT id, at, user_id, email, action, subject_id, subject, detail, went_through
+      "SELECT id, at, user_id, email, action, subject_id, detail, went_through,
+         CASE WHEN at > now() - interval '7 days' OR action <> ALL ($4) THEN subject END AS subject
        FROM organization_activity
        WHERE org_id = $1 AND at > now() - interval '12 months'
          AND ($2::uuid IS NULL OR (at, id) < (
@@ -648,6 +657,7 @@ pub async fn read_activity(
         (org_id, Type::UUID),
         (&before, Type::UUID),
         (&limit, Type::INT8),
+        (&INVITED, Type::TEXT_ARRAY),
       ],
     )
     .await
@@ -673,7 +683,8 @@ pub async fn read_activity(
   })
 }
 
-/// Deletes the entries past their 12 months, a batch per run.
+/// Deletes the entries past their 12 months and the invited addresses past their 7 days, a batch of
+/// each per run.
 pub async fn sweep_activity(env: &Env) -> Result<()> {
   let client = get_db_client(env).await?;
   ensure_activity_table(&client).await?;
@@ -688,6 +699,17 @@ pub async fn sweep_activity(env: &Env) -> Result<()> {
     )
     .await
     .map_err(db_error("Activity sweep"))?;
+  client
+    .execute_typed(
+      "UPDATE organization_activity SET subject = NULL WHERE id IN (
+         SELECT id FROM organization_activity
+         WHERE at <= now() - interval '7 days' AND subject LIKE '%@%' AND action = ANY ($2)
+         LIMIT $1
+       );",
+      &[(&SWEEP_LIMIT, Type::INT8), (&INVITED, Type::TEXT_ARRAY)],
+    )
+    .await
+    .map_err(db_error("Activity address sweep"))?;
   Ok(())
 }
 

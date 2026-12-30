@@ -29,6 +29,9 @@ CREATE INDEX IF NOT EXISTS idx_organization_activity_org
   ON organization_activity(org_id, at DESC, id DESC);
 -- The sweep that ends the 12 months reads across organizations.
 CREATE INDEX IF NOT EXISTS idx_organization_activity_at ON organization_activity(at);
+-- The one that drops invited people's addresses after 7 days.
+CREATE INDEX IF NOT EXISTS idx_organization_activity_address
+  ON organization_activity(at) WHERE subject LIKE '%@%';
 
 ALTER TABLE organization_activity OWNER TO dovecote;
 -- Staging (run this line instead, against the staging database):

@@ -367,6 +367,7 @@ limits that do exist are:
 | Stored error events per signature | newest 200 kept (each group's oldest 5 and all manual reports exempt) | `helpers/errors.rs` retention sweep on the 5-minute cron |
 | Stored error events age | 90 days, keyed on server-side `received_at` | `helpers/errors.rs` retention sweep |
 | Activity record age | 12 months | `helpers/activity.rs`. Older entries are never answered, and the 5-minute cron deletes them |
+| Invited address in the activity record | 7 days | `helpers/activity.rs`. The entry stays without its `subject`, and the 5-minute cron deletes the address |
 
 Three notes on the device limiters:
 
@@ -1062,7 +1063,7 @@ says whether any follow the last. `400` for a `before` that is not a UUID, `403`
 | `id`, `at` | The entry's id, and when the change was asked for |
 | `user_id`, `email` | Who asked, and their address at the time |
 | `action` | What was done, such as `pigeon_deleted`. `capsules::activity_label` lists them all |
-| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made |
+| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made, and `subject` is for an invited address older than 7 days |
 | `detail` | A few words more, or `null`: the config keys whose value changes on the pigeon or flock, a firmware version, the old and new role |
 | `went_through` | `true` once the change was made, `false` when it was refused, `null` while it runs or when the answer was a `5xx`, which cannot say |
 
