@@ -933,6 +933,8 @@ fn suffix_hint(s: &str, n: usize) -> String {
 /// logging only -- the email body addresses the org by name and the
 /// inviter by the name and email address on their session, whichever of
 /// the two the identity carries.
+// Each argument is a separate fact the email needs.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_invite_email(
   env: &Env,
   to: &str,

@@ -118,3 +118,14 @@ ROBOTS_NOINDEX = "true"
 [env.staging.build]
 command = "FANCIER_ENV=staging ./scripts/build-release.sh"
 watch_dir = ["./src", "./worker"]
+
+# The dashboard of the local test stack (scripts/test), never deployed. `main` and [assets] are
+# inherited, so tests see the pages through the same worker as production.
+[env.test]
+routes = [
+  { pattern = "localhost", custom_domain = true },
+]
+
+# scripts/test builds the dashboard before serving it, and only when its inputs changed.
+[env.test.build]
+command = "true"

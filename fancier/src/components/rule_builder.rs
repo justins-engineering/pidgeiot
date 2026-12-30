@@ -707,7 +707,7 @@ pub fn RuleBuilder(
   let pending_focus = use_signal(|| None);
   let current = model.read().clone();
   let trigger = trigger_key(&current).to_string();
-  let known = keys.iter().any(|k| *k == trigger) || keys.is_empty();
+  let known = keys.contains(&trigger) || keys.is_empty();
   let mounted = generation();
   let focus = focus_for(*pending_focus.peek(), mounted);
   let focus_add = focus == Some(ConditionFocus::AddButton);

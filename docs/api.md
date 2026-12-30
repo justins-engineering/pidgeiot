@@ -288,6 +288,15 @@ models above; dev and production don't set these vars, so it's a no-op there.
   per-tier limit reached: see [Per-tier limits](#per-tier-limits)),
   `404` (no matching route), `413` (log chunk or telemetry batch over the size cap), `500` (internal error — DB
   connection failure, Durable Object dispatch failure, etc).
+- A NUL character in request text the route uses is a `400` and nothing is stored: `\u0000` in a
+  string or key of a JSON body, `%00` in a query value. On most routes a field, query parameter or
+  body the route ignores is not searched. The check comes after authentication, authorization and
+  the size caps, except the NIDD frame cap on `PUT /pigeons/:id/shadow` and on
+  `PUT /flocks/:id/config` for a flock holding a NIDD pigeon, which needs stored state and comes
+  later. A pigeon id in `POST /pigeons/batch` or `POST /pigeons/batch/telemetry` that holds a NUL is
+  a bad id like any other: it is missing from the answer. Bodies of raw bytes (firmware images, log
+  chunks, log dictionaries) are not searched, and the rule routes, `POST /billing/webhook`,
+  `POST /internal/thingspace/nidd` and the device WebSocket do not apply this check.
 - A deleted pigeon's Durable Object is never actually destroyed (Cloudflare DOs have no
   "delete yourself" API — see `objects/pigeons.rs`'s `delete` handler) — its tables are just
   emptied. A `GET` against a deleted pigeon therefore returns `403 Forbidden` (no ACL rows left
@@ -4958,9 +4967,10 @@ Body is `capsules::SignupHookPayload`:
 - `200 recorded` when the account was queued. The same identity posted twice is queued once.
 - `200 ignored` where `OPS_ALERT_EMAIL` is unset (staging and dev), since no digest is sent
   there. Nothing is stored.
-- `400` for a body that is not a valid payload. An odd `email` is not refused, so an odd address
-  does not keep an account out of the digest. The address is read for its domain and never stored
-  or mailed: the digest names the account by its id.
+- `400` for a body that is not a valid payload. An odd `email` is not refused, except one holding a
+  NUL character (`400`), so an odd address does not otherwise keep an account out of the digest.
+  The address is read for its domain and never stored or mailed: the digest names the account by
+  its id.
 - `403` for a missing, wrong or unconfigured secret. **Never `401`**.
 - `500` if the write fails. The hook ignores the response, so the registration still succeeds.
   Kratos retries twice, and after that the account is in no digest.

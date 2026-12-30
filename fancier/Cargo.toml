@@ -56,7 +56,6 @@ dioxus-free-icons = { version = "0.10", features = [
   "lucide",
 ] }
 dioxus-i18n = { version = "0.5" }
-strum = "0.28"
 unic-langid = { version = "0.9" }
 wasm-theme = { version = "1" }
 const_format = "0.2"

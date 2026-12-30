@@ -553,7 +553,7 @@ pub async fn query_greptime_history_for_pigeons(
   let mut points = query_greptime_sql(env, &sql).await?;
 
   if let Some(keys) = keys {
-    points.retain(|p| keys.iter().any(|k| *k == p.key));
+    points.retain(|p| keys.contains(&p.key));
   }
 
   Ok(TelemetryHistoryPage::from_ascending(points))
