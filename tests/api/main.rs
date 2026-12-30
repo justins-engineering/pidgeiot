@@ -2,6 +2,7 @@
 
 mod alert_access;
 mod alert_firing;
+mod alert_fuzz;
 mod alert_limit;
 mod alert_mail;
 mod alert_recipients;
