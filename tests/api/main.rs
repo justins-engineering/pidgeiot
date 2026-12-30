@@ -35,6 +35,7 @@ mod pigeon_acl;
 mod pigeon_batch;
 mod pigeon_delete;
 mod pigeon_edit;
+mod pigeon_fuzz;
 mod pigeon_limit;
 mod pigeon_log_dictionary;
 mod pigeon_move;
