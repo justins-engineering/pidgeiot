@@ -2881,6 +2881,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &member_ids,
         );
         let queued = applies.len() as i64;
+        let other_board = firmware_sha.is_some().then(|| {
+          let image = written.image_board.as_deref();
+          let fits = |board: Option<&str>| capsules::flock_firmware_fits(image, board);
+          let others = written.members.iter().filter(|m| !fits(m.board.as_deref()));
+          others.count() as i64
+        });
         if let Err(e) = enqueue_flock_applies(&ctx.env, applies).await {
           let version = written.config_version;
           console_error!("Flock config {flock_id} v{version}: fan-out failed: {e}");
@@ -2905,6 +2911,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           members: queued,
           members_on_version: 0,
           queued: Some(queued),
+          other_board,
         })?
         .with_cors(&cors)
       },

@@ -178,12 +178,15 @@ pub fn validate_flock_layer(
   Ok((layer.clone(), text))
 }
 
-/// Whether a flock layer may name an image built for `image_board`: only when the image is
-/// tagged and every member is tagged with that same board. Fail-closed like the per-pigeon
-/// check, so a flock that mixes boards keeps assigning firmware per pigeon.
-pub fn flock_firmware_allowed(image_board: Option<&str>, member_boards: &[Option<&str>]) -> bool {
-  image_board.is_some_and(|image| member_boards.iter().all(|board| *board == Some(image)))
+/// Whether a pigeon tagged `pigeon_board` may take a flock's image built for `image_board`: only
+/// when both are tagged, with the same board. Fail-closed like the per-pigeon check.
+pub fn flock_firmware_fits(image_board: Option<&str>, pigeon_board: Option<&str>) -> bool {
+  image_board.is_some() && image_board == pigeon_board
 }
+
+/// `flock_apply_error` of a pigeon that took its flock's newest layer without the firmware image.
+pub const FLOCK_FIRMWARE_SKIPPED: &str =
+  "skipped the flock's firmware, which is not built for this pigeon's board";
 
 /// A flock's layer as `GET`/`PUT /flocks/:flock_id/config` answer it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -199,6 +202,10 @@ pub struct FlockConfig {
   /// On a write only: the apply messages queued, one per member.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub queued: Option<i64>,
+  /// On a write naming firmware only: the members not tagged with the image's board, which take
+  /// the layer without it.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub other_board: Option<i64>,
 }
 
 /// Body of `PUT /flocks/:flock_id/config`. `{}` clears the layer. `adopt` names keys of the new
@@ -222,12 +229,13 @@ pub struct PigeonShadowView {
   /// This pigeon's own layer, `null` values kept: a `null` is how it removes a flock key.
   #[serde(default = "empty_object")]
   pub pigeon_config: JsonString,
-  /// The flock layer this pigeon last took.
+  /// The flock layer this pigeon last took, without an image it cannot take.
   #[serde(default = "empty_object")]
   pub flock_config: JsonString,
   #[serde(default)]
   pub flock_version: i32,
-  /// Why the newest flock layer was not applied here, while it is not.
+  /// Why the newest flock layer was not applied here, while it is not, or
+  /// [`FLOCK_FIRMWARE_SKIPPED`].
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub flock_apply_error: Option<String>,
 }
@@ -448,21 +456,14 @@ mod tests {
   }
 
   #[test]
-  fn flock_firmware_needs_one_tagged_board_across_every_member() {
+  fn flock_firmware_fits_only_a_pigeon_tagged_with_its_board() {
     let board = Some("circuitdojo_feather/nrf9160/ns");
-    assert!(flock_firmware_allowed(board, &[board, board]));
+    assert!(flock_firmware_fits(board, board));
+    assert!(!flock_firmware_fits(None, None), "an untagged image");
+    assert!(!flock_firmware_fits(board, None), "an untagged pigeon");
     assert!(
-      flock_firmware_allowed(board, &[]),
-      "an empty flock checks each pigeon on arrival"
-    );
-    assert!(!flock_firmware_allowed(None, &[None]), "an untagged image");
-    assert!(
-      !flock_firmware_allowed(board, &[board, None]),
-      "an untagged member"
-    );
-    assert!(
-      !flock_firmware_allowed(board, &[board, Some("esp32c6_devkitc")]),
-      "mixed boards"
+      !flock_firmware_fits(board, Some("esp32c6_devkitc")),
+      "another board"
     );
   }
 

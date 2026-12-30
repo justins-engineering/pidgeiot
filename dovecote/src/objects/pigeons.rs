@@ -3228,8 +3228,8 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
     );
   }
 
-  // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and a
-  // flock's image was checked against every member when the flock wrote it. The image's catalog
+  // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and the
+  // stored flock layer never names one this pigeon cannot take. The image's catalog
   // lock is held from the check to the commit after this pigeon's own write, so a delete or bind
   // of the image cannot land between them.
   let firmware_value = pigeon_layer.get("firmware").filter(|v| !v.is_null());
@@ -3519,7 +3519,7 @@ fn apply_flock_layer(
     current_target: &current,
   });
 
-  let (pigeon_layer, effective, changed) = match decision {
+  let (taken_layer, skipped, pigeon_layer, effective, changed) = match decision {
     ApplyDecision::Drop(outcome) => return Ok(FlockApplied::Dropped(outcome)),
     ApplyDecision::Refuse(reason) => {
       // A refused move writes nothing at all; the route answers the reason instead.
@@ -3529,10 +3529,12 @@ fn apply_flock_layer(
       return Ok(FlockApplied::Refused(reason));
     }
     ApplyDecision::Apply {
+      flock_layer,
+      skipped,
       pigeon_layer,
       effective,
       changed,
-    } => (pigeon_layer, effective, changed),
+    } => (flock_layer, skipped, pigeon_layer, effective, changed),
   };
 
   // The version taken is recorded last: a failure before it leaves the message newer than the
@@ -3552,9 +3554,12 @@ fn apply_flock_layer(
   write_taken_layers(
     &pigeons.sql,
     &serde_json::Value::Object(pigeon_layer).to_string(),
-    &apply.config_json,
+    &serde_json::Value::Object(taken_layer).to_string(),
     apply.flock_version,
   )?;
+  if let Some(reason) = skipped {
+    write_apply_error(&pigeons.sql, reason)?;
+  }
 
   let view = read_shadow_view(pigeons)?;
   if changed {

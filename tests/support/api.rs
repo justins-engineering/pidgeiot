@@ -22,6 +22,8 @@ const ORIGIN: &str = "http://localhost:4455";
 const BOARD: &str = "test_board";
 /// How long a mail may take to be captured.
 const MAIL_WAIT: Duration = Duration::from_secs(10);
+/// How long a flock's config may take to reach a pigeon through the queue.
+const FLOCK_WAIT: Duration = Duration::from_secs(20);
 
 /// An answer: the status, and the body as raw JSON (a plain-text body is a JSON string).
 #[derive(Debug, Clone, PartialEq)]
@@ -178,10 +180,15 @@ impl Person {
 
   /// Uploads `bytes` as a firmware image for [`BOARD`], through `flock`.
   pub fn upload(&self, flock: &str, version: &str, bytes: &[u8]) -> Answer {
+    self.upload_for(BOARD, flock, version, bytes)
+  }
+
+  /// Uploads `bytes` as a firmware image for `board`, through `flock`.
+  pub fn upload_for(&self, board: &str, flock: &str, version: &str, bytes: &[u8]) -> Answer {
     let request = ureq::http::Request::builder()
       .method("POST")
       .uri(format!(
-        "{API}/flocks/{flock}/firmware?version={version}&board={BOARD}"
+        "{API}/flocks/{flock}/firmware?version={version}&board={board}"
       ))
       .header("Cookie", &self.cookie)
       .header("Origin", ORIGIN)
@@ -317,6 +324,23 @@ pub fn set_maker(pigeon: &Pigeon, maker: &Org) {
       &[&pigeon.id, &maker.id],
     )
     .expect("maker set");
+}
+
+/// The config of `pigeon`, read by `person` once it took version `version` of its flock's.
+pub fn config_of(person: &Person, pigeon: &Pigeon, version: i64) -> Value {
+  let path = format!("/pigeons/{}/shadow", pigeon.id);
+  let start = Instant::now();
+  loop {
+    let shadow = person.call("GET", &path, None).ok();
+    if shadow["flock_version"].as_i64() >= Some(version) {
+      return shadow;
+    }
+    assert!(
+      start.elapsed() < FLOCK_WAIT,
+      "the pigeon never took version {version}: {shadow}"
+    );
+    std::thread::sleep(Duration::from_millis(250));
+  }
 }
 
 /// The addresses mailed about `subject`, sorted, once `count` mails are out or the wait is over.

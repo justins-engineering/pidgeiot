@@ -1359,7 +1359,11 @@ fn ShadowInfo(
       if let Some(reason) = shadow.flock_apply_error.clone() {
         div { role: "alert", class: "alert alert-soft alert-warning",
           span {
-            "This pigeon did not take its flock's newest config: {reason}. It keeps the config it had."
+            if reason == capsules::FLOCK_FIRMWARE_SKIPPED {
+              "This pigeon skips its flock's firmware, which is built for another board. It takes the flock's other settings."
+            } else {
+              "This pigeon did not take its flock's newest config: {reason}. It keeps the config it had."
+            }
           }
         }
       }
