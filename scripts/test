@@ -280,6 +280,8 @@ main() {
   fi
 
   RUN=$ROOT/target/test-runs/$(date -u +%Y%m%dT%H%M%SZ)-$$
+  # A browser trace in it holds a signed-in session, so only this user may read what the run writes.
+  umask 077
   mkdir -p "$RUN"
   export TEST_RUN_DIR=$RUN
   if [ -n "$level" ]; then
