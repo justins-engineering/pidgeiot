@@ -56,6 +56,8 @@ mod org_fuzz;
 mod org_members;
 mod org_pigeon_access;
 mod org_pigeon_access_fuzz;
+mod org_roles_alerts;
+mod org_roles_dashboards;
 mod org_roles_pigeon;
 mod org_seats;
 mod orgs;
