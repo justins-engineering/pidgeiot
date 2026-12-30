@@ -18,7 +18,7 @@ use crate::helpers::{sleep_ms, url_query_param};
 use crate::models::AlertVariant;
 use crate::{Create, Route, api};
 use capsules::{
-  BillingPlan, Flock, MAX_BUSINESS_NAME_CHARS, MAX_TAX_ID_CHARS, OrgNotice, OrgRole,
+  ActivityEntry, BillingPlan, Flock, MAX_BUSINESS_NAME_CHARS, MAX_TAX_ID_CHARS, OrgNotice, OrgRole,
   OrganizationBillingOverview, OrganizationBusinessDetails, OrganizationBusinessDetailsRequest,
   OrganizationDetail, OrganizationInviteCreated, OrganizationUpdateRequest, TaxIdStatus, TaxIdType,
 };
@@ -29,6 +29,7 @@ use ory_kratos_client_wasm::apis::configuration::Configuration;
 use ory_kratos_client_wasm::apis::frontend_api::to_session;
 use serde::Deserialize;
 use uuid::Uuid;
+use wasm_bindgen::JsValue;
 
 /// The page's own copy of the org: `None` while loading, `Some(None)`
 /// when the fetch failed or the caller is not a member.
@@ -147,6 +148,9 @@ pub fn OrgView(org_id: Uuid) -> Element {
           if d.caller_role == OrgRole::Owner {
             BusinessDetailsSection { org_id }
           }
+          if d.caller_role.is_manager() {
+            ActivitySection { org_id }
+          }
           OrgDangerZone {
             org_id,
             org_name: d.organization.name.clone(),
@@ -202,6 +206,95 @@ fn NoticeSection(org_id: Uuid) -> Element {
         class: "alert alert-soft {AlertVariant::Warning.theme_classes()}",
         Icon { icon: LdInfo, title: "Notice" }
         span { "{text}" }
+      }
+    }
+  }
+}
+
+/// What the organization's people changed, newest first, a page at a time.
+#[component]
+fn ActivitySection(org_id: Uuid) -> Element {
+  let mut entries = use_signal(Vec::<ActivityEntry>::new);
+  let mut more = use_signal(|| false);
+  let mut loading = use_signal(|| true);
+  let mut failed = use_signal(|| false);
+
+  let load = move || async move {
+    loading.set(true);
+    let before = entries.read().last().map(|entry| entry.id);
+    let page = api::orgs::activity(org_id, before).await;
+    failed.set(page.is_none());
+    if let Some(page) = page {
+      entries.write().extend(page.entries);
+      more.set(page.more);
+    }
+    loading.set(false);
+  };
+  use_future(load);
+
+  rsx! {
+    section { id: "org-activity", class: "mb-10",
+      h2 { class: "text-lg font-semibold", "Activity" }
+      p { class: "text-sm text-base-content/70 mb-3",
+        "Every change people make in this organization, kept for 12 months."
+      }
+      if !entries.read().is_empty() {
+        ul { class: "rounded-box border border-base-content/10 shadow-sm bg-base-100 divide-y divide-base-content/10",
+          for entry in entries() {
+            ActivityRow { key: "{entry.id}", entry }
+          }
+        }
+      } else if !loading() && !failed() {
+        p { class: "text-base-content/60 text-sm", "Nothing has been recorded yet." }
+      }
+      if failed() {
+        p { class: "text-error text-sm mt-3", "The activity record could not be loaded." }
+      }
+      if loading() {
+        span { class: "loading loading-spinner loading-md mt-3" }
+      } else if more() || failed() {
+        button {
+          class: "btn btn-outline btn-sm mt-3",
+          onclick: move |_| load(),
+          if failed() { "Try again" } else { "Show older" }
+        }
+      }
+    }
+  }
+}
+
+#[component]
+fn ActivityRow(entry: ActivityEntry) -> Element {
+  let what = capsules::activity_label(&entry.action).unwrap_or(&entry.action);
+  let ms = entry.at.unix_timestamp() as f64 * 1000.0;
+  let at = js_sys::Date::new(&ms.into());
+  let when = String::from(at.to_locale_string("default", &JsValue::UNDEFINED));
+  rsx! {
+    li { class: "flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-4 py-3",
+      div { class: "min-w-0 wrap-anywhere",
+        p {
+          "{what}"
+          if let Some(subject) = &entry.subject {
+            ": "
+            span { class: "font-semibold", "{subject}" }
+          }
+          if let Some(detail) = &entry.detail {
+            span { class: "text-base-content/70", " ({detail})" }
+          }
+        }
+        p { class: "text-sm text-base-content/70",
+          "{entry.email.as_deref().unwrap_or(\"(no email on record)\")}, {when}"
+        }
+      }
+      // Solid, not soft: tinted warning text is too faint on the light theme's base.
+      match entry.went_through {
+        Some(true) => rsx! {},
+        Some(false) => rsx! {
+          span { class: "badge badge-error rounded-full", "Refused" }
+        },
+        None => rsx! {
+          span { class: "badge badge-warning rounded-full", "Not confirmed" }
+        },
       }
     }
   }

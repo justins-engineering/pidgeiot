@@ -16,11 +16,11 @@
 
 use crate::api::{fetch_json, fetch_json_any_status};
 use capsules::{
-  Flock, FlockTransferRequest, OrgNotice, OrgRole, Organization, OrganizationBusinessDetails,
-  OrganizationBusinessDetailsRequest, OrganizationCreateRequest, OrganizationDetail,
-  OrganizationInviteAcceptRequest, OrganizationInviteCreateRequest, OrganizationInviteCreated,
-  OrganizationMember, OrganizationMemberRoleUpdateRequest, OrganizationMembership,
-  OrganizationNotice, OrganizationUpdateRequest,
+  ActivityPage, Flock, FlockTransferRequest, OrgNotice, OrgRole, Organization,
+  OrganizationBusinessDetails, OrganizationBusinessDetailsRequest, OrganizationCreateRequest,
+  OrganizationDetail, OrganizationInviteAcceptRequest, OrganizationInviteCreateRequest,
+  OrganizationInviteCreated, OrganizationMember, OrganizationMemberRoleUpdateRequest,
+  OrganizationMembership, OrganizationNotice, OrganizationUpdateRequest,
 };
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -119,6 +119,15 @@ pub async fn detail(org_id: Uuid) -> Option<OrganizationDetail> {
 pub async fn notice(org_id: Uuid) -> Option<OrgNotice> {
   let response = fetch_json("GET", &format!("/orgs/{org_id}/notice"), None).await?;
   parse::<OrganizationNotice>(response).await?.notice
+}
+
+/// One page of the activity record: the newest, or the one after the entry `before`.
+pub async fn activity(org_id: Uuid, before: Option<Uuid>) -> Option<ActivityPage> {
+  let path = match before {
+    Some(before) => format!("/orgs/{org_id}/activity?before={before}"),
+    None => format!("/orgs/{org_id}/activity"),
+  };
+  parse(fetch_json("GET", &path, None).await?).await
 }
 
 pub async fn rename(org_id: Uuid, name: &str) -> Option<Organization> {
