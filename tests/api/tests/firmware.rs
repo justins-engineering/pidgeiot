@@ -2,7 +2,7 @@
 
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::{Org, Person};
+use support::{Org, Person, race_for_flock};
 use uuid::Uuid;
 
 /// Bytes no other test uploads.
@@ -196,6 +196,23 @@ fn a_flock_brings_its_images_into_the_organization() {
   assert_eq!(hashes, expected);
   let kept = set_pigeon(&fleet.owner, &pigeon.id, running(&shared));
   assert_eq!(kept.status, 200, "{}", kept.body);
+}
+
+#[test]
+fn a_flock_two_organizations_ask_for_at_once_stays_with_its_images() {
+  let owner = Person::new("owner");
+  let orgs = [Org::new(&owner), Org::new(&owner)];
+  let flock = owner.new_flock();
+  owner.upload(&flock, "1.0.0", &new_build()).ok();
+  let ask = |org: &Org| {
+    let body = json!({ "org_id": org.id });
+    owner.call("POST", &format!("/flocks/{flock}/transfer"), Some(body))
+  };
+  let answers = race_for_flock(&flock, || ask(&orgs[0]), || ask(&orgs[1]));
+  let mut statuses = answers.map(|answer| answer.status);
+  statuses.sort_unstable();
+  assert_eq!(statuses, [200, 409]);
+  assert_eq!(catalog(&owner, &flock).len(), 1);
 }
 
 #[test]

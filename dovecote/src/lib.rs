@@ -2710,9 +2710,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .unwrap()
           .with_cors(&cors);
         };
-        // Deleted since the ownership check; a retry would only answer 403.
         let Some(transferred) = marked else {
-          return Response::error("Not Found: the flock no longer exists", 404)
+          return Response::error("Conflict: the flock was just transferred or deleted", 409)
             .unwrap()
             .with_cors(&cors);
         };

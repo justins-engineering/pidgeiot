@@ -20,6 +20,8 @@ const STORE: &str = "postgres://kratos:secret@127.0.0.1:5432/dovecote";
 const ORIGIN: &str = "http://localhost:4455";
 /// The board of every pigeon and firmware image made here.
 const BOARD: &str = "test_board";
+/// How long two requests may take to reach a row held by a test.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// How long a mail may take to be captured.
 const MAIL_WAIT: Duration = Duration::from_secs(10);
 /// How long a flock's config may take to reach a pigeon through the queue.
@@ -303,6 +305,44 @@ impl Org {
 /// A connection to the dev store.
 pub fn store() -> Client {
   Client::connect(STORE, NoTls).expect("the dev Postgres is up")
+}
+
+/// Runs both requests so that each has read the row of `flock` before either changes it.
+pub fn race_for_flock<R: Send>(
+  flock: &str,
+  first: impl FnOnce() -> R + Send,
+  second: impl FnOnce() -> R + Send,
+) -> [R; 2] {
+  let mut client = store();
+  let mut held = client.transaction().expect("a transaction");
+  held
+    .execute(
+      "SELECT 1 FROM flocks WHERE id = $1::text::uuid FOR UPDATE",
+      &[&flock],
+    )
+    .expect("the flock held");
+  std::thread::scope(|scope| {
+    let running = [scope.spawn(first), scope.spawn(second)];
+    let start = Instant::now();
+    while waiting_on_a_flock() < 2 {
+      assert!(start.elapsed() < LOCK_WAIT, "both requests never waited");
+      std::thread::sleep(Duration::from_millis(20));
+    }
+    held.commit().expect("the flock released");
+    running.map(|request| request.join().expect("an answer"))
+  })
+}
+
+/// How many statements wait to change a flock's row.
+fn waiting_on_a_flock() -> i64 {
+  store()
+    .query_one(
+      "SELECT count(*) FROM pg_stat_activity
+       WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE flocks SET org_id%'",
+      &[],
+    )
+    .expect("the waiting statements")
+    .get(0)
 }
 
 /// The organization recorded as the maker of `pigeon`, which no answer carries yet.
