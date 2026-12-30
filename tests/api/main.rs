@@ -56,6 +56,7 @@ mod org_fuzz;
 mod org_members;
 mod org_pigeon_access;
 mod org_pigeon_access_fuzz;
+mod org_pigeon_gone;
 mod org_seats;
 mod orgs;
 mod pigeon_access;
