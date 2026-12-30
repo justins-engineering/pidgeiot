@@ -54,15 +54,11 @@ export async function signUpAndSignIn(page) {
   await passwordForm.getByRole('textbox', { name: 'Password' }).fill(password);
   await passwordForm.getByRole('button', { name: 'Sign in with password' }).click();
 
-  // The terms are asked for again only when the sign-up did not record them.
-  const terms = main.getByRole('heading', { name: 'Confirm the Terms of Service' });
-  const welcome = main.getByRole('heading', { name: 'Welcome to PidgeIoT' });
-  await expect(terms.or(welcome).first()).toBeVisible();
-  if (await terms.isVisible()) {
-    await main.getByRole('checkbox', { name: /I have read and agree/ }).check();
-    await main.getByRole('button', { name: 'Confirm' }).click();
-  }
-  await expect(welcome).toBeVisible();
+  // The tick at sign-up is not on record, so the first sign-in asks once more and records it.
+  await expect(main.getByRole('heading', { name: 'Confirm the Terms of Service' })).toBeVisible();
+  await main.getByRole('checkbox', { name: /I have read and agree/ }).check();
+  await main.getByRole('button', { name: 'Confirm' }).click();
+  await expect(main.getByRole('heading', { name: 'Welcome to PidgeIoT' })).toBeVisible();
 }
 
 /** Creates a flock from the welcome page and ends on the flock's own page. */
