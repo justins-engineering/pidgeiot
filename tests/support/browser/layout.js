@@ -14,7 +14,7 @@ async function measure() {
     'a[href], select, input, textarea, [role=tab], [role=button]';
   // These show no text of their own.
   const NO_TEXT = ['checkbox', 'radio', 'range', 'color', 'image'];
-  const CARDS = 'section, .card, .modal-box, dialog';
+  const CARDS = 'section, .card, .rounded-box, .modal-box, dialog';
 
   const faults = [];
   const withoutCard = [];
@@ -42,10 +42,12 @@ async function measure() {
       Number.isFinite(animation.effect.getComputedTiming().endTime))
     .map((animation) => animation.finished));
 
-  const root = document.documentElement;
-  if (root.scrollWidth > root.clientWidth + TOLERANCE) {
-    faults.push('the page does not scroll sideways: ' +
-      `content ${root.scrollWidth} px, screen ${root.clientWidth} px`);
+  // The dashboard's main clips what is too wide, which the document alone does not show.
+  for (const area of [document.documentElement, ...document.querySelectorAll('main')]) {
+    if (area.scrollWidth > area.clientWidth + TOLERANCE) {
+      faults.push('the page does not scroll sideways: ' +
+        `content ${area.scrollWidth} px, screen ${area.clientWidth} px (${area.localName})`);
+    }
   }
 
   for (const element of find(`${BUTTONS}, ${PILLS}`)) {

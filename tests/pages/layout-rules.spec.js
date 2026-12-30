@@ -26,8 +26,24 @@ const BAD_PAGES = [
     says: 'content 600 px, screen 390 px',
   },
   {
+    fault: 'main clips a table wider than a phone',
+    body: `<main style="overflow-x: hidden"><div style="width: 600px">Wide</div>
+      <section><button>Save</button></section></main>`,
+    rule: RULES[0],
+    screens: ['phone'],
+    says: 'content 600 px, screen 390 px (main)',
+  },
+  {
     fault: 'a button hangs out of its card',
     body: '<section><button style="margin-left: 280px; width: 60px">Save</button></section>',
+    rule: RULES[1],
+    screens: ['laptop', 'phone'],
+    says: '"Save" (button)',
+  },
+  {
+    fault: 'a button hangs out of a rounded box inside a wider section',
+    body: `<section><div class="rounded-box" style="width: 100px">
+      <button style="margin-left: 80px; width: 60px">Save</button></div></section>`,
     rule: RULES[1],
     screens: ['laptop', 'phone'],
     says: '"Save" (button)',
