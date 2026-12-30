@@ -356,7 +356,7 @@ row exists for this identity, purpose **and version**. The decision is inside th
 the same reason the marketing one is: one statement instead of a read and then a write. It
 narrows the common case rather than guaranteeing uniqueness — two tabs accepting at the same
 moment each read their own snapshot under READ COMMITTED and both append, which the reader
-absorbs by taking the newest row, and which the checkout path does deliberately anyway.
+absorbs by taking one row, and which the checkout path does deliberately anyway.
 
 The widened `source` CHECK covers the whole table, so it no longer rejects a marketing row
 claiming `gate` or `checkout`. `POST /internal/consent` refuses those two values itself, which
@@ -427,9 +427,12 @@ direction — the row names text that was on the page minutes earlier and is arc
 window is a deploy apart, not a staged rollout. The assent rows are the ones a court reads, so
 they get the order that protects them.
 
-If the gate ever walls everyone out, redeploying the previous fancier version brings the
-dashboard back: the gate is client-side and dovecote needs no change, so nothing touches the
-database or the rows already written.
+If the gate walls everyone out after a bump, roll back in the opposite order: **dovecote first,
+then fancier**, each to its build from before the bump. The old dovecote calls the old version
+current again, and `load_terms_assent` looks for a row naming the current version before it falls
+back to the newest, so an account that accepted both versions passes too. Rolling fancier back
+alone makes it worse: the versions disagree, and `TermsGate` shows its "being published" panel,
+which has no accept button. If no version moved, the previous fancier is enough.
 
 ## Reading the current state
 
