@@ -69,6 +69,8 @@ mod pigeon_shell;
 mod pigeon_suspension;
 mod pigeon_telemetry_endpoint;
 mod pigeons;
+mod public_contact;
+mod public_feedback;
 mod refusals;
 mod terms;
 mod token_refresh;

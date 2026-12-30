@@ -95,6 +95,20 @@ impl Customer {
     send_bytes(method, &stack::api(route), &[("Cookie", &cookies)], body)
   }
 
+  /// Calls a backend route with this customer's session, more headers and a body of raw bytes.
+  pub fn send_with(
+    &self,
+    headers: &[(&str, &str)],
+    method: &str,
+    route: &str,
+    body: &[u8],
+  ) -> Reply {
+    let cookies = self.cookies.header();
+    let mut all = vec![("Cookie", cookies.as_str())];
+    all.extend(headers);
+    send_bytes(method, &stack::api(route), &all, body)
+  }
+
   /// Creates a flock and returns its id.
   pub fn new_flock(&self, name: &str) -> String {
     let reply = self.send("POST", "/flocks", Some(&json!({ "name": name })));
