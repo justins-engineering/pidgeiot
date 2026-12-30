@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::{Org, Person, Pigeon};
+use support::{Org, Person, Pigeon, store};
 
 /// An organization with one flock, one pigeon, one shared dashboard and an alert on each.
 struct Shared {
@@ -173,4 +173,18 @@ fn an_admin_makes_someone_a_viewer_by_role_or_by_invitation() {
   assert_eq!(joined.status, 201, "{}", joined.body);
   let mine = guest.call("GET", "/orgs", None).ok();
   assert_eq!(mine[0]["role"], json!("viewer"));
+}
+
+#[test]
+fn a_viewer_cannot_lift_an_alert_hold() {
+  let pigeon = SHARED.owner.new_pigeon(&SHARED.flock);
+  let path = format!("/pigeons/{}/suspension", pigeon.id);
+  let hold = |by: &Person, on: bool| by.call("PUT", &path, Some(json!({ "suspended": on })));
+  hold(&SHARED.owner, true).ok();
+  assert_eq!(hold(&SHARED.viewer, false).status, 403);
+
+  // What the alert evaluator reads.
+  let sql = "SELECT suspended_at IS NOT NULL FROM pigeons WHERE id = $1";
+  let row = store().query_one(sql, &[&pigeon.id]).expect("the pigeon");
+  assert!(row.get::<_, bool>(0), "alerts run again");
 }

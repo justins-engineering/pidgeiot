@@ -3160,16 +3160,22 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        let probe = proxy_to_pigeon_do(
+        let access = match check_pigeon_authz(
           probe_req,
           &principal.user_id,
           principal.org_roles_header(),
           &obj_id,
-          "/authz/check",
+          &pigeon_id,
         )
-        .await?;
-        if probe.status_code() >= 400 {
-          return probe.with_cors(&cors);
+        .await?
+        {
+          Ok(access) => access,
+          Err(resp) => return resp.with_cors(&cors),
+        };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
         }
         if let Err(e) = update_pigeon_suspension_pg_db(&client, &pigeon_id, None).await {
           console_error!("Alert hold not released for pigeon {pigeon_id}: {e}");
