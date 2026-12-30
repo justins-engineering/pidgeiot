@@ -9,6 +9,8 @@ mod device_shadow_usage;
 mod device_values;
 mod device_values_fuzz;
 mod helpers;
+mod internal_consent;
+mod internal_consent_fuzz;
 mod internal_device_psk;
 mod internal_device_psk_fuzz;
 mod refusals;
