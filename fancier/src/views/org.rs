@@ -347,7 +347,7 @@ fn MembersSection(
                             }
                           }
                         } else {
-                          span { class: "badge badge-outline", "{member_role.label()}" }
+                          span { class: "badge badge-outline whitespace-nowrap", "{member_role.label()}" }
                         }
                       }
                       td { class: "text-sm text-base-content/70",
@@ -523,7 +523,7 @@ fn InvitesSection(
                       tr { class: "hover",
                         td { class: "font-semibold", "{invite.email}" }
                         td {
-                          span { class: "badge badge-outline", "{invite.role.label()}" }
+                          span { class: "badge badge-outline whitespace-nowrap", "{invite.role.label()}" }
                         }
                         td { class: "text-sm text-base-content/70",
                           {

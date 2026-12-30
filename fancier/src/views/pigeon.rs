@@ -1564,6 +1564,13 @@ fn AclInfo(acl: PigeonAcl) -> Element {
     Ok(role) => role.label().to_string(),
     Err(_) => acl.role.clone(),
   };
+  // An organization's pigeon answers with the organization's row, not the reader's own.
+  let orgs = use_context::<crate::LocalSession>().orgs;
+  let holder = if orgs.read().contains_key(&acl.entity_id) {
+    "Your organization"
+  } else {
+    "You"
+  };
   rsx! {
     div { class: "flex flex-col justify-between items-stretch gap-4 bg-base-100 p-6 rounded-box border border-base-content/10 shadow-sm",
       div { class: "flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between md:px-4",
@@ -1584,12 +1591,12 @@ fn AclInfo(acl: PigeonAcl) -> Element {
               // Gecko ignores the id's hyphens when it sizes this column, which
               // pushes the role badge out of the card; above sm there is room.
               td { class: "wrap-anywhere sm:break-normal",
-                span { class: "mr-1 badge badge-outline badge-sm", "You" }
+                span { class: "mr-1 badge badge-outline badge-sm", "{holder}" }
                 "{acl.entity_id}"
               }
               td {
                 span {
-                  class: "badge badge-outline",
+                  class: "badge badge-outline whitespace-nowrap",
                   class: if acl.role == "owner" { "badge-primary" },
                   "{role}"
                 }
