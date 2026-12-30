@@ -14,7 +14,8 @@ Usage: scripts/test [command] [what]
   up, down, status    Start the test stack and leave it up, take it down, show its parts
 
 What to run: a file such as tests/api/device_shadow.rs or tests/pages/flocks.spec.js, the latter
-with a line (flocks.spec.js:12) if need be, or a part of a Rust test's name.
+with a line (flocks.spec.js:12) if need be, a part of a Rust test's name, or for integration one
+half: tests/api or tests/pages.
 
 Exit code: 0 all passed, 1 a test failed or was skipped under tests/, 2 wrong usage or nothing ran,
 3 the test stack did not start, or a secret of the run could not be taken out of a log.
@@ -168,6 +169,8 @@ run_level() {
       run_api ''
       run_playwright pages ''
       ;;
+    tests/api | tests/api/) run_api '' ;;
+    tests/pages | tests/pages/) run_playwright pages '' ;;
     tests/api/*) run_api "$(basename "$what" .rs)::" ;;
     tests/pages/*) run_playwright pages "${what#tests/}" ;;
     *) run_api "$what" ;;
@@ -194,7 +197,8 @@ run_level() {
 check_what() {
   local level=$1 what=$2 file=${2%:*}
   case $level:$what in
-  *:) return ;;
+  *: | integration:tests/api | integration:tests/api/) return ;;
+  integration:tests/pages | integration:tests/pages/) return ;;
   integration:tests/api/*.rs | integration:tests/pages/*.spec.js | system:tests/system/*.spec.js)
     file=$what
     ;;
