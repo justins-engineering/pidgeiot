@@ -6,8 +6,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use capsules::{ActivityEntry, ActivityPage};
-use serde_json::Value;
+use capsules::{ActivityEntry, ActivityPage, PigeonShadowView, effective_config, parse_layer};
+use serde_json::{Value, json};
 use tokio_postgres::{Client, types::Type};
 use uuid::Uuid;
 use worker::{Context, Env, Error, Method, Request, Response, Result, Url, console_error};
@@ -203,11 +203,9 @@ fn lookup(target: Target, body: &Value) -> Option<(&'static str, String, Option<
   let named = |key: &str| body[key].as_str().and_then(uuid);
   let found = match target {
     Target::Pigeon(id) => (
-      "SELECT f.org_id, COALESCE(NULLIF(p.name, ''), p.serial) AS subject,
-              s.target_config::text AS before
+      "SELECT f.org_id, COALESCE(NULLIF(p.name, ''), p.serial) AS subject, NULL AS before
        FROM pigeons p
        JOIN flocks f ON f.id = p.flock_id
-       LEFT JOIN pigeon_shadow s ON s.id = p.id
        WHERE p.id = $2",
       id.to_ascii_lowercase(),
       None,
@@ -430,8 +428,27 @@ fn joined(words: Vec<String>) -> Option<String> {
   (!words.is_empty()).then(|| words.join(", "))
 }
 
+/// A text as the store takes it: Postgres refuses a NUL, which would refuse the change with it.
 fn capped(text: Option<String>) -> Option<String> {
-  text.map(|text| text.chars().take(MAX_TEXT_CHARS).collect())
+  text.map(|text| {
+    let kept = text.chars().filter(|c| *c != '\0');
+    kept.take(MAX_TEXT_CHARS).collect()
+  })
+}
+
+/// The config a pigeon runs, as text, and the one it will run once `own` is its own layer. The
+/// layers alone would name keys the flock supplies as added or removed.
+async fn running_configs(env: &Env, pigeon_id: &str, own: &Value) -> Result<(String, Value)> {
+  let namespace = env.durable_object("PIGEONS")?;
+  let stub = namespace.id_from_string(pigeon_id)?.get_stub()?;
+  let mut answer = stub
+    .fetch_with_str("https://internal/pigeon/internal/shadow")
+    .await?;
+  let view: PigeonShadowView = answer.json().await?;
+  let flock = parse_layer(&view.flock_config.to_string()).unwrap_or_default();
+  // The route refuses anything but an object.
+  let after = own.as_object().map(|own| effective_config(&flock, own));
+  Ok((view.shadow.target_config.to_string(), json!(after)))
 }
 
 /// Records a change before the router sees it, and gives the entry to close once it is answered.
@@ -539,7 +556,18 @@ async fn open_entry(
     Target::BodyFlock | Target::BodyOrg | Target::Token => None,
   };
   let subject = capped(made.or(found.subject));
-  let detail = capped(detail_of(change.action, body, found.before.as_deref()));
+  let detail = match change {
+    Change {
+      action: action @ "pigeon_config",
+      target: Target::Pigeon(id),
+      ..
+    } => {
+      let (before, after) = running_configs(env, id, &body["target_config"]).await?;
+      detail_of(action, &json!({ "target_config": after }), Some(&before))
+    }
+    _ => detail_of(change.action, body, found.before.as_deref()),
+  };
+  let detail = capped(detail);
   let row = client
     .query_typed_one(
       "INSERT INTO organization_activity
@@ -666,7 +694,6 @@ pub async fn sweep_activity(env: &Env) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use serde_json::json;
 
   /// Routes that change something and that no organization's record holds.
   const LEFT_OUT: [&str; 16] = [
@@ -741,6 +768,14 @@ mod tests {
     let same = json!({ "interval": 60, "units": "C", "firmware": { "version": "1.0.0" } });
     assert_eq!(changed_keys(&same, Some(before)), None);
     assert_eq!(changed_keys(&json!({}), None), None);
+  }
+
+  #[test]
+  fn a_text_is_kept_short_and_without_a_nul() {
+    let text = |text: &str| capped(Some(text.to_string()));
+    assert_eq!(text("a\u{0}b\u{0}").as_deref(), Some("ab"));
+    assert_eq!(text(&"é".repeat(201)), Some("é".repeat(200)));
+    assert_eq!(capped(None), None);
   }
 
   #[test]

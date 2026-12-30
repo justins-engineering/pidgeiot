@@ -7143,7 +7143,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let email = payload.email.trim().to_lowercase();
-        if email.is_empty() || !email.contains('@') {
+        if !email.contains('@') || email.chars().any(char::is_control) {
           return Response::error("Bad Request: invalid invite email address", 400)
             .unwrap()
             .with_cors(&cors);

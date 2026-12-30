@@ -733,6 +733,8 @@ its way past it and discover the problem when a colleague accepts, which is the 
 find out. `POST /invites/accept` is therefore not gated: the seat was already spent when the
 invite was sent.
 
+`400` for an address without an `@` or with a control character in it.
+
 #### `GET /orgs/:org_id/invites`
 
 **Auth:** owner/admin
@@ -1061,7 +1063,7 @@ says whether any follow the last. `400` for a `before` that is not a UUID, `403`
 | `user_id`, `email` | Who asked, and their address at the time |
 | `action` | What was done, such as `pigeon_deleted`. `capsules::activity_label` lists them all |
 | `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made |
-| `detail` | A few words more, or `null`: the config keys that changed, a firmware version, the old and new role |
+| `detail` | A few words more, or `null`: the config keys whose value changes on the pigeon or flock, a firmware version, the old and new role |
 | `went_through` | `true` once the change was made, `false` when it was refused, `null` while it runs or when the answer was a `5xx`, which cannot say |
 
 **What is recorded.** Every change a person makes to the organization, its people, flocks, pigeons,

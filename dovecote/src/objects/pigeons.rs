@@ -602,6 +602,14 @@ impl DurableObject for Pigeons {
       // Trusted-internal like `/pigeon/acl/grant`: only the flock-config queue consumer calls it.
       "/pigeon/shadow/flock" => apply_flock_config(self, req).await,
       "/pigeon/token/refresh" => refresh_token(self, req).await,
+      // Trusted-internal: only the activity record reads it, to say what a write changes.
+      "/pigeon/internal/shadow" => match read_shadow_view(self) {
+        Ok(view) => Response::from_json(&view),
+        Err(e) => {
+          console_error!("PigeonShadow READ error: {e}");
+          Response::error("Internal Server Error", 500)
+        }
+      },
       "/pigeon/internal/psk" => get_device_psk_internal(self, req).await,
       "/pigeon/delete" => delete(self, req).await,
       "/pigeon/shell/execute" => execute_shell_command(self, req).await,

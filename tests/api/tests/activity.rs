@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::{Org, Person, Pigeon, activity_of, entry_of, refuse_records_of, store, sweep};
+use support::{
+  Org, Person, Pigeon, activity_of, config_of, entry_of, refuse_records_of, store, sweep,
+};
 
 /// An organization with an owner, one flock and one pigeon in it.
 struct Depot {
@@ -219,6 +221,51 @@ fn assigning_an_image_names_its_version() {
   let released = entry_of(&depot.owner, &depot.org, "firmware_released");
   assert_eq!(released["subject"], json!("2.4.0"));
   assert_eq!(released["detail"], json!("released"));
+}
+
+#[test]
+fn a_pigeons_entry_names_only_the_keys_its_running_config_changed_in() {
+  let depot = depot();
+  let image = depot.owner.upload(&depot.flock, "2.4.0", b"image").ok();
+  let firmware = json!({
+    "version": "2.4.0", "size": image["size"], "sha256": image["sha256"]
+  });
+  let config = json!({ "firmware": firmware, "units": "C", "page": 2 });
+  let body = json!({ "target_config": config, "config_version": 0 });
+  let path = format!("/flocks/{}/config", depot.flock);
+  depot.owner.call("PUT", &path, Some(body)).ok();
+  config_of(&depot.owner, &depot.pigeon, 1);
+
+  let path = format!("/pigeons/{}/shadow", depot.pigeon.id);
+  // The flock supplies what each write leaves out, its image included.
+  for (own, detail) in [
+    (json!({ "interval": 60 }), json!("interval")),
+    (json!({ "interval": 60, "units": "F" }), json!("units")),
+    (
+      json!({ "firmware": null }),
+      json!("firmware removed, interval, units"),
+    ),
+    (json!({}), json!("firmware 2.4.0")),
+    (json!({ "page": 2 }), json!(null)),
+  ] {
+    let body = json!({ "target_config": own });
+    depot.owner.call("PUT", &path, Some(body)).ok();
+    let entry = entry_of(&depot.owner, &depot.org, "pigeon_config");
+    assert_eq!(entry["detail"], detail, "{own}");
+  }
+}
+
+#[test]
+fn an_invited_address_with_a_control_character_is_a_bad_request() {
+  let depot = depot();
+  for email in ["a\u{0}@example.com", "a\n@example.com"] {
+    let body = json!({ "email": email, "role": "member" });
+    let path = "/orgs/{org}/invites";
+    let status = send(&depot, &depot.owner, "POST", path, Some(body));
+    assert_eq!(status, 400, "{email:?}");
+  }
+  let refused = entry_of(&depot.owner, &depot.org, "invite_created");
+  assert_eq!(refused["went_through"], json!(false));
 }
 
 #[test]
