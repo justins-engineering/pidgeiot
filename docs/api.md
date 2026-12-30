@@ -278,7 +278,8 @@ models above; dev and production don't set these vars, so it's a no-op there.
   token),
   `403` (authenticated but not authorized — wrong ACL role, CF Access rejection on staging, or a
   per-tier limit reached: see [Per-tier limits](#per-tier-limits)),
-  `404` (no matching route), `413` (log chunk or telemetry batch over the size cap), `500` (internal error — DB
+  `404` (no matching route), `411` (a firmware upload with no `Content-Length`), `413` (firmware image,
+  log chunk or telemetry batch over the size cap), `500` (internal error — DB
   connection failure, Durable Object dispatch failure, etc).
 - A NUL character in request text the route uses is a `400` and nothing is stored: `\u0000` in a
   string or key of a JSON body, `%00` in a query value. On most routes a field, query parameter or
@@ -1913,9 +1914,9 @@ catalog row holding the bytes
 and upload again. Binding an unbound row is
 [`PUT .../binding`](#put-flocksflock_idfirmwarefirmware_idbinding).
 
-The checks run in the order of this table. The first eight rows are decided without reading the
+The checks run in the order of this table. The first nine rows are decided without reading the
 body, though a client may see the refusal only once it has sent the body (a local `wrangler dev`
-delivers it then); the last seven can be decided only after the whole image is uploaded.
+delivers it then); the last eight can be decided only after the whole image is uploaded.
 
 | Status | When | Body read |
 |---|---|---|
@@ -1926,11 +1927,13 @@ delivers it then); the last seven can be decided only after the whole image is u
 | `400` | `Content-Length` is not a plain decimal number, or is `0` (an empty image). | no |
 | `413` | `Content-Length` is over 100 MB (100,000,000 bytes). | no |
 | `403` | The caller does not manage the flock. | no |
+| `400` | A query value holds a NUL character. | no |
 | `400` | `bound_pigeon_id` names no pigeon in this flock. | no |
 | `400` | The request body's stream failed partway. Nothing is stored. A client that drops the connection gets no answer. | in part |
 | `500` | Storing the body failed, or the body ended short of its `Content-Length` with no stream error; nothing is written and a retry is safe. | in part or yes |
 | `403` | The caller no longer manages the flock, or the flock is gone (a change reaches this check about 75 seconds after it is made). | yes |
 | `503` | "this image is being changed; try again": another write of the same image held its catalog lock past a two-second wait. Nothing is written. | yes |
+| `500` | What storage already holds for these bytes could not be read. Nothing is written; a retry is safe. | yes |
 | `400` | `bound_pigeon_id` names no pigeon in this flock, decided again under the image's lock. | yes |
 | `500` | The catalog rows and the R2 metadata disagree on the binding. Nothing is written. | yes |
 | `409` | The bytes are bound (by any catalog row, in any flock, or by the R2 object's metadata) and the upload states no binding (upload them bound to that pigeon), or another one. | yes |

@@ -981,8 +981,8 @@ fn needs_put(stored: Option<(Option<&str>, u64)>, bound: Option<&str>, size: u64
 }
 
 /// How long one copy may take. It runs under the image's lock, where every other write of the
-/// image waits two seconds and answers [`IMAGE_BUSY`]. A delete of the row's pigeon or flock
-/// waits the copy out, because the row written before it key-shares both.
+/// image waits two seconds and answers [`IMAGE_BUSY`]. A delete of the pigeon a bind names waits
+/// the copy out, because the row a bind writes before it key-shares the pigeon.
 const COPY_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long a copy stopped at [`COPY_LIMIT`] gets to settle. Together they stay under
@@ -1150,13 +1150,13 @@ async fn write_catalog_row(
 }
 
 /// Catalogues a staged upload under the image's lock: the facts are read, [`decide_upload`]
-/// rules, the row is written through a fence that refuses a changed binding, then the staged
-/// bytes are copied to the image's own key with the decided metadata ([`copy_object`]) and the
-/// transaction commits. The copy is skipped when that object is already stored as decided
+/// rules, the staged bytes are copied to the image's own key with the decided metadata
+/// ([`copy_object`]), then the row is written through a fence that refuses a changed binding and
+/// the transaction commits. The copy is skipped when that object is already stored as decided
 /// ([`needs_put`]). Content-addressed by `(flock_id, sha256)`: re-uploading the same bytes to
 /// the same flock, even under another `version` label, updates that row in place, and identical
-/// bytes in any flock share one R2 object. A failed copy rolls the row back; a failed commit
-/// after it leaves bytes with no new row, which no device is pointed at.
+/// bytes in any flock share one R2 object. A failed copy writes no row; a failed row or
+/// commit after it leaves bytes with no new row, which no device is pointed at.
 ///
 /// The body is always read and hashed first, known bytes included: a caller who knew only
 /// another tenant's sha256 could otherwise catalogue that image.
@@ -1200,6 +1200,14 @@ pub async fn upload_firmware(
       return Ok(Err(refused));
     }
 
+    // The row key-shares its flock and pigeon until the commit, so writing it before the copy
+    // would hold up a flock config save or a delete for as long as the copy takes.
+    if needs_put(stored, bound, staged.size)
+      && !copy_in_time(bucket, &staged.key, &object_key, sha256, staged.size, bound).await
+    {
+      return Ok(Err(refusal(500, STORAGE_FAILED)));
+    }
+
     let Some(image) =
       write_catalog_row(&tx, &flock_uuid, version, size, sha256, board, bound).await?
     else {
@@ -1209,11 +1217,6 @@ pub async fn upload_firmware(
       )));
     };
 
-    if needs_put(stored, bound, staged.size)
-      && !copy_in_time(bucket, &staged.key, &object_key, sha256, staged.size, bound).await
-    {
-      return Ok(Err(refusal(500, STORAGE_FAILED)));
-    }
     Ok::<_, Error>(Ok(image))
   }
   .await;
@@ -1735,7 +1738,7 @@ mod tests {
     let (middle, tail) = rest.split_at(4096);
     assert_eq!(
       intake_of(&[head, middle, tail]).finish(10_000),
-      Some(sha256_hex(&whole))
+      Some("3421d9aa928a94decb191ab8e8b76c1d8434bf602c5b3ba10ad42f54c8199c34".to_string())
     );
   }
 
