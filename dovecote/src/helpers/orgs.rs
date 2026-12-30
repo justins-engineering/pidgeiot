@@ -311,8 +311,8 @@ fn pigeon_holder(org_id: Option<Uuid>) -> PigeonHolder {
   org_id.map_or(PigeonHolder::Person, PigeonHolder::Org)
 }
 
-/// Who holds each of `pigeon_ids`, by its lowercase id, for the batch routes. A pigeon Postgres has no row for, or
-/// every one of them when it does not answer, is left out.
+/// Who holds each of `pigeon_ids`, by its lowercase id, for the batch routes. A pigeon Postgres
+/// has no row for, or every one of them when it does not answer, is left out.
 pub async fn load_pigeon_holders(
   env: &Env,
   pigeon_ids: &[String],
@@ -324,11 +324,17 @@ pub async fn load_pigeon_holders(
       return HashMap::new();
     }
   };
+  // Postgres refuses the whole list over one id with a NUL in it.
+  let ids: Vec<String> = pigeon_ids
+    .iter()
+    .filter(|id| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .map(|id| id.to_ascii_lowercase())
+    .collect();
   let rows = client
     .query_typed(
       "SELECT p.id, f.org_id FROM pigeons p JOIN flocks f ON f.id = p.flock_id
-       WHERE p.id IN (SELECT lower(asked) FROM unnest($1) asked);",
-      &[(&pigeon_ids, Type::TEXT_ARRAY)],
+       WHERE p.id = ANY($1);",
+      &[(&ids, Type::TEXT_ARRAY)],
     )
     .await;
   match rows {
