@@ -30,7 +30,7 @@ def empty_inventory(env="staging", **overrides):
   inv = {"env": env, "flocks": [], "pigeons": [], "acl": [], "acl_others": [], "orgs": [],
          "alerts": [], "alert_recipients": [], "dashboard_state": [], "dashboards": [],
          "invites": [],
-         "consent": [], "errors": 0, "contact": 0, "usage": 0, "member_refs": [],
+         "consent": [], "signups": 0, "errors": 0, "contact": 0, "usage": 0, "member_refs": [],
          "owner_email": 0, "org_identity": 0}
   inv.update(overrides)
   return inv
@@ -211,6 +211,10 @@ class Planner(unittest.TestCase):
     plan = self.plan(empty_inventory(rule_usage=1))
     self.assertEqual(plan["empty_envs"], [])
 
+  def test_a_waiting_signup_notice_alone_makes_an_environment_worth_sweeping(self):
+    plan = self.plan(empty_inventory(signups=1))
+    self.assertEqual(plan["empty_envs"], [])
+
   def test_a_stripe_carrying_org_is_held_until_the_flag_names_a_reason(self):
     inv = empty_inventory(orgs=[org_row("o1", customer="cus_x", subscription="sub_x")])
     self.assertIn("Stripe", self.plan(inv)["holds"][0])
@@ -277,6 +281,10 @@ class Sweep(unittest.TestCase):
   def labels(self, mode):
     return {label: sql for label, sql in purge.sweep_sql(mode)}
 
+  def test_only_this_accounts_waiting_signup_notice_is_swept(self):
+    self.assertEqual(self.labels("fixture")["signup_events"],
+                     "DELETE FROM signup_events WHERE identity_id = :'id'::uuid")
+
   def test_fixture_mode_takes_both_consent_purposes(self):
     self.assertNotIn("purpose", self.labels("fixture")["consent_events"])
 
@@ -305,13 +313,14 @@ class Sweep(unittest.TestCase):
   def test_every_footprint_table_is_swept_or_verified(self):
     swept = " ".join(sql for _label, sql in purge.sweep_sql("fixture"))
     verified = " ".join(purge.VERIFY_QUERIES.values())
-    for table in ("consent_events", "contact_submissions", "billing_usage_periods",
-                  "billing_meter_reports", "organization_members", "organization_invites",
-                  "pigeon_acl", "error_events", "dashboard_state", "dashboards"):
+    for table in ("consent_events", "signup_events", "contact_submissions",
+                  "billing_usage_periods", "billing_meter_reports", "organization_members",
+                  "organization_invites", "pigeon_acl", "error_events", "dashboard_state",
+                  "dashboards"):
       self.assertIn(table, swept, table)
     for table in ("flocks", "pigeon_acl", "alert_definitions", "organization_members",
-                  "organization_invites", "consent_events", "dashboard_state", "dashboards",
-                  "error_events", "contact_submissions", "billing_usage_periods"):
+                  "organization_invites", "consent_events", "signup_events", "dashboard_state",
+                  "dashboards", "error_events", "contact_submissions", "billing_usage_periods"):
       self.assertIn(table, verified, table)
     rules_swept = " ".join(sql for _label, sql in purge.sweep_sql("fixture", rules=True))
     rules_verified = " ".join(purge.RULE_VERIFY_QUERIES.values())
@@ -347,6 +356,8 @@ class RuleInventory(unittest.TestCase):
     for sql in purge.RULE_INVENTORY_QUERIES.values():
       self.assertIn(sql, db.sent)
     self.assertEqual(inv["rule_usage"], 0)
+    # A count left as rows is never empty, and would hold every account.
+    self.assertEqual(inv["signups"], 0)
 
 
 class Paths(unittest.TestCase):

@@ -86,6 +86,23 @@ In `fancier/CLAUDE.md`, loaded when a file under `fancier/` is read.
 - Every response returned from the top-level router must call `.with_cors(&cors)`, where `cors` is that route's own `build_cors(&ctx.env, &req)` result (see `dovecote/CLAUDE.md`) — there is no shared/global CORS instance to reference.
 - DB sync from a Durable Object back to Postgres is always best-effort/fire-and-log (`console_error!`), never blocking or failing the primary request.
 
+## Testing
+
+The full policy is `docs/testing.md`; read it before writing or fixing a test. The words are in
+`GLOSSARY.md` under Testing. What an agent must not break:
+
+- **Test first.** A change a customer or a device would notice, and every defect fix, starts
+  with a test that is seen to fail. Only the owner grants a skip.
+- **Independent check.** An expected value never comes from the product's code. Integration and
+  system tests live in the test crate, which does not depend on `dovecote`, `fancier` or
+  `capsules`, and read responses as raw JSON.
+- **Never change a failing test.** After its test handover a test is not edited, skipped, renamed or
+  deleted. A test believed wrong goes to the owner.
+- **Three retries.** One retry is one code edit plus one local run. After the third failed retry
+  on a test, stop on the branch and report. Nothing is pushed until it passes locally.
+- **No test hooks in the product:** no test-only route, and no clock switch.
+- **Code changes start from the saved build workflow.**
+
 ## Agent skills
 
 ### Issue tracker

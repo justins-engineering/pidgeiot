@@ -93,6 +93,9 @@ Nothing here is an agent action. The full reasoning is in
    only evidence the notice was given.
 6. Apply both migrations to production, in the same order, then deploy fancier and dovecote.
 
-**Rollback.** If the gate walls everyone out of the dashboard, redeploy the previous fancier
-version: the gate is client-side and dovecote needs no change, so the dashboard comes back
-without touching the database or the rows already written. Worth knowing before it is needed.
+**Rollback.** If the gate walls everyone out after a version bump, roll `dovecote` back first and
+then `fancier`, each to its build from before the bump. The old `dovecote` calls the old version
+current again, so every account that accepted it gets the dashboard back at once, and no row is
+touched. Never roll `fancier` back alone: `dovecote` still asks for the new version, the old pages
+cannot offer it, and the gate then has no button to accept with. If no version moved and the gate
+itself is broken, redeploying the previous `fancier` is enough.
