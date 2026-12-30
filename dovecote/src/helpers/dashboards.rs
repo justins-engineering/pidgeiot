@@ -92,8 +92,8 @@ pub enum DashboardAccess {
   Edit,
 }
 
-/// A personal dashboard is its owner's alone. An organization's is viewed by every member and
-/// edited by owners and admins, the same split as a flock's view and manage.
+/// A personal dashboard is its owner's alone. An organization's is viewed by everyone in it and
+/// edited by all but viewers.
 pub fn dashboard_access(
   user_id: Option<Uuid>,
   org_id: Option<Uuid>,
@@ -103,8 +103,8 @@ pub fn dashboard_access(
   match (user_id, org_id) {
     (Some(owner), None) if owner == *caller => DashboardAccess::Edit,
     (None, Some(_)) => match role_in_org {
-      Some(role) if role.is_manager() => DashboardAccess::Edit,
-      Some(_) => DashboardAccess::View,
+      Some(OrgRole::Viewer) => DashboardAccess::View,
+      Some(_) => DashboardAccess::Edit,
       None => DashboardAccess::None,
     },
     _ => DashboardAccess::None,
@@ -372,7 +372,7 @@ mod tests {
   }
 
   #[test]
-  fn org_managers_edit_and_members_view() {
+  fn everyone_in_an_organization_edits_but_viewers() {
     let org = Some(id(9));
     assert_eq!(
       dashboard_access(None, org, &id(2), Some(OrgRole::Owner)),
@@ -384,6 +384,10 @@ mod tests {
     );
     assert_eq!(
       dashboard_access(None, org, &id(2), Some(OrgRole::Member)),
+      DashboardAccess::Edit
+    );
+    assert_eq!(
+      dashboard_access(None, org, &id(2), Some(OrgRole::Viewer)),
       DashboardAccess::View
     );
     assert_eq!(

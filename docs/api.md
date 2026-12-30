@@ -109,11 +109,11 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`PUT /dashboard-state/:scope_key`](#put-dashboard-statescope_key) | session | Replace the caller's document for one scope |
 | [`DELETE /dashboard-state/:scope_key`](#delete-dashboard-statescope_key) | session | Drop the caller's document for one scope |
 | [`GET /dashboards`](#get-dashboards) | session | List the caller's dashboards and those of every org they belong to |
-| [`POST /dashboards`](#post-dashboards) | session; with `org_id`, org owner/admin | Create a personal or organization dashboard |
-| [`GET /dashboards/:dashboard_id`](#get-dashboardsdashboard_id) | owner, or any member of its org | Read one dashboard with its layout |
-| [`PUT /dashboards/:dashboard_id`](#put-dashboardsdashboard_id) | owner, or org owner/admin | Replace a dashboard's name and layout at a revision |
-| [`DELETE /dashboards/:dashboard_id`](#delete-dashboardsdashboard_id) | owner, or org owner/admin | Delete a dashboard |
-| [`POST /dashboards/:dashboard_id/copy`](#post-dashboardsdashboard_idcopy) | owner, or any member of its org | Copy a dashboard into a personal one |
+| [`POST /dashboards`](#post-dashboards) | session; with `org_id`, org owner/admin/member | Create a personal or organization dashboard |
+| [`GET /dashboards/:dashboard_id`](#get-dashboardsdashboard_id) | owner, or anyone in its org | Read one dashboard with its layout |
+| [`PUT /dashboards/:dashboard_id`](#put-dashboardsdashboard_id) | owner, or org owner/admin/member | Replace a dashboard's name and layout at a revision |
+| [`DELETE /dashboards/:dashboard_id`](#delete-dashboardsdashboard_id) | owner, or org owner/admin/member | Delete a dashboard |
+| [`POST /dashboards/:dashboard_id/copy`](#post-dashboardsdashboard_idcopy) | owner, or anyone in its org | Copy a dashboard into a personal one |
 | [`GET /account/terms`](#get-accountterms) | session | Which Terms version the account has accepted |
 | [`POST /account/terms`](#post-accountterms) | session | Record assent to the published Terms |
 | [`GET /demo/pigeons/:pigeon_id/telemetry`](#get-demopigeonspigeon_idtelemetry) | none | Latest values for the public demo pigeon |
@@ -539,6 +539,7 @@ the dashboard calls `viewer` "View-only":
 | Org-shared pigeons: viewer-level routes (read, shadow, telemetry, logs, alerts list/state) | yes | yes | yes | yes |
 | Org-shared pigeons: member-level routes (rename, change the shadow, log dictionary, alerts, suspension) | yes | yes | yes | no |
 | Org-shared pigeons: owner-level routes (delete, token refresh, shell, firmware, telemetry endpoint, board tag, moving to another flock) | yes | yes | no | no |
+| Shared dashboards: create, change and delete | yes | yes | yes | no |
 | View billing overview (`GET /orgs/:id/billing`) | yes | yes | no | no |
 | Manage billing (`POST /orgs/:id/billing/checkout`, `POST /orgs/:id/billing/portal`, `PUT /orgs/:id/billing/plan`) | yes | no | no | no |
 | View business details (`GET /orgs/:id/business-details`) | yes | no | no | no |
@@ -3488,8 +3489,8 @@ directly (`infra/migrations/2026-08-31-dashboard-state.sql`).
 
 A dashboard is a named page of widgets, in order. It belongs to exactly one person or one
 organization, never both. A personal dashboard is its owner's alone. An organization's is read
-by every member, and edited, renamed and deleted by its owners and admins; a member who wants
-to change one copies it into a personal dashboard.
+by everyone in it, and edited, renamed and deleted by its owners, admins and members; a viewer
+who wants to change one copies it into a personal dashboard.
 
 **Sharing a dashboard never shares data.** A layout holds only references: flock ids, pigeon
 ids, telemetry keys, ranges. Each widget reads its data through the routes above with the
@@ -3565,11 +3566,11 @@ curl -s https://api.pidgeiot.com/dashboards \
 
 #### `POST /dashboards`
 
-**Auth:** session; with `org_id`, org owner/admin
+**Auth:** session; with `org_id`, org owner/admin/member
 
 Body: `capsules::DashboardCreateRequest`, `{ "name": "...", "org_id": "<uuid>" | null,
 "layout": { ... } | null }`. Without `org_id` the dashboard is the caller's own; with it, the
-organization's, and only that org's owners and admins may create one (`403` otherwise). A
+organization's, and that org's owners, admins and members may create one (`403` otherwise). A
 missing `layout` starts the page empty. **201** with the stored `Dashboard` and a `Location`.
 
 ```sh
@@ -3581,30 +3582,30 @@ curl -s -X POST https://api.pidgeiot.com/dashboards \
 
 #### `GET /dashboards/:dashboard_id`
 
-**Auth:** owner, or any member of its org
+**Auth:** owner, or anyone in its org
 
 Returns the `Dashboard` with its layout. **404** when it does not exist or the caller cannot
 see it.
 
 #### `PUT /dashboards/:dashboard_id`
 
-**Auth:** owner, or org owner/admin
+**Auth:** owner, or org owner/admin/member
 
 Body: `capsules::DashboardUpdateRequest`, `{ "name": "...", "layout": { ... }, "revision": n }`,
 where `revision` is the one the client loaded. Replaces name and layout wholesale, bumps
 `revision` and answers the stored `Dashboard`. **409** when another save landed first: the body
 is then the dashboard as now stored, so the page can show it instead of writing over it. `403`
-for a member of the org who may view but not edit; `404` as for the `GET`.
+for a viewer in the org; `404` as for the `GET`.
 
 #### `DELETE /dashboards/:dashboard_id`
 
-**Auth:** owner, or org owner/admin
+**Auth:** owner, or org owner/admin/member
 
 **204**. An organization's dashboards also go when the organization is deleted.
 
 #### `POST /dashboards/:dashboard_id/copy`
 
-**Auth:** owner, or any member of its org
+**Auth:** owner, or anyone in its org
 
 Copies the layout into a new personal dashboard of the caller's, named after the source with
 " (copy)". No body. **201** with the new `Dashboard`; `400` when the caller already holds 50;

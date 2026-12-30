@@ -6236,12 +6236,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       let owner = match payload.org_id {
         None => DashboardOwner::Personal(caller),
         Some(org) => {
-          if !principal.org_role(&org).is_some_and(|role| role.is_manager()) {
+          let role = principal.org_role(&org);
+          if dashboard_access(None, Some(org), &caller, role) != DashboardAccess::Edit {
             // Roles come through Hyperdrive's cache, so a role or org made in the last minute
             // can still be refused here.
             return Response::error(
-              "Forbidden: only an organization's owners and admins create its dashboards. A \
-               role or organization made in the last minute can take that long to count.",
+              "Forbidden: only an organization's owners, admins and members create its \
+               dashboards. A role or organization made in the last minute can take that long to count.",
               403,
             )
             .unwrap()
