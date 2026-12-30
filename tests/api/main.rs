@@ -12,6 +12,7 @@ mod alerts;
 mod batch_bad_ids;
 mod dashboard_access;
 mod dashboard_layout;
+mod dashboard_state;
 mod dashboard_unreadable;
 mod dashboards;
 mod device_limiters;
