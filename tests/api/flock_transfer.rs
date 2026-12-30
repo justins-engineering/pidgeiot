@@ -34,16 +34,11 @@ fn a_manager_moves_their_flock_and_its_pigeons_to_the_organization(
   let listed = team.member.listed(&flock).expect("a member sees the flock");
   assert_eq!(listed["org_id"], team.org);
 
-  let user = team.user_id(customer);
+  // The mover's own row counts for nothing there, so it is not shown.
+  let expected = json!([{ "entity_id": team.org, "role": "owner" }]);
   for (pigeon, route) in pigeons.iter().zip(&routes) {
     let access = customer.send("GET", &format!("{route}/acl"), None);
-    let access = access.expect_status(200).json();
-    let access = access.as_array().expect("the access list is a list");
-    for entity in [&team.org, &user] {
-      let row = json!({ "entity_id": entity, "role": "owner" });
-      assert!(access.contains(&row), "{row} is missing from {access:?}");
-    }
-    assert_eq!(access.len(), 2, "nobody else has access: {access:?}");
+    assert_eq!(access.expect_status(200).json(), expected);
     // The device notices nothing.
     assert_eq!(pigeon.send("GET", "/shadow", None).status, 200);
     assert_eq!(team.member.send("GET", route, None).status, 200);

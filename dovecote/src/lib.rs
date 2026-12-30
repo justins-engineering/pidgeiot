@@ -8996,4 +8996,16 @@ mod tests {
       "SECURITY.md must publish the fingerprint of the key fancier serves"
     );
   }
+
+  #[test]
+  fn the_pigeon_named_in_a_path() {
+    for (path, named) in [
+      ("/pigeons/AB12/detail", Some("ab12")),
+      ("/pigeons/batch", Some("batch")),
+      ("/pigeons/", Some("")),
+      ("/flocks/x", None),
+    ] {
+      assert_eq!(super::pigeon_id_in_path(path).as_deref(), named, "{path}");
+    }
+  }
 }
