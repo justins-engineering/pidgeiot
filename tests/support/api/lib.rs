@@ -7,6 +7,7 @@
 //! with one stored. The backend then asks the real EU service, at an address that no setting changes
 //! and that has no stub yet.
 
+pub mod alerts;
 pub mod customer;
 pub mod db;
 pub mod device;

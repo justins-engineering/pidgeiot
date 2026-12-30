@@ -171,7 +171,18 @@ pub fn mail_sent_to(address: &str) -> Mail {
   let ids = mails_to(address);
   assert_eq!(ids.len(), 1, "how many mails went to the address");
 
-  let mail = kept_mail(&format!("?email_id={}", encoded(&ids[0])));
+  read_mail(&ids[0])
+}
+
+/// Every mail the backend sent to this address in the last five minutes, the oldest first. It does
+/// not wait for one.
+pub fn all_mail_to(address: &str) -> Vec<Mail> {
+  let ids = mails_to(address);
+  ids.iter().rev().map(|id| read_mail(id)).collect()
+}
+
+fn read_mail(id: &str) -> Mail {
+  let mail = kept_mail(&format!("?email_id={}", encoded(id)));
   let part = |name: &str| filled(&mail["result"][name], name);
   Mail {
     subject: part("subject"),

@@ -1,5 +1,10 @@
 //! Integration tests at the API. They run against the test stack: see `scripts/test integration`.
 
+mod alert_access;
+mod alert_limit;
+mod alert_recipients;
+mod alert_refusals;
+mod alerts;
 mod batch_bad_ids;
 mod device_limiters;
 mod device_shadow;
