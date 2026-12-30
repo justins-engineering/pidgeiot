@@ -1,7 +1,7 @@
 //! Moving a personal flock into an organization, `POST /flocks/:flock_id/transfer`.
 
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::firmware::new_pigeon_for;
 use support::flocks::{
   Caller, NO_FLOCK, Team, grant_plan, new_empty_organization, shared_team, stored_flock,
@@ -155,7 +155,11 @@ fn refuses(
 ) {
   let access = || {
     let list = keeper.send("GET", &format!("/pigeons/{}/acl", pigeon.id), None);
-    list.expect_status(200).json()
+    let list = list.expect_status(200).json();
+    let mut rows = list.as_array().expect("the access list is a list").clone();
+    // The document promises no order.
+    rows.sort_by_key(Value::to_string);
+    rows
   };
   let before = (stored_flock(flock), access());
   assert!(before.0.is_some(), "the flock is stored");

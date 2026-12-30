@@ -149,10 +149,18 @@ fn joined(owner: &Customer, org: &str, role: &str) -> Customer {
 }
 
 impl Customer {
-  /// Every flock this customer sees.
+  /// Every flock this customer sees, by id, each with its pigeons by id: the document promises no
+  /// order for either.
   pub fn flocks(&self) -> Vec<Value> {
     let list = self.send("GET", "/flocks", None).expect_status(200).json();
-    list.as_array().expect("the flocks are a list").clone()
+    let mut flocks = list.as_array().expect("the flocks are a list").clone();
+    for flock in &mut flocks {
+      let pigeons = flock["pigeon_ids"].as_array_mut();
+      let pigeons = pigeons.expect("a flock lists its pigeons");
+      pigeons.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+    }
+    flocks.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    flocks
   }
 
   /// The flock with this id, if this customer sees it.
