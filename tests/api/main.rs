@@ -13,6 +13,8 @@ mod internal_consent;
 mod internal_consent_fuzz;
 mod internal_device_psk;
 mod internal_device_psk_fuzz;
+mod internal_signup;
+mod internal_signup_fuzz;
 mod refusals;
 mod token_refresh;
 mod token_refresh_fuzz;
