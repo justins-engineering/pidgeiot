@@ -5,8 +5,10 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::{Value, json};
 
 use crate::customer::Customer;
+use crate::customer::Pigeon;
 use crate::db::{db, unix_seconds};
 use crate::firmware::encoded;
+use crate::firmware::new_pigeon_for;
 use crate::flocks::{Caller, Team, grant_plan, new_empty_organization};
 use crate::http::{Reply, send};
 use crate::stack;
@@ -78,6 +80,51 @@ impl Org<'_> {
   /// Everything stored of this organization.
   pub fn stored(&self) -> Value {
     stored_org(&self.id).expect("the organization is stored")
+  }
+
+  /// Lets someone in with this role and waits until it counts.
+  pub fn let_in(&self, customer: &Customer, role: &str) {
+    let invite = self.invite(&customer.email, role);
+    customer.accept(&invite.token).expect_status(201);
+    self.wait_for_role(customer, Some(role));
+  }
+
+  /// Gives someone of the shared team another role and waits until it counts.
+  pub fn give_role(&self, customer: &Customer, role: &str) {
+    let body = json!({ "role": role });
+    let route = self.route(&format!("/members/{}", self.team.user_id(customer)));
+    let given = self.team.owner.send("PUT", &route, Some(&body));
+    given.expect_status(200);
+    self.wait_for_role(customer, Some(role));
+  }
+
+  /// Takes someone of the shared team out and waits until it counts.
+  pub fn remove(&self, customer: &Customer) {
+    let route = self.route(&format!("/members/{}", self.team.user_id(customer)));
+    let removed = self.team.owner.send("DELETE", &route, None);
+    removed.expect_status(200);
+    self.wait_for_role(customer, None);
+  }
+
+  /// Registers a device in a new flock of this organization, as one of its managers.
+  pub fn new_pigeon_by(&self, maker: &Customer) -> Pigeon {
+    let owner = &self.team.owner;
+    let flock = owner.new_flock("Porch lights");
+    owner.transfer(&flock, &self.id).expect_status(200);
+    new_pigeon_for(maker, &flock, "Porch light", None)
+  }
+
+  /// Asks the organization's own routes, so that a test of its pigeons sees their first answer.
+  fn wait_for_role(&self, customer: &Customer, role: Option<&str>) {
+    let expected = match role {
+      None => [403, 403],
+      Some("member") => [200, 403],
+      Some(_) => [200, 200],
+    };
+    wait_until("the role counts", || {
+      let status = |rest| customer.send("GET", &self.route(rest), None).status;
+      [status(""), status("/invites")] == expected
+    });
   }
 }
 

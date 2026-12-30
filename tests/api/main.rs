@@ -53,6 +53,7 @@ mod nul_text_still_taken;
 mod org_access;
 mod org_fuzz;
 mod org_members;
+mod org_pigeon_access;
 mod org_seats;
 mod orgs;
 mod pigeon_access;
