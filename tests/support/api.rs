@@ -18,6 +18,8 @@ const KRATOS_ADMIN: &str = "http://127.0.0.1:4434";
 const STORE: &str = "postgres://kratos:secret@127.0.0.1:5432/dovecote";
 /// The dashboard origin the dev backend answers.
 const ORIGIN: &str = "http://localhost:4455";
+/// The board of every pigeon and firmware image made here.
+const BOARD: &str = "test_board";
 /// How long a mail may take to be captured.
 const MAIL_WAIT: Duration = Duration::from_secs(10);
 
@@ -69,7 +71,10 @@ fn send(
     }
     None => agent.run(request.body(()).expect("a valid request")),
   };
-  let mut answer = sent.expect("the local stack is up");
+  answer(sent.expect("the local stack is up"))
+}
+
+fn answer(mut answer: ureq::http::Response<ureq::Body>) -> Answer {
   let cookies = answer
     .headers()
     .get_all("Set-Cookie")
@@ -171,7 +176,21 @@ impl Person {
     text(&flock["id"])
   }
 
-  /// Registers an HTTPS pigeon in `flock`.
+  /// Uploads `bytes` as a firmware image for [`BOARD`], through `flock`.
+  pub fn upload(&self, flock: &str, version: &str, bytes: &[u8]) -> Answer {
+    let request = ureq::http::Request::builder()
+      .method("POST")
+      .uri(format!(
+        "{API}/flocks/{flock}/firmware?version={version}&board={BOARD}"
+      ))
+      .header("Cookie", &self.cookie)
+      .header("Origin", ORIGIN)
+      .body(bytes)
+      .expect("a valid request");
+    answer(agent().run(request).expect("the local stack is up"))
+  }
+
+  /// Registers an HTTPS pigeon of board [`BOARD`] in `flock`.
   pub fn new_pigeon(&self, flock: &str) -> Pigeon {
     let pigeon = self
       .call(
@@ -180,6 +199,7 @@ impl Person {
         Some(json!({
           "flock_id": flock,
           "name": "Test pigeon",
+          "board": BOARD,
           "connector": { "Https": { "endpoint": "", "token": "" } },
         })),
       )
@@ -276,6 +296,27 @@ impl Org {
 /// A connection to the dev store.
 pub fn store() -> Client {
   Client::connect(STORE, NoTls).expect("the dev Postgres is up")
+}
+
+/// The organization recorded as the maker of `pigeon`, which no answer carries yet.
+pub fn maker_of(pigeon: &Pigeon) -> Option<String> {
+  store()
+    .query_one(
+      "SELECT maker_org_id::text FROM pigeons WHERE id = $1",
+      &[&pigeon.id],
+    )
+    .expect("the maker")
+    .get(0)
+}
+
+/// Records `maker` as the maker of `pigeon`, as a handover from it would leave the row.
+pub fn set_maker(pigeon: &Pigeon, maker: &Org) {
+  store()
+    .execute(
+      "UPDATE pigeons SET maker_org_id = $2::text::uuid WHERE id = $1",
+      &[&pigeon.id, &maker.id],
+    )
+    .expect("maker set");
 }
 
 /// The addresses mailed about `subject`, sorted, once `count` mails are out or the wait is over.

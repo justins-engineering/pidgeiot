@@ -348,6 +348,7 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
               flock_id,
               flock_name: flock_name.clone(),
               pigeon_count: total + unavailable_total,
+              org_flock,
             }
           }
         }
@@ -396,16 +397,33 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
 /// counts. A pigeon this page could not load blocks the delete like any
 /// other, so `pigeon_count` includes it.
 #[component]
-fn FlockDangerZone(flock_id: uuid::Uuid, flock_name: String, pigeon_count: usize) -> Element {
+fn FlockDangerZone(
+  flock_id: uuid::Uuid,
+  flock_name: String,
+  pigeon_count: usize,
+  org_flock: bool,
+) -> Element {
   let nav = use_navigator();
   let mut confirming = use_signal(|| false);
   let mut error = use_signal(|| Option::<String>::None);
+  // An organization's firmware catalog is shared by its flocks and outlives this one.
+  let (description, removed) = if org_flock {
+    (
+      "Removes the flock and its alerts. Its pigeons must be gone first. Firmware images stay in your organization's catalog.",
+      " with its alert definitions. This cannot be undone.",
+    )
+  } else {
+    (
+      "Removes the flock with its firmware catalog and its alerts. Its pigeons must be gone first.",
+      " with its firmware catalog and alert definitions. This cannot be undone.",
+    )
+  };
 
   rsx! {
     DangerZone { id: "flock-danger-zone",
       DangerAction {
         title: "Delete this flock",
-        description: "Removes the flock with its firmware catalog and its alerts. Its pigeons must be gone first.",
+        description,
         label: "Delete Flock",
         onclick: move |_| confirming.set(true),
       }
@@ -439,7 +457,7 @@ fn FlockDangerZone(flock_id: uuid::Uuid, flock_name: String, pigeon_count: usize
         },
         "Deletes "
         strong { "{flock_name}" }
-        " with its firmware catalog and alert definitions. This cannot be undone."
+        "{removed}"
       }
     }
   }

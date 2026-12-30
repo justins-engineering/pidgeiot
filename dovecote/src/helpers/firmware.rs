@@ -14,7 +14,8 @@ static TABLE_READY: AtomicBool = AtomicBool::new(false);
 
 /// Ensures the `flock_firmware` catalog table, its index and its `board` and `bound_pigeon_id`
 /// columns once per isolate, logging anything missing first: a migration should already have
-/// created them.
+/// created them. An organization's catalog and `released` come only from
+/// infra/migrations/2026-12-30-org-firmware.sql, which moves rows as well.
 pub async fn ensure_flock_firmware_table(client: &Client) -> Result<()> {
   if TABLE_READY.load(Ordering::Relaxed) {
     return Ok(());
@@ -95,7 +96,8 @@ pub fn firmware_object_key(sha256: &str) -> String {
 }
 
 /// A catalog row from a statement that names `id, flock_id, version, size, sha256, board,
-/// bound_pigeon_id, uploaded_at`.
+/// bound_pigeon_id, released, uploaded_at`. `flock_id` is the flock the catalog was reached
+/// through, since an organization's row belongs to no flock.
 fn image_from_row(row: &tokio_postgres::Row) -> FirmwareImage {
   FirmwareImage {
     id: row.get("id"),
@@ -105,6 +107,7 @@ fn image_from_row(row: &tokio_postgres::Row) -> FirmwareImage {
     sha256: row.get("sha256"),
     board: row.get("board"),
     bound_pigeon_id: row.get("bound_pigeon_id"),
+    released: row.get("released"),
     uploaded_at: row.get("uploaded_at"),
   }
 }
@@ -140,7 +143,9 @@ impl FlockAccess {
   }
 }
 
-/// Backs `GET /flocks/:flock_id/firmware`. Takes a `FlockAccess` proof
+/// Backs `GET /flocks/:flock_id/firmware`. A catalog belongs to the flock's organization, or to
+/// the flock itself when it is personal: `COALESCE(org_id, flock_id)` here and in every
+/// statement below. Takes a `FlockAccess` proof
 /// rather than a bare `flock_id_str` -- only constructible via
 /// `authorize_flock`'s passing case, so a caller can't reach this query
 /// without the owner-gate having run first.
@@ -156,8 +161,12 @@ pub async fn list_flock_firmware(
 
   let rows = client
     .query_typed(
-      "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at
-       FROM flock_firmware WHERE flock_id = $1 ORDER BY uploaded_at DESC;",
+      "SELECT id, $1 AS flock_id, version, size, sha256, board, bound_pigeon_id, released,
+         uploaded_at
+       FROM flock_firmware
+       WHERE COALESCE(org_id, flock_id) =
+         (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $1)
+       ORDER BY uploaded_at DESC;",
       &[(&flock_uuid, Type::UUID)],
     )
     .await
@@ -172,7 +181,7 @@ pub async fn list_flock_firmware(
 /// The R2 custom-metadata key that carries an object's binding, read on every download.
 pub const BOUND_PIGEON_KEY: &str = "bound_pigeon_id";
 
-/// What the assign check needs of one flock's catalog row.
+/// What the assign check needs of a catalog row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogEntry {
   pub board: Option<String>,
@@ -242,7 +251,9 @@ async fn check_assignment(
   let rows = tx
     .query_typed(
       "SELECT board, bound_pigeon_id, now() AS read_at
-       FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+       FROM flock_firmware
+       WHERE sha256 = $2 AND COALESCE(org_id, flock_id) =
+         (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $1);",
       &[(flock_uuid, Type::UUID), (&sha256, Type::TEXT)],
     )
     .await
@@ -476,19 +487,20 @@ fn refusal(status: u16, message: &str) -> Refusal {
 /// An image's catalog rows, and who targets it, read under its lock.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CatalogFacts {
-  /// This flock's row for the image: `None` when it holds none, else that row's binding.
+  /// This catalog's row for the image: `None` when it holds none, else that row's binding.
   pub this_row: Option<Option<String>>,
-  /// The binding of every other flock's row for the image.
+  /// The binding of every other catalog's row for the image.
   pub other_rows: Vec<Option<String>>,
   /// Whether the pigeon the write names is in this flock.
   pub pigeon_in_flock: bool,
-  /// Names of this flock's pigeons, the named one left out, whose target is the image.
+  /// Names of the pigeons in this catalog's flocks, the named one left out, whose target is the
+  /// image, and of this catalog's other flocks whose layer names it.
   pub flock_targets: Vec<String>,
-  /// How many pigeons outside this flock, the named one left out, target it.
+  /// How many pigeons outside this catalog, the named one left out, target it.
   pub other_targets: i64,
   /// Whether this flock's layer names it.
   pub flock_layer: bool,
-  /// How many other flocks' layers name it.
+  /// How many flocks' layers outside this catalog name it.
   pub other_layers: i64,
 }
 
@@ -506,6 +518,10 @@ const INCONSISTENT: &str =
 const NOT_IN_FLOCK: &str = "Bad Request: bound_pigeon_id names no pigeon in this flock";
 const HELD_UNBOUND_ELSEWHERE: &str =
   "Conflict: another flock's catalog holds these bytes unbound; upload a different build";
+const RELEASED: &str =
+  "Conflict: this image is released, so it cannot be bound to one pigeon; withdraw it first";
+const BOUND_NOT_RELEASED: &str =
+  "Conflict: this image is built for one pigeon only and cannot be released";
 /// A bind of a row another pigeon holds. Not "delete it": that would remove the other pigeon's
 /// image, and the dashboard lists no row bound to another pigeon, so this one was bound since.
 const BOUND_ELSEWHERE: &str =
@@ -688,28 +704,41 @@ async fn read_catalog_facts(
 ) -> Result<CatalogFacts> {
   #[derive(serde::Deserialize)]
   struct RowBinding {
-    flock_id: Uuid,
+    here: bool,
     bound: Option<String>,
   }
 
   let row = tx
     .query_typed_one(
-      "SELECT
+      "WITH here AS (
+         SELECT COALESCE(org_id, id) AS catalog FROM flocks WHERE id = $1
+       ), sharing AS (
+         SELECT f.id, f.name FROM flocks f JOIN here ON COALESCE(f.org_id, f.id) = here.catalog
+       )
+       SELECT
          (SELECT COALESCE(json_agg(json_build_object(
-             'flock_id', ff.flock_id, 'bound', ff.bound_pigeon_id)), '[]')::text
+             'here', COALESCE(ff.org_id, ff.flock_id) = (SELECT catalog FROM here),
+             'bound', ff.bound_pigeon_id)), '[]')::text
           FROM flock_firmware ff WHERE ff.sha256 = $2) AS rows,
          EXISTS (SELECT 1 FROM pigeons p WHERE p.id = $3 AND p.flock_id = $1) AS pigeon_in_flock,
-         (SELECT COALESCE(json_agg(COALESCE(p.name, p.id) ORDER BY p.name), '[]')::text
-          FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
-          WHERE p.flock_id = $1 AND p.id IS DISTINCT FROM $3
-            AND s.target_config #>> '{firmware,sha256}' = $2) AS flock_targets,
+         (SELECT COALESCE(json_agg(t.name ORDER BY t.flock, t.name), '[]')::text FROM (
+            SELECT COALESCE(p.name, p.id) AS name, false AS flock
+            FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+            WHERE p.flock_id IN (SELECT id FROM sharing) AND p.id IS DISTINCT FROM $3
+              AND s.target_config #>> '{firmware,sha256}' = $2
+            UNION ALL
+            SELECT 'the config of flock ' || f.name, true
+            FROM flocks f JOIN sharing ON sharing.id = f.id
+            WHERE f.id <> $1 AND f.target_config #>> '{firmware,sha256}' = $2
+          ) t) AS flock_targets,
          (SELECT count(*) FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
-          WHERE p.flock_id <> $1 AND p.id IS DISTINCT FROM $3
+          WHERE p.flock_id NOT IN (SELECT id FROM sharing) AND p.id IS DISTINCT FROM $3
             AND s.target_config #>> '{firmware,sha256}' = $2) AS other_targets,
          EXISTS (SELECT 1 FROM flocks f
           WHERE f.id = $1 AND f.target_config #>> '{firmware,sha256}' = $2) AS flock_layer,
          (SELECT count(*) FROM flocks f
-          WHERE f.id <> $1 AND f.target_config #>> '{firmware,sha256}' = $2) AS other_layers,
+          WHERE f.id NOT IN (SELECT id FROM sharing)
+            AND f.target_config #>> '{firmware,sha256}' = $2) AS other_layers,
          now() AS read_at;",
       &[
         (flock_id, Type::UUID),
@@ -738,7 +767,7 @@ async fn read_catalog_facts(
     ..CatalogFacts::default()
   };
   for binding in rows {
-    if binding.flock_id == *flock_id {
+    if binding.here {
       facts.this_row = Some(binding.bound);
     } else {
       facts.other_rows.push(binding.bound);
@@ -795,8 +824,9 @@ fn read_back_whole(bytes: &[u8], sha256: &str, size: i64) -> bool {
   bytes.len() as i64 == size && sha256_hex(bytes) == sha256
 }
 
-/// Inserts or updates this flock's row for an image, `None` when the row exists with another
-/// binding: the fence repeats [`decide_upload`]'s rule in the write itself.
+/// Inserts or updates the catalog's row for an image, `None` when the row exists with another
+/// binding: the fence repeats [`decide_upload`]'s rule in the write itself. The flock's row is
+/// locked, so an upload during its transfer lands in the catalog the transfer leaves it with.
 async fn write_catalog_row(
   tx: &tokio_postgres::Transaction<'_>,
   flock_id: &Uuid,
@@ -808,14 +838,17 @@ async fn write_catalog_row(
 ) -> Result<Option<FirmwareImage>> {
   let rows = tx
     .query_typed(
-      "INSERT INTO flock_firmware (flock_id, version, size, sha256, board, bound_pigeon_id)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (flock_id, sha256) DO UPDATE SET
+      "INSERT INTO flock_firmware
+         (flock_id, org_id, version, size, sha256, board, bound_pigeon_id)
+       SELECT CASE WHEN f.org_id IS NULL THEN f.id END, f.org_id, $2, $3, $4, $5, $6
+       FROM flocks f WHERE f.id = $1 FOR SHARE
+       ON CONFLICT (COALESCE(org_id, flock_id), sha256) DO UPDATE SET
          version = EXCLUDED.version,
          board = EXCLUDED.board,
          uploaded_at = now()
        WHERE flock_firmware.bound_pigeon_id IS NOT DISTINCT FROM EXCLUDED.bound_pigeon_id
-       RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
+       RETURNING id, $1 AS flock_id, version, size, sha256, board, bound_pigeon_id, released,
+         uploaded_at;",
       &[
         (flock_id, Type::UUID),
         (&version, Type::TEXT),
@@ -835,9 +868,9 @@ async fn write_catalog_row(
 
 /// Stores an upload under the image's lock: the facts are read, [`decide_upload`] rules, the
 /// row is written through a fence that refuses a changed binding, then the bytes are put with
-/// the decided metadata and the transaction commits. Content-addressed by `(flock_id, sha256)`:
-/// re-uploading the same bytes to the same flock, even under another `version` label, updates
-/// that row in place, and identical bytes in any flock share one R2 object. A failed put rolls
+/// the decided metadata and the transaction commits. Content-addressed by catalog and sha256:
+/// re-uploading the same bytes to the same catalog, even under another `version` label, updates
+/// that row in place, and identical bytes in any catalog share one R2 object. A failed put rolls
 /// the row back; a failed commit after it leaves bytes with no new row, which no device is
 /// pointed at.
 #[allow(clippy::too_many_arguments)]
@@ -892,7 +925,7 @@ pub async fn upload_firmware(
   end_catalog(tx, outcome).await
 }
 
-/// Binds this flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
+/// Binds the flock's catalog row `firmware_id` to `pigeon_id` under the image's lock, by
 /// [`decide_bind`]. The object is read whole, checked against the row's size and sha256, and put
 /// again with the metadata, since R2 has no metadata-only update. `Ok(Ok(None))` is an unknown
 /// row.
@@ -919,9 +952,11 @@ pub async fn bind_firmware(
     }
     let rows = tx
       .query_typed(
-        "SELECT id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at,
-           now() AS read_at
-         FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
+        "SELECT id, $2 AS flock_id, version, size, sha256, board, bound_pigeon_id, released,
+           uploaded_at, now() AS read_at
+         FROM flock_firmware
+         WHERE id = $1 AND COALESCE(org_id, flock_id) =
+           (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $2);",
         &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
       )
       .await
@@ -932,6 +967,9 @@ pub async fn bind_firmware(
     let Some(current) = rows.first().map(image_from_row) else {
       return Ok(Ok(None));
     };
+    if current.released {
+      return Ok(Err(refusal(409, RELEASED)));
+    }
 
     let object_key = firmware_object_key(&sha256);
     let Ok(r2) = head_binding(bucket, &object_key).await else {
@@ -955,8 +993,9 @@ pub async fn bind_firmware(
         let rows = tx
           .query_typed(
             "UPDATE flock_firmware SET bound_pigeon_id = $3
-             WHERE id = $1 AND flock_id = $2 AND bound_pigeon_id IS NULL
-             RETURNING id, flock_id, version, size, sha256, board, bound_pigeon_id, uploaded_at;",
+             WHERE id = $1 AND bound_pigeon_id IS NULL AND NOT released
+             RETURNING id, $2 AS flock_id, version, size, sha256, board, bound_pigeon_id,
+               released, uploaded_at;",
             &[
               (firmware_id, Type::UUID),
               (flock_id, Type::UUID),
@@ -999,7 +1038,7 @@ pub async fn bind_firmware(
   end_catalog(tx, outcome).await
 }
 
-/// The sha256 of this flock's catalog row `firmware_id`, `None` for none. Inside the write's
+/// The sha256 of the flock's catalog row `firmware_id`, `None` for none. Inside the write's
 /// transaction and carrying `now()`, so a row deleted a moment ago is not found.
 async fn catalog_row_sha(
   tx: &tokio_postgres::Transaction<'_>,
@@ -1008,7 +1047,9 @@ async fn catalog_row_sha(
 ) -> Result<Option<String>> {
   let rows = tx
     .query_typed(
-      "SELECT sha256, now() AS read_at FROM flock_firmware WHERE id = $1 AND flock_id = $2;",
+      "SELECT sha256, now() AS read_at FROM flock_firmware
+       WHERE id = $1 AND COALESCE(org_id, flock_id) =
+         (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $2);",
       &[(firmware_id, Type::UUID), (flock_id, Type::UUID)],
     )
     .await
@@ -1023,20 +1064,21 @@ async fn catalog_row_sha(
 /// `RETURNING`, whose subqueries see the rows as they were before it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeleteFacts {
-  /// Names of this flock's pigeons whose target is the image.
+  /// Names of the pigeons in this catalog's flocks whose target is the image, and of this
+  /// catalog's other flocks whose layer names it.
   pub flock_targets: Vec<String>,
-  /// How many pigeons outside this flock target it.
+  /// How many pigeons outside this catalog target it.
   pub other_targets: i64,
   /// Whether this flock's layer names it.
   pub flock_layer: bool,
-  /// How many other flocks' layers name it.
+  /// How many flocks' layers outside this catalog name it.
   pub other_layers: i64,
-  /// How many other catalog rows, in any flock, hold the same bytes.
+  /// How many other catalogs' rows hold the same bytes.
   pub other_rows: i64,
 }
 
-/// Whether a catalog row may be deleted, and `Ok(true)` when its bytes go too. This flock's
-/// pigeons and layer always hold it. Pigeons elsewhere download by sha256, not through this row,
+/// Whether a catalog row may be deleted, and `Ok(true)` when its bytes go too. The pigeons and
+/// layers of this catalog's flocks always hold it. Pigeons elsewhere download by sha256, not through this row,
 /// so they hold it only when it is the last row and its bytes would go.
 pub fn decide_delete(facts: &DeleteFacts) -> std::result::Result<bool, Refusal> {
   if !facts.flock_targets.is_empty() || facts.flock_layer {
@@ -1053,7 +1095,7 @@ pub fn decide_delete(facts: &DeleteFacts) -> std::result::Result<bool, Refusal> 
   Ok(last)
 }
 
-/// Deletes this flock's row `firmware_id` inside `tx` and answers what still names its bytes,
+/// Deletes the flock's catalog row `firmware_id` inside `tx` and answers what still names its bytes,
 /// `None` for no such row.
 async fn delete_catalog_row(
   tx: &tokio_postgres::Transaction<'_>,
@@ -1062,20 +1104,32 @@ async fn delete_catalog_row(
 ) -> Result<Option<DeleteFacts>> {
   let rows = tx
     .query_typed(
-      "DELETE FROM flock_firmware WHERE id = $1 AND flock_id = $2
+      "WITH here AS (
+         SELECT COALESCE(org_id, id) AS catalog FROM flocks WHERE id = $2
+       ), sharing AS (
+         SELECT f.id, f.name FROM flocks f JOIN here ON COALESCE(f.org_id, f.id) = here.catalog
+       )
+       DELETE FROM flock_firmware
+       WHERE id = $1 AND COALESCE(org_id, flock_id) = (SELECT catalog FROM here)
        RETURNING
-         (SELECT COALESCE(json_agg(COALESCE(p.name, p.id) ORDER BY p.name), '[]')::text
-          FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
-          WHERE p.flock_id = $2
-            AND s.target_config #>> '{firmware,sha256}' = flock_firmware.sha256)
-           AS flock_targets,
+         (SELECT COALESCE(json_agg(t.name ORDER BY t.flock, t.name), '[]')::text FROM (
+            SELECT COALESCE(p.name, p.id) AS name, false AS flock
+            FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
+            WHERE p.flock_id IN (SELECT id FROM sharing)
+              AND s.target_config #>> '{firmware,sha256}' = flock_firmware.sha256
+            UNION ALL
+            SELECT 'the config of flock ' || f.name, true
+            FROM flocks f JOIN sharing ON sharing.id = f.id
+            WHERE f.id <> $2
+              AND f.target_config #>> '{firmware,sha256}' = flock_firmware.sha256
+          ) t) AS flock_targets,
          (SELECT count(*) FROM pigeon_shadow s JOIN pigeons p ON p.id = s.id
-          WHERE p.flock_id <> $2
+          WHERE p.flock_id NOT IN (SELECT id FROM sharing)
             AND s.target_config #>> '{firmware,sha256}' = flock_firmware.sha256)
            AS other_targets,
          EXISTS (SELECT 1 FROM flocks f WHERE f.id = $2
            AND f.target_config #>> '{firmware,sha256}' = flock_firmware.sha256) AS flock_layer,
-         (SELECT count(*) FROM flocks f WHERE f.id <> $2
+         (SELECT count(*) FROM flocks f WHERE f.id NOT IN (SELECT id FROM sharing)
            AND f.target_config #>> '{firmware,sha256}' = flock_firmware.sha256) AS other_layers,
          (SELECT count(*) FROM flock_firmware o
           WHERE o.sha256 = flock_firmware.sha256 AND o.id <> flock_firmware.id) AS other_rows;",
@@ -1100,7 +1154,7 @@ async fn delete_catalog_row(
   }))
 }
 
-/// Deletes this flock's catalog row `firmware_id` under its image's lock, by [`decide_delete`],
+/// Deletes the flock's catalog row `firmware_id` under its image's lock, by [`decide_delete`],
 /// and commits. When no other row anywhere held the bytes, the R2 object goes after the commit
 /// ([`remove_unheld_bytes`]): bytes deleted before a commit that then failed would leave a row
 /// an assign passes and a device cannot download. `Ok(Ok(None))` is an unknown row.
@@ -1143,7 +1197,7 @@ pub async fn delete_firmware(
   }
 }
 
-/// Whether any catalog row, in any flock, holds the bytes `sha256` names.
+/// Whether any catalog row, in any catalog, holds the bytes `sha256` names.
 async fn bytes_held(tx: &Transaction<'_>, sha256: &str) -> Result<bool> {
   let row = tx
     .query_typed_one(
@@ -1188,7 +1242,40 @@ async fn remove_unheld_bytes(client: &mut Client, bucket: &Bucket, sha256: &str,
   }
 }
 
-/// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's flock it may take, unbound
+/// Marks the flock's catalog row `firmware_id` released, or not. An image bound to one pigeon
+/// stays unreleased and is refused. `Ok(None)` is an unknown row.
+pub async fn release_firmware(
+  client: &Client,
+  flock_id: &Uuid,
+  firmware_id: &Uuid,
+  released: bool,
+) -> Result<std::result::Result<Option<FirmwareImage>, Refusal>> {
+  let rows = client
+    .query_typed(
+      "UPDATE flock_firmware SET released = $3 AND bound_pigeon_id IS NULL
+       WHERE id = $1 AND COALESCE(org_id, flock_id) =
+         (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $2)
+       RETURNING id, $2 AS flock_id, version, size, sha256, board, bound_pigeon_id, released,
+         uploaded_at;",
+      &[
+        (firmware_id, Type::UUID),
+        (flock_id, Type::UUID),
+        (&released, Type::BOOL),
+      ],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware release write error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  let image = rows.first().map(image_from_row);
+  if released && image.as_ref().is_some_and(|image| !image.released) {
+    return Ok(Err(refusal(409, BOUND_NOT_RELEASED)));
+  }
+  Ok(Ok(image))
+}
+
+/// Backs `GET /pigeons/:pigeon_id/firmware`: the rows of the pigeon's catalog it may take, unbound
 /// or bound to it, newest first. One statement through the Postgres mirror's flock, so a row
 /// bound to another pigeon is never sent; `now()` keeps a fresh bind from being hidden by
 /// Hyperdrive's cache. Takes the pigeon's `PigeonAccess` proof, as the other pigeon reads do.
@@ -1200,9 +1287,10 @@ pub async fn list_pigeon_firmware(
   let pigeon_id = access.pigeon_id();
   let rows = client
     .query_typed(
-      "SELECT ff.id, ff.flock_id, ff.version, ff.size, ff.sha256, ff.board, ff.bound_pigeon_id,
-         ff.uploaded_at, now() AS read_at
-       FROM pigeons p JOIN flock_firmware ff ON ff.flock_id = p.flock_id
+      "SELECT ff.id, p.flock_id, ff.version, ff.size, ff.sha256, ff.board, ff.bound_pigeon_id,
+         ff.released, ff.uploaded_at, now() AS read_at
+       FROM pigeons p JOIN flocks f ON f.id = p.flock_id
+         JOIN flock_firmware ff ON COALESCE(ff.org_id, ff.flock_id) = COALESCE(f.org_id, f.id)
        WHERE p.id = $1 AND (ff.bound_pigeon_id IS NULL OR ff.bound_pigeon_id = $1)
        ORDER BY ff.uploaded_at DESC;",
       &[(&pigeon_id, Type::TEXT)],

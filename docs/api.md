@@ -66,10 +66,11 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /pigeons/:pigeon_id/shadow`](#get-pigeonspigeon_idshadow) | viewer | Read the desired/reported config pair |
 | [`PUT /pigeons/:pigeon_id/shadow`](#put-pigeonspigeon_idshadow) | member | Set a new target config; also assigns firmware |
 | [`GET /flocks/:flock_id/shadow/versions`](#get-flocksflock_idshadowversions) | flock: view | Shadow versions, and chosen config keys, for every pigeon in a flock |
-| [`POST /flocks/:flock_id/firmware`](#post-flocksflock_idfirmware) | flock: manage | Upload an image into the flock's firmware catalog |
-| [`GET /flocks/:flock_id/firmware`](#get-flocksflock_idfirmware) | flock: view | List the flock's firmware catalog |
+| [`POST /flocks/:flock_id/firmware`](#post-flocksflock_idfirmware) | flock: manage | Upload an image into the firmware catalog |
+| [`GET /flocks/:flock_id/firmware`](#get-flocksflock_idfirmware) | flock: view | List the firmware catalog |
 | [`PUT /flocks/:flock_id/firmware/:firmware_id/binding`](#put-flocksflock_idfirmwarefirmware_idbinding) | flock: manage | Bind an unbound catalog image to one pigeon |
-| [`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id) | flock: manage | Delete a catalog image no pigeon of the flock targets |
+| [`PUT /flocks/:flock_id/firmware/:firmware_id/release`](#put-flocksflock_idfirmwarefirmware_idrelease) | flock: manage | Mark a catalog image released, or withdraw it |
+| [`DELETE /flocks/:flock_id/firmware/:firmware_id`](#delete-flocksflock_idfirmwarefirmware_id) | flock: manage | Delete a catalog image nothing targets |
 | [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware) | viewer | List the catalog images this pigeon may take |
 | [`GET /flocks/:flock_id/config`](#get-flocksflock_idconfig) | flock: view | Read the config layer every member inherits |
 | [`PUT /flocks/:flock_id/config`](#put-flocksflock_idconfig) | flock: manage | Replace the flock's config layer and send it to every member |
@@ -466,9 +467,10 @@ Objects lived on. Delete the pigeons first, one at a time, through
 
 `403` when the caller neither owns the flock nor is an owner/admin of the org that does, and
 for an unknown flock id (missing and forbidden are deliberately indistinguishable). Returns
-`200` with an empty body on success, and on a flock that was already gone. Firmware images the
-flock's catalog referenced stay in R2: object keys are the image's own sha256, shared across
-flocks. The flock's [rules](#rules) go with it, and their script in the rules namespace is
+`200` with an empty body on success, and on a flock that was already gone. An organization's
+[firmware catalog](#firmware) keeps the images uploaded through the flock; a personal flock's
+catalog goes with it, and its images' bytes stay in R2, since object keys are the image's own
+sha256, shared across catalogs. The flock's [rules](#rules) go with it, and their script in the rules namespace is
 deleted after the flock is.
 
 The emptiness guard and the delete are one statement, but a pigeon created against this flock
@@ -500,6 +502,10 @@ a failed transfer is safe. Only after every DO write lands does `flocks.org_id` 
 Postgres `pigeon_acl` mirror is then synced best-effort per the usual convention. Returns the
 updated `capsules::Flock` (now carrying `org_id`), or `404` when the flock was deleted while
 the transfer ran.
+
+In the same transaction the flock's firmware images join the organization's
+[catalog](#firmware) (an image it already holds is kept once, as the organization labelled it),
+and the organization is recorded as the maker of the flock's pigeons.
 
 The flock's per-user ACL rows stay stored, but from here on only a role in the organization
 opens its pigeons, for the person who transferred it too. Remove a member and their access goes
@@ -663,7 +669,8 @@ has.
 **Auth:** owner
 
 Deletes the org **only when it owns no flocks** (`409` otherwise — transfer or delete them
-first). Membership and invite rows cascade. Returns `200` with an empty body.
+first). Membership and invite rows and the firmware catalog cascade, and a pigeon it made that
+another organization holds takes that organization as its maker. Returns `200` with an empty body.
 
 An org with a Stripe customer is deleted only when Stripe holds no subscription for it that has
 not ended: the route takes the same billing lock as
@@ -1883,9 +1890,11 @@ with `truncated` set when the flock holds more.
 
 ### Firmware
 
-Firmware images (signed MCUboot application binaries) are catalogued per-**flock**, not
-per-pigeon — they're shared across every pigeon in a flock's hardware fleet rather than
-duplicated per-pigeon. The binary itself lives in R2, content-addressed by `sha256`
+Firmware images (signed MCUboot application binaries) are in a catalog that every flock of an
+**organization** shares; a personal flock has its own. The routes name a flock and act on the
+catalog that flock uses, so an image uploaded through one flock of an organization is listed,
+assigned and deleted through any other. "This flock's catalog" below means that one, and an
+image's `flock_id` is the flock in the request. The binary itself lives in R2, content-addressed by `sha256`
 (`firmware/<sha256>.bin`); only metadata lives in Postgres. A pigeon's *assigned* firmware is a
 separate, per-pigeon concern set via its own shadow (see above), not here.
 
@@ -1900,6 +1909,15 @@ built in, so on any other pigeon it takes that pigeon's identity. A bound row ha
   [`GET /device/pigeons/:pigeon_id/firmware`](#get-devicepigeonspigeon_idfirmware), and
   `STATUS FOTA_NONE` on a NIDD `FOTA_REQ`. An object whose metadata cannot be read is refused the
   same way; one with no metadata serves any pigeon.
+
+**An image can be released.** `released` is `false` until a flock manager
+[sets it](#put-flocksflock_idfirmwarefirmware_idrelease). It marks an image an organization offers
+to others that hold pigeons it made; it changes nothing yet, since no route gives another
+organization access to a catalog. An image bound to one pigeon is never released.
+
+**Each pigeon records its maker**, the organization it was registered in, or the first one its
+personal flock was transferred to. The server sets it, moving the pigeon to another flock does
+not change it, and it gives no access. No answer carries it yet.
 
 #### `POST /flocks/:flock_id/firmware`
 
@@ -1946,9 +1964,9 @@ and upload again. Binding an unbound row is
 - `503` "this image is being changed; try again" when another write of the same image held its
   catalog lock past a two-second wait; nothing is written.
 
-Re-uploading identical bytes to the same flock (even under a different `version` label) updates
+Re-uploading identical bytes to the same catalog, through any of its flocks (even under a different `version` label) updates
 the existing catalog row in place rather than creating a duplicate — both the Postgres row and
-the R2 object are content-addressed by `(flock_id, sha256)`/`sha256` respectively; a re-upload's
+the R2 object are content-addressed, by catalog and `sha256` and by `sha256` alone; a re-upload's
 `board` overwrites whatever was previously stored for that row. The rules are decided under a
 per-image lock that every catalog write for those bytes takes first, and the bytes are stored
 inside the same transaction as the row, so a failed store writes no row.
@@ -1968,19 +1986,20 @@ curl -s -X POST 'https://api.pidgeiot.com/flocks/<flock_id>/firmware?version=0.1
   "sha256": "9f2a...",
   "board": "circuitdojo_feather/nrf9160/ns",
   "bound_pigeon_id": null,
+  "released": false,
   "uploaded_at": "2026-07-17T15:21:08Z"
 }
 ```
 
 (`capsules::FirmwareImage`.) `bound_pigeon_id` names the one pigeon an image is built for, when
-that pigeon's endpoint and token are in the bytes, and is `null` for an image any pigeon of the
-flock may take.
+that pigeon's endpoint and token are in the bytes, and is `null` for an image any pigeon using
+the catalog may take.
 
 #### `GET /flocks/:flock_id/firmware`
 
 **Auth:** flock: view
 
-Lists every firmware image uploaded for this flock, newest first, bound ones included, each with
+Lists every firmware image in this flock's catalog, newest first, bound ones included, each with
 its `bound_pigeon_id`. Same per-item shape as the `POST` response above. This is the catalog
 view; a pigeon's page reads [`GET /pigeons/:pigeon_id/firmware`](#get-pigeonspigeon_idfirmware),
 which leaves out the images bound to other pigeons. Any member of an org flock reads this list;
@@ -2016,8 +2035,10 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
 - `409` when the row is bound to another pigeon: a binding never changes. The pigeon's list
   never shows such a row, so it was bound a moment ago; reopen the list.
 - `409` when another flock's catalog holds the same bytes: upload a different build.
-- `409` when other pigeons or a flock's config target the image, naming this flock's pigeons
-  (at most five) and counting the rest: assign them another image before binding it. The pigeon
+- `409` when the image is [released](#put-flocksflock_idfirmwarefirmware_idrelease): withdraw it
+  first.
+- `409` when other pigeons or a flock's config target the image, naming the pigeons and flocks
+  that share this catalog (at most five) and counting the rest: assign them another image before binding it. The pigeon
   being bound may target it. An assign of the image to another pigeon at the same moment is
   seen, since both take the image's catalog lock; whichever comes second is refused.
 - `409` when R2 no longer holds the bytes: upload them again unbound ("Built for this pigeon
@@ -2027,12 +2048,31 @@ curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>
 - `503` "this image is being changed; try again" when another write of the same image held its
   catalog lock past a two-second wait; nothing is written.
 
+#### `PUT /flocks/:flock_id/firmware/:firmware_id/release`
+
+**Auth:** flock: manage
+
+Marks a catalog image released, or withdraws it. Body: `capsules::FirmwareReleaseRequest`,
+`{ "released": <bool> }`. Answers the row as `capsules::FirmwareImage`. Neither changes what any
+pigeon runs or targets.
+
+```sh
+curl -s -X PUT https://api.pidgeiot.com/flocks/<flock_id>/firmware/<firmware_id>/release \
+  -H 'Cookie: ory_kratos_session=<session_token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"released":true}'
+```
+
+- `403` if the caller does not manage the flock.
+- `404` for a row that is not in this flock's catalog.
+- `409` for releasing an image bound to one pigeon.
+
 #### `DELETE /flocks/:flock_id/firmware/:firmware_id`
 
 **Auth:** flock: manage
 
 Deletes one row of the flock's catalog. The R2 object goes with it only when no other catalog
-row, in any flock, holds the same bytes. Returns `200` with an empty body; build the dashboard's
+row, in any catalog, holds the same bytes. Returns `200` with an empty body; build the dashboard's
 list by dropping the row, not by reading the list again, which can answer the old list for about
 a minute.
 
@@ -2045,9 +2085,9 @@ Refused with nothing deleted:
 
 - `400` for a malformed id; `403` if the caller does not manage the flock; `404` for a row that
   is not in this flock's catalog.
-- `409` while a pigeon of this flock, or this flock's config, names the image as its firmware
-  target, naming the pigeons (at most five) and the config: assign another image first.
-- `409` when this is the last row holding the bytes and pigeons outside this flock still target
+- `409` while a pigeon or the config of any flock sharing the catalog names the image as its
+  firmware target, naming them (at most five): assign another image first.
+- `409` when this is the last row holding the bytes and pigeons outside this catalog still target
   them: deleting it would remove bytes they download.
 - `503` "this image is being changed; try again" when another write of the same image held its
   catalog lock past a two-second wait.
@@ -2070,7 +2110,7 @@ back to a deleted image takes a re-upload.
 
 **Auth:** viewer
 
-The catalog images this pigeon may take: the rows of its flock that are unbound or bound to it,
+The catalog images this pigeon may take: the rows of its flock's catalog that are unbound or bound to it,
 newest first, as `capsules::FirmwareImage`. A row bound to another pigeon is never sent. One
 statement, fresh on every read (it carries `now()`, so Hyperdrive does not cache it), joining
 the pigeon's flock from the Postgres mirror; after a move whose mirror write failed it can read

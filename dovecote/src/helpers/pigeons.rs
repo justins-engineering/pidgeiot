@@ -564,6 +564,9 @@ fn mirrored_connector(connector: &Connector) -> String {
 /// earlier pigeon left under the id; the cascades take its shadow, ACL, history and alerts. That
 /// is safe because the DO has just created this pigeon, so no live one holds the id.
 ///
+/// The pigeon's maker is the organization its flock belongs to, read under a lock a transfer of
+/// the flock waits for; a repeated insert leaves a recorded maker alone.
+///
 /// Answers the flock's layer, read by the shadow insert itself: the pigeon row's foreign key
 /// holds a key-share lock on the flock until the commit, so a flock write either committed
 /// before that read or lists this pigeon among its members.
@@ -604,8 +607,10 @@ pub async fn insert_pigeon_pg_db(
   let connector_json = mirrored_connector(&pigeon.connector);
 
   tx.execute_typed(
-    "INSERT INTO pigeons (id, flock_id, serial, name, tags, connector, board, updated_at, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+    "INSERT INTO pigeons
+       (id, flock_id, serial, name, tags, connector, board, updated_at, created_at, maker_org_id)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9,
+       (SELECT org_id FROM flocks WHERE id = $2 FOR SHARE))
      ON CONFLICT (id) DO UPDATE SET
        flock_id = EXCLUDED.flock_id,
        serial = EXCLUDED.serial,
@@ -662,7 +667,8 @@ pub async fn insert_pigeon_pg_db(
        RETURNING
          (SELECT target_config::text FROM flocks WHERE id = $7) AS flock_config,
          (SELECT config_version FROM flocks WHERE id = $7) AS config_version,
-         (SELECT ff.board FROM flocks f JOIN flock_firmware ff ON ff.flock_id = f.id
+         (SELECT ff.board FROM flocks f
+            JOIN flock_firmware ff ON COALESCE(ff.org_id, ff.flock_id) = COALESCE(f.org_id, f.id)
           WHERE f.id = $7 AND ff.sha256 = f.target_config #>> '{firmware,sha256}')
            AS firmware_board;",
       &[
