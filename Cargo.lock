@@ -1564,7 +1564,6 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
- "strum",
  "time",
  "unic-langid",
  "uuid",
