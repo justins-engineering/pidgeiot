@@ -201,6 +201,10 @@ check_developer_stack() {
 }
 
 check_tools() {
+  local tool
+  for tool in docker psql jq curl openssl ss setsid bun python3; do
+    command -v "$tool" >/dev/null || die 3 "$tool is not on the PATH"
+  done
   node -e 'const [major, minor] = process.versions.node.split(".").map(Number)
     process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' ||
     die 3 'wrangler needs Node 22.19 or later on the PATH'
@@ -270,6 +274,7 @@ SETTINGS
 
 # Writes the settings when nothing is up, reads them, and refuses an outside address in them.
 prepare_stack() {
+  check_tools
   check_owner
   if ! anything_up; then
     # What an interrupted run left would not match the new secrets.
@@ -539,7 +544,6 @@ start_stack() {
   done
 
   if [ ${#missing[@]} -gt 0 ]; then
-    check_tools
     check_developer_stack
     check_images
     # All of them before the first one starts.
