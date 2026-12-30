@@ -70,6 +70,8 @@ mod pigeon_suspension;
 mod pigeon_telemetry_endpoint;
 mod pigeons;
 mod public_contact;
+mod public_error_notes;
+mod public_errors;
 mod public_feedback;
 mod refusals;
 mod terms;
