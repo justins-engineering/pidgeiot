@@ -209,9 +209,7 @@ fn nice_step(raw: f64) -> f64 {
 }
 
 fn format_value(v: f64) -> String {
-  if v.abs() >= 1000.0 {
-    format!("{:.0}", v)
-  } else if v.fract().abs() < 0.001 {
+  if v.abs() >= 1000.0 || v.fract().abs() < 0.001 {
     format!("{:.0}", v)
   } else {
     format!("{:.2}", v)

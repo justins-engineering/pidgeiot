@@ -262,12 +262,10 @@ fn InputOtherNode(
 /// that is where someone reading it is deciding whether to turn it off,
 /// and the thing they need to know is what stays switched on.
 fn checkbox_helper(name: &str, in_settings: bool) -> Option<&'static str> {
-  (name == capsules::MARKETING_CONSENT_NODE).then(|| {
-    if in_settings {
-      capsules::MARKETING_CONSENT_WITHDRAWAL
-    } else {
-      capsules::MARKETING_CONSENT_HELPER
-    }
+  (name == capsules::MARKETING_CONSENT_NODE).then_some(if in_settings {
+    capsules::MARKETING_CONSENT_WITHDRAWAL
+  } else {
+    capsules::MARKETING_CONSENT_HELPER
   })
 }
 

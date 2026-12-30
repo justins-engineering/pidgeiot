@@ -65,7 +65,7 @@ pub fn OrgView(org_id: Uuid) -> Element {
       .and_then(|s| s.identity.map(|i| i.id))
       .and_then(|id| Uuid::parse_str(&id).ok())
   });
-  let me: Option<Uuid> = me_resource.read().clone().flatten();
+  let me: Option<Uuid> = (*me_resource.read()).flatten();
 
   let detail = detail_state.read().clone();
 
@@ -185,7 +185,7 @@ pub fn OrgView(org_id: Uuid) -> Element {
 #[component]
 fn NoticeSection(org_id: Uuid) -> Element {
   let notice = use_resource(move || async move { api::orgs::notice(org_id).await });
-  let text = match notice.read().clone().flatten() {
+  let text = match (*notice.read()).flatten() {
     Some(OrgNotice::Paused) => {
       "This organization is paused: it has used this month's messages, and its devices' reports \
        are refused until next month. An owner can change the plan."
@@ -347,7 +347,7 @@ fn MembersSection(
                             }
                           }
                         } else {
-                          span { class: "badge badge-outline", "{member_role.label()}" }
+                          span { class: "badge badge-outline whitespace-nowrap", "{member_role.label()}" }
                         }
                       }
                       td { class: "text-sm text-base-content/70",
@@ -523,7 +523,7 @@ fn InvitesSection(
                       tr { class: "hover",
                         td { class: "font-semibold", "{invite.email}" }
                         td {
-                          span { class: "badge badge-outline", "{invite.role.label()}" }
+                          span { class: "badge badge-outline whitespace-nowrap", "{invite.role.label()}" }
                         }
                         td { class: "text-sm text-base-content/70",
                           {

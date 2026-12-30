@@ -1,0 +1,218 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Only the audit runs here: a new advisory can reach code that has not changed
+    - cron: "17 9 * * 1"
+
+permissions:
+  contents: read
+
+# Every commit on main needs its own finished run before a deploy, so only a pull request's
+# older run is replaced
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned so that a new clippy cannot fail unchanged code
+  RUST_VERSION: 1.100.1
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Note the start time
+        run: echo "STARTED=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Git checkout
+        uses: actions/checkout@v7
+
+      - name: Install cargo-audit
+        env:
+          URL: https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz
+          SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          curl -sSfL "$URL" -o "$RUNNER_TEMP/cargo-audit.tgz"
+          echo "$SHA256  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$HOME/.local/bin" --strip-components=1 \
+            --wildcards '*/cargo-audit'
+
+      - name: Audit dependencies
+        run: cargo audit
+
+      - name: Print the time against the ceiling
+        if: always()
+        run: |
+          echo "$GITHUB_JOB: $(($(date +%s) - STARTED)) s, ceiling 1200 s for the whole run" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+  lint-and-unit:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Note the start time
+        run: echo "STARTED=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Git checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt \
+            --target wasm32-unknown-unknown --no-self-update
+          rustup default "$RUST_VERSION"
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      # The job's name is in the key because the first job to finish saves the cache
+      - name: Cache cargo downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ github.job }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Lint
+        run: scripts/lint
+
+      - name: Unit tests
+        run: scripts/test unit
+
+      - name: Print the time against the ceiling
+        if: always()
+        run: |
+          echo "$GITHUB_JOB: $(($(date +%s) - STARTED)) s, ceiling 1200 s for the whole run" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A job stopped at its time limit counts as cancelled, not failed
+      - name: Keep the logs of a failed run
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.job }}-logs
+          path: target/test-runs/
+          retention-days: 7
+
+  integration:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Note the start time
+        run: echo "STARTED=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Git checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt \
+            --target wasm32-unknown-unknown --no-self-update
+          rustup default "$RUST_VERSION"
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Install dx
+        env:
+          URL: https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz
+          SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          curl -sSfL "$URL" -o "$RUNNER_TEMP/dx.tgz"
+          echo "$SHA256  $RUNNER_TEMP/dx.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/dx.tgz" -C "$HOME/.local/bin" dx
+
+      - name: Install cargo-about
+        env:
+          URL: https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.1/cargo-about-0.9.1-x86_64-unknown-linux-musl.tar.gz
+          SHA256: c0e7dc6f5d74b0beec5c0053d39ab24514c717d19acd91886907a22457ea9e98
+        run: |
+          curl -sSfL "$URL" -o "$RUNNER_TEMP/cargo-about.tgz"
+          echo "$SHA256  $RUNNER_TEMP/cargo-about.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/cargo-about.tgz" -C "$HOME/.local/bin" --strip-components=1 \
+            --wildcards '*/cargo-about'
+
+      # The job's name is in the key because the first job to finish saves the cache
+      - name: Cache cargo downloads and worker-build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/test-tools
+          key: ${{ github.job }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install the browser
+        working-directory: tests
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright install --with-deps chromium
+
+      - name: Integration tests
+        run: scripts/test integration
+
+      - name: Print the time against the ceiling
+        if: always()
+        run: |
+          echo "$GITHUB_JOB: $(($(date +%s) - STARTED)) s, ceiling 1200 s for the whole run" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Anyone can download the logs, and scripts/test may have been stopped before it took the
+      # run's secrets out of them. grep exits 1 only when it read every file and found none.
+      - name: Look for a run secret in the logs
+        id: secrets
+        if: failure() || cancelled()
+        run: |
+          mkdir -p target/test-runs target/test-stack/logs
+          # A browser trace is packed, so grep needs an unpacked copy. One that is broken stops here
+          unpacked=$(mktemp -d)
+          find target/test-runs target/test-stack/logs -name '*.zip' |
+            while IFS= read -r trace; do
+              mkdir -p "$unpacked/$trace"
+              unzip -q "$trace" -d "$unpacked/$trace"
+            done
+          status=0
+          grep -rlE 'test-stack-[0-9a-f]{48}' target/test-runs target/test-stack/logs "$unpacked" ||
+            status=$?
+          [ "$status" -eq 1 ]
+
+      # A job stopped at its time limit counts as cancelled, not failed. Only the logs folder of the
+      # stack is taken, never the secrets beside it.
+      - name: Keep the logs of a failed run
+        if: (failure() || cancelled()) && steps.secrets.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.job }}-logs
+          path: |
+            target/test-runs/
+            target/test-stack/logs/
+            !target/test-runs/**/shared-customer.json
+          retention-days: 7

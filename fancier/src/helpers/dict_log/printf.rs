@@ -434,6 +434,8 @@ fn strip_g_zeros_exp(s: &str) -> String {
   format!("{m}{exp}")
 }
 
+// 3.14159 is sample input here, not a stand-in for pi.
+#[allow(clippy::approx_constant)]
 #[cfg(test)]
 mod tests {
   use super::*;

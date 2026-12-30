@@ -657,7 +657,7 @@ pub fn claim_key_bytes(hex: &str) -> Option<[u8; NIDD_CLAIM_KEY_BYTES]> {
     return None;
   }
   let mut key = [0u8; NIDD_CLAIM_KEY_BYTES];
-  for (byte, pair) in key.iter_mut().zip(digits.chunks_exact(2)) {
+  for (byte, pair) in key.iter_mut().zip(digits.as_chunks::<2>().0) {
     *byte = (hex_value(pair[0])? << 4) | hex_value(pair[1])?;
   }
   Some(key)

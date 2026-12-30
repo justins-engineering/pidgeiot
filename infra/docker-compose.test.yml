@@ -1,0 +1,63 @@
+# The containers of the test stack. scripts/test starts and stops them, beside a developer's own
+# docker-compose.yml: other ports, another project, nothing kept. A whole file, because an overlay
+# adds to the original's ports and cannot take one away.
+name: pidgeiot-test
+
+services:
+  postgresd:
+    image: postgres:18-alpine
+    ports:
+      - '127.0.0.1:15432:5432'
+    environment:
+      - POSTGRES_USER=kratos
+      - POSTGRES_PASSWORD=${TEST_POSTGRES_PASSWORD:?}
+      - POSTGRES_DB=kratos
+    volumes:
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      # Over TCP: while the image sets itself up, the server answers on its socket only.
+      test: pg_isready -h 127.0.0.1 -U kratos -d dovecote
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  kratos-migrate:
+    image: oryd/kratos:v26.2
+    network_mode: host
+    depends_on:
+      postgresd:
+        condition: service_healthy
+    environment: &kratos_environment
+      - DSN=postgres://kratos:${TEST_POSTGRES_PASSWORD:?}@127.0.0.1:15432/kratos?sslmode=disable&max_conns=20&max_idle_conns=4
+    volumes: &kratos_volumes
+      - ../schemas/kratos:/opt/kratos:ro
+      - ../target/test-stack/kratos:/etc/kratos-test:ro
+    command: -c /etc/kratos-test/kratos.yml migrate sql -e --yes
+
+  # On the host's network, so that its web hooks reach a backend that listens on loopback only.
+  # The test copy of kratos.yml binds both of its ports to 127.0.0.1.
+  kratos:
+    image: oryd/kratos:v26.2
+    network_mode: host
+    depends_on:
+      kratos-migrate:
+        condition: service_completed_successfully
+    environment: *kratos_environment
+    volumes: *kratos_volumes
+    command: serve -c /etc/kratos-test/kratos.yml --dev --watch-courier --sqa-opt-out
+
+  mailslurper:
+    image: oryd/mailslurper:latest-smtps
+    ports:
+      - '127.0.0.1:14436:4436'
+      - '127.0.0.1:14437:4437'
+      # Kratos sends its mail from the host's network, not from this one.
+      - '127.0.0.1:11025:1025'
+
+  greptimedb:
+    image: greptime/greptimedb:v1.1.2
+    ports:
+      - '127.0.0.1:14000:4000'
+    environment:
+      - GREPTIMEDB_STANDALONE__ENABLE_TELEMETRY=false
+    command: standalone start --http-addr 0.0.0.0:4000

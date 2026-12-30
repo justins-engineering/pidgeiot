@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Checks formatting, then clippy with warnings as errors, on the whole workspace.
+# Usage: scripts/lint   Exits 0 when clean, 1 when not.
+set -euo pipefail
+
+CEILING_SECONDS=30
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+fail() {
+  echo "lint: $1 failed after $SECONDS s" >&2
+  exit 1
+}
+
+# fancier does not compile without its built stylesheet, which git ignores.
+if [[ ! -f fancier/assets/styling/main.css ]]; then
+  (
+    cd fancier
+    bun install --frozen-lockfile &&
+      bunx @tailwindcss/cli -i ./assets/tailwind.css -o ./assets/styling/main.css
+  ) || fail "building main.css"
+fi
+
+cargo fmt --all --check || fail "cargo fmt"
+cargo clippy --locked --workspace --all-targets -- -D warnings || fail "cargo clippy"
+
+if ((SECONDS > CEILING_SECONDS)); then
+  echo "lint: passed in $SECONDS s, OVER THE CEILING of $CEILING_SECONDS s"
+else
+  echo "lint: passed in $SECONDS s, ceiling $CEILING_SECONDS s"
+fi

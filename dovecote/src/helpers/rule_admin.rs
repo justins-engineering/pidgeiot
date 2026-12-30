@@ -2413,9 +2413,8 @@ mod pg {
       let now = rule_now(&client, rule).await.unwrap();
       assert_eq!((now.deployed_version, now.pending_version), (None, None));
       assert!(!now.enabled);
-      assert_eq!(
+      assert!(
         bundle_now(&client, flock).await.unwrap().2,
-        true,
         "not ours to free"
       );
       drop(client);
@@ -2497,7 +2496,7 @@ mod pg {
           .expect("finish")
       );
       assert!(rule_now(&client, gone).await.is_none());
-      assert_eq!(bundle_now(&client, flock).await.unwrap().1, true);
+      assert!(bundle_now(&client, flock).await.unwrap().1);
 
       let RebuildStart::Started { lease, sources } =
         start_rebuild(&mut client, flock, Some(keep), account)

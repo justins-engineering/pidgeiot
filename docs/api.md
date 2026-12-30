@@ -157,12 +157,11 @@ as an internal `X-User-Id` header — the DO never talks to Kratos itself; it ju
 against its own local **ACL table** (`pigeon_acl`, one per pigeon, living inside that pigeon's
 Durable Object — not a global table).
 
-Every ACL row is `{ entity_id: <user UUID>, role: <string> }`. Only the literal role value
-`"owner"` is special-cased server-side (`is_owner` in `objects/pigeons.rs`); any other role
-string is accepted but is currently only meaningful as "has access" (`is_authorized` doesn't
-distinguish between non-owner roles). A pigeon's creator is inserted as `"owner"` automatically
-on creation. Routes below are marked **owner** (must hold the `"owner"` role) or **member**
-(any ACL row for that pigeon is enough). A pigeon in an organization's flock follows the caller's
+Every ACL row is `{ entity_id: <user UUID>, role: <string> }`. Two role values mean something
+server-side: `"owner"` may do everything and `"viewer"` may only read. Any other string is accepted
+and means a member. A pigeon's creator is inserted as `"owner"` automatically on creation. Routes
+below are marked **owner** (must hold the `"owner"` role), **member** (any ACL row for that pigeon
+but a `"viewer"` one), or **viewer** (any ACL row). A pigeon in an organization's flock follows the caller's
 role in that organization instead, as the next part says.
 
 A request with no valid session cookie gets `401 Unauthorized`, and so does a session whose
@@ -184,8 +183,8 @@ then answers by who holds the pigeon:
 - **A person's pigeon** counts its ACL rows. A row's `entity_id` can be an **organization id**,
   and that row grants rights capped by the caller's role in that org.
 - **Holder unknown**, because Postgres did not answer or has no mirror row for the pigeon: the
-  caller's own ACL row counts only when it is the pigeon's only row. The request goes on without
-  org access rather than failing, and a pigeon that also lists someone else answers `403`.
+  caller's own ACL row counts only when it is the pigeon's only row. An organization's row counts
+  by the caller's role there, which is known only when Postgres answered. Anyone else gets `403`.
 
 Flocks have no separate ACL table. A flock is **exactly one** of:
 
@@ -289,6 +288,15 @@ models above; dev and production don't set these vars, so it's a no-op there.
   per-tier limit reached: see [Per-tier limits](#per-tier-limits)),
   `404` (no matching route), `413` (log chunk or telemetry batch over the size cap), `500` (internal error — DB
   connection failure, Durable Object dispatch failure, etc).
+- A NUL character in request text the route uses is a `400` and nothing is stored: `\u0000` in a
+  string or key of a JSON body, `%00` in a query value. On most routes a field, query parameter or
+  body the route ignores is not searched. The check comes after authentication, authorization and
+  the size caps, except the NIDD frame cap on `PUT /pigeons/:id/shadow` and on
+  `PUT /flocks/:id/config` for a flock holding a NIDD pigeon, which needs stored state and comes
+  later. A pigeon id in `POST /pigeons/batch` or `POST /pigeons/batch/telemetry` that holds a NUL is
+  a bad id like any other: it is missing from the answer. Bodies of raw bytes (firmware images, log
+  chunks, log dictionaries) are not searched, and the rule routes, `POST /billing/webhook`,
+  `POST /internal/thingspace/nidd` and the device WebSocket do not apply this check.
 - A deleted pigeon's Durable Object is never actually destroyed (Cloudflare DOs have no
   "delete yourself" API — see `objects/pigeons.rs`'s `delete` handler) — its tables are just
   emptied. A `GET` against a deleted pigeon therefore returns `403 Forbidden` (no ACL rows left
@@ -1669,7 +1677,7 @@ curl -s -X POST https://api.pidgeiot.com/pigeons/<pigeon_id>/shell \
 
 ### ACL
 
-Roles are free-form strings; `"owner"` is the only one dovecote treats specially. Both ACL
+Roles are free-form strings, of which `"owner"` and `"viewer"` mean something to dovecote. Both ACL
 routes require the caller to already hold the `"owner"` role on this pigeon.
 
 #### `GET /pigeons/:pigeon_id/acl`
@@ -4998,9 +5006,10 @@ Body is `capsules::SignupHookPayload`:
 - `200 recorded` when the account was queued. The same identity posted twice is queued once.
 - `200 ignored` where `OPS_ALERT_EMAIL` is unset (staging and dev), since no digest is sent
   there. Nothing is stored.
-- `400` for a body that is not a valid payload. An odd `email` is not refused, so an odd address
-  does not keep an account out of the digest. The address is read for its domain and never stored
-  or mailed: the digest names the account by its id.
+- `400` for a body that is not a valid payload. An odd `email` is not refused, except one holding a
+  NUL character (`400`), so an odd address does not otherwise keep an account out of the digest.
+  The address is read for its domain and never stored or mailed: the digest names the account by
+  its id.
 - `403` for a missing, wrong or unconfigured secret. **Never `401`**.
 - `500` if the write fails. The hook ignores the response, so the registration still succeeds.
   Kratos retries twice, and after that the account is in no digest.

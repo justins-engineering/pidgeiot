@@ -5,6 +5,8 @@ members = [
   "capsules",
   "tests/api",
 ]
+# No default-members: the dashboard's build tool (dx 0.7) cannot read a workspace that sets it.
+# A bare `cargo test` therefore runs the API tests too, and they stop and say to start the stack.
 resolver = "3"
 
 [workspace.dependencies]

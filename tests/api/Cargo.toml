@@ -1,22 +1,25 @@
 [package]
 name = "api-tests"
-description = "Integration tests at the API: docs/testing.md"
 version = "0.0.0"
 edition = "2024"
 publish = false
-license = "AGPL-3.0-only"
 
-# No product crate belongs here: a test that uses a product type must not compile.
 [lib]
 name = "support"
-path = "../support/api.rs"
+path = "../support/api/lib.rs"
+test = false
 doctest = false
 
+[[test]]
+name = "api"
+path = "main.rs"
+
+# Never add dovecote, fancier or capsules: a test must not judge the product with its own code.
 [dependencies]
 postgres = "0.19"
-serde_json = { workspace = true }
-ureq = { version = "3", default-features = false, features = ["json"] }
-uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
-rstest = { version = "0.29", default-features = false }
+# Without its default features, which start processes and pick random seeds.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+rstest = "0.29"
+# `float_roundtrip` reads a long decimal back to the same number it was written from.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+ureq = { version = "3.6", default-features = false }
