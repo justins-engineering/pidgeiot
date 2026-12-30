@@ -495,9 +495,10 @@ fn digest_bytes(hex: &str) -> Option<[u8; 32]> {
     b'a'..=b'f' => Some(digit - b'a' + 10),
     _ => None,
   };
+  let (pairs, _) = hex.as_chunks::<2>();
   let mut digest = [0u8; 32];
-  for (byte, pair) in digest.iter_mut().zip(hex.chunks_exact(2)) {
-    *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+  for (byte, [high, low]) in digest.iter_mut().zip(pairs) {
+    *byte = nibble(*high)? << 4 | nibble(*low)?;
   }
   Some(digest)
 }
