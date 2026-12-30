@@ -39,13 +39,11 @@ SECRETS = (
 )
 SECRET_PREFIX = "test-stack-"
 
-# A dotted name or address, a name with a port, or an IPv6 address. One word alone could be
-# anything, so it does not count.
-BARE_HOST = re.compile(
-  r"(//)?(\S+@)?"
-  r"(\[[\da-fA-F:.]+\](:\d*)?|[\w-]+(\.[\w-]+)+\.?(:\d*)?|[\w-]+:\d+)([/?#].*)?"
-  r"|[\da-fA-F]*:[\da-fA-F.]*:[\da-fA-F:.]*"
-)
+# These hold no address that is called. A name on none of the lists is refused, so that a new setting
+# is looked at before the stack runs with it.
+HARMLESS = ("COAP_SERVICE_ALLOWED_IPS", "DEMO_PIGEON_IDS", "THINGSPACE_LOGIN_EPOCH")
+DASHBOARD_LOCAL = ("API_HOST", "KRATOS_BROWSER_URL")
+DASHBOARD_HARMLESS = ("SESSION_COOKIE_NAME", "DEMO_PIGEON_ID", "TURNSTILE_SITE_KEY")
 
 faults = []
 
@@ -112,15 +110,9 @@ def check_routes(where, block):
 
 
 def check_unlisted(where, names, listed):
-  """Guards an address that nobody has added to the lists above yet."""
-  for key, value in names.items():
-    if key in listed:
-      continue
-    # A value can hold several, in a list or with commas between.
-    parts = re.split(r"[\s,'\"]+", str(value))
-    hosts = [part for part in parts if BARE_HOST.fullmatch(part)]
-    if ("://" in str(value) and not is_local(value)) or not all(map(is_local, hosts)):
-      faults.append(f"{where}: {key} is not a local address")
+  for key in names:
+    if key not in listed:
+      faults.append(f"{where}: {key} is on no list in check-addresses.py")
 
 
 def check_bindings(where, block):
@@ -153,7 +145,7 @@ def check_backend(path):
   for key in ABSENT:
     if key in names:
       faults.append(f"{where}: {key} must not be there")
-  check_unlisted(where, names, LOCAL + LOCAL_OR_EMPTY + EMPTY + ABSENT)
+  check_unlisted(where, names, LOCAL + LOCAL_OR_EMPTY + EMPTY + ABSENT + HARMLESS)
   check_bindings(where, block)
   check_routes(where, block)
 
@@ -178,8 +170,8 @@ def check_dashboard(config, env_file):
   check_routes(where, block)
 
   names = read_names(env_file)
-  check_present(env_file, names, ("API_HOST", "KRATOS_BROWSER_URL"))
-  check_unlisted(env_file, names, ("API_HOST", "KRATOS_BROWSER_URL"))
+  check_present(env_file, names, DASHBOARD_LOCAL)
+  check_unlisted(env_file, names, DASHBOARD_LOCAL + DASHBOARD_HARMLESS)
 
 
 def main():
