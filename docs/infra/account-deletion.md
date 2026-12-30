@@ -114,6 +114,9 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    the identity wrote on a flock that stays, or a surviving rule whose list
    names the address, holds the account: `created_by` is `NOT NULL`, and
    editing another account's rule changes who it mails.
+   `organization_activity` is not swept. It is the organization's record of
+   who changed what, so an entry keeps the account id and address until it
+   is 12 months old, or the organization is deleted.
 7. **Prove the rows are gone, before the identity.** Direct `psql` only —
    one `SELECT count(*)` per identity-keyed column the sweep or the routes
    were responsible for, plus the deleted orgs' own rows and the deleted

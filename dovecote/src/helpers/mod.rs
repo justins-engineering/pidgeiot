@@ -267,6 +267,9 @@ pub use dashboards::resolve_dashboard_access;
 pub use dashboards::stored_layout;
 pub use dashboards::update_dashboard;
 
+mod activity;
+pub use activity::{close_after_response, open_activity, read_activity, sweep_activity};
+
 mod orgs;
 pub use orgs::FlockAction;
 pub use orgs::Principal;

@@ -65,6 +65,7 @@ use crate::helpers::{
   verify_cf_access, verify_device_via_do, verify_turnstile, verify_webhook_signature,
   webhook_action, write_business_details,
 };
+use crate::helpers::{close_after_response, open_activity, read_activity};
 use crate::queue::TelemetryMessage;
 use capsules::consent::{ConsentSource, TermsAssentStatus};
 use capsules::{
@@ -537,6 +538,13 @@ pub async fn require_principal(req: &Request, env: &Env) -> worker::Result<Princ
 fn pigeon_id_in_path(path: &str) -> Option<String> {
   let id = path.strip_prefix("/pigeons/")?.split('/').next()?;
   Some(id.to_ascii_lowercase())
+}
+
+/// `GET /orgs/:org_id/activity`'s query.
+#[derive(serde::Deserialize)]
+struct ActivityQuery {
+  /// The last entry the caller has; the page starts after it.
+  before: Option<uuid::Uuid>,
 }
 
 /// The 400 body when an owner already holds `capsules::MAX_DASHBOARDS_PER_OWNER` dashboards.
@@ -1489,6 +1497,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       .unwrap()
       .with_cors(&fallback_cors);
   }
+
+  let activity = match open_activity(&req, &env).await {
+    Ok(entry) => entry,
+    Err(refusal) => return refusal.with_cors(&fallback_cors),
+  };
 
   let router = Router::new()
     .options_async("/*any", |req, ctx: RouteContext<()>| async move {
@@ -7422,6 +7435,54 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       },
     )
     .get_async(
+      "/orgs/:org_id/activity",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        let Some(org_id) = ctx
+          .param("org_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Bad Request: invalid organization id", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Ok(query) = req.query::<ActivityQuery>() else {
+          return Response::error("Bad Request: invalid 'before'", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+
+        let Ok(caller_role) = org_role_of(&client, &org_id, &auth.user_id).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if !caller_role.is_some_and(|r| r.is_manager()) {
+          return Response::error(
+            "Forbidden: only owners/admins can read the activity record",
+            403,
+          )
+          .unwrap()
+          .with_cors(&cors);
+        }
+
+        let Ok(page) = read_activity(&client, &org_id, query.before).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        Response::from_json(&page)?.with_cors(&cors)
+      },
+    )
+    .get_async(
       "/orgs/:org_id/notice",
       |req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
@@ -8400,6 +8461,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     Ok(mut response) => {
       bill_after_response(&ctx, stamp_env.clone(), &mut response);
       stamp_connected_after_response(&ctx, stamp_env.clone(), &mut response);
+      close_after_response(&ctx, stamp_env.clone(), activity, response.status_code());
       stamp_seen_after_response(&ctx, stamp_env, &mut response);
       Ok(response)
     }

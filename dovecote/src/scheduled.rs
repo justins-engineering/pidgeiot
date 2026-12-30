@@ -3,7 +3,7 @@ use worker::{Env, ScheduleContext, ScheduledEvent, console_error, console_log, e
 use crate::helpers::rule_namespace::sweep_rule_scripts;
 use crate::helpers::{
   evaluate_scheduled_alerts, probe_kratos_health, report_access_logins, report_billing_meters,
-  send_signup_digest, sweep_error_retention, sweep_pending_tax_ids,
+  send_signup_digest, sweep_activity, sweep_error_retention, sweep_pending_tax_ids,
   sweep_telemetry_history_retention,
 };
 
@@ -52,6 +52,10 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
   // reasoning and the same crash-proofing as the sweeps above.
   if let Err(e) = sweep_error_retention(&env).await {
     console_error!("Error-report retention sweep failed: {e}");
+  }
+
+  if let Err(e) = sweep_activity(&env).await {
+    console_error!("Activity record sweep failed: {e}");
   }
 
   // Stripe meter reporter (helpers/usage.rs) -- rides the same cron behind

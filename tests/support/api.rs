@@ -3,7 +3,8 @@
 //! They drive the local stack: `infra/docker-compose.yml`, and `wrangler dev` as the root
 //! `CLAUDE.md` starts it, its output kept in the file `API_LOG` names. Accounts come from the dev
 //! Kratos's admin API, organizations, flocks and pigeons from the API itself, and memberships
-//! from SQL. With both up: `API_LOG=<file> cargo test -p api-tests`.
+//! from SQL. `wrangler dev` also takes `--test-scheduled`. With both up:
+//! `API_LOG=<file> cargo test -p api-tests`.
 
 use std::time::{Duration, Instant};
 
@@ -18,12 +19,16 @@ const KRATOS_ADMIN: &str = "http://127.0.0.1:4434";
 const STORE: &str = "postgres://kratos:secret@127.0.0.1:5432/dovecote";
 /// The dashboard origin the dev backend answers.
 const ORIGIN: &str = "http://localhost:4455";
+/// Where `wrangler dev --test-scheduled` runs the five-minute sweeps on request.
+const SCHEDULED: &str = "http://127.0.0.1:8787/__scheduled?cron=*/5+*+*+*+*";
 /// The board of every pigeon and firmware image made here.
 const BOARD: &str = "test_board";
 /// How long two requests may take to reach a row held by a test.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// How long a mail may take to be captured.
 const MAIL_WAIT: Duration = Duration::from_secs(10);
+/// How long the outcome of a change may take to reach the record.
+const RECORD_WAIT: Duration = Duration::from_secs(5);
 /// How long a flock's config may take to reach a pigeon through the queue.
 const FLOCK_WAIT: Duration = Duration::from_secs(20);
 
@@ -381,6 +386,68 @@ pub fn config_of(person: &Person, pigeon: &Pigeon, version: i64) -> Value {
     );
     std::thread::sleep(Duration::from_millis(250));
   }
+}
+
+/// The newest page of an organization's activity record, newest first.
+pub fn activity_of(reader: &Person, org: &Org) -> Vec<Value> {
+  let path = format!("/orgs/{}/activity", org.id);
+  let page = reader.call("GET", &path, None).ok();
+  page["entries"].as_array().expect("a list").clone()
+}
+
+/// The newest entry for `action` in an organization's record, once it says how the change ended.
+pub fn entry_of(reader: &Person, org: &Org, action: &str) -> Value {
+  let start = Instant::now();
+  loop {
+    let entry = activity_of(reader, org)
+      .into_iter()
+      .find(|entry| entry["action"] == action);
+    if let Some(entry) = &entry
+      && !entry["went_through"].is_null()
+    {
+      return entry.clone();
+    }
+    assert!(
+      start.elapsed() < RECORD_WAIT,
+      "no finished {action} entry: {entry:?}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+  }
+}
+
+/// Keeps the store from taking entries for one organization until it is dropped.
+pub struct RecordsRefused {
+  constraint: String,
+}
+
+/// Makes the store refuse every new entry in `org`'s activity record.
+pub fn refuse_records_of(org: &Org) -> RecordsRefused {
+  let constraint = format!("refuse_{}", org.id.replace('-', ""));
+  store()
+    .batch_execute(&format!(
+      "ALTER TABLE organization_activity
+       ADD CONSTRAINT {constraint} CHECK (org_id <> '{}') NOT VALID;",
+      org.id
+    ))
+    .expect("entries refused");
+  RecordsRefused { constraint }
+}
+
+impl Drop for RecordsRefused {
+  fn drop(&mut self) {
+    store()
+      .batch_execute(&format!(
+        "ALTER TABLE organization_activity DROP CONSTRAINT {};",
+        self.constraint
+      ))
+      .expect("entries taken again");
+  }
+}
+
+/// Runs the backend's five-minute sweeps now.
+pub fn sweep() {
+  let swept = send(&agent(), "GET", SCHEDULED, &[], None);
+  assert_eq!(swept.status, 200, "the backend runs with --test-scheduled");
 }
 
 /// The addresses mailed about `subject`, sorted, once `count` mails are out or the wait is over.
