@@ -840,9 +840,9 @@ call.
    the sub-processor list now says we do not use that vendor. Closing the vendor account is the
    separate step that ends the relationship; it also ends the Kratos courier's rollback path in
    `docs/infra/kratos-cloudflare-smtp-cutover.md`, so read that first.
-10. **Rollback, if the gate walls everyone off.** Redeploy the previous fancier version: the gate is
-    client-side and dovecote needs no change, so the dashboard comes back without touching the
-    database or the rows already written. Note it before you need it at 2am.
+10. **Rollback, if the gate walls everyone off.** On the first release, redeploy the previous
+    fancier version, which has no gate. After a version bump, roll dovecote back first and then
+    fancier: `docs/legal/README.md` has the steps. Note it before you need it at 2am.
 11. **Nothing on the Kratos VPS.**
 
 ### Live verification, before this is called done
@@ -894,7 +894,7 @@ the main checkout, dovecote on 8787, the built artifact served by `wrangler dev`
   invisible to every local test against a fresh database.
 - **The gate is a single point of blocking for the whole dashboard.** It fails open on an unreadable
   status, which is the right call, but a bug that makes `is_current()` return `false` for everyone
-  would wall off every account at once. The rollback in runbook step 8 is the answer, and the
+  would wall off every account at once. The rollback in runbook step 10 is the answer, and the
   fail-open branch must be tested by killing Postgres, not assumed.
 - **Two deploys, one version.** The pages and the rows are stamped by two separately deployed
   binaries. The ordering rule holds only if whoever bumps the constant follows it, and nothing
