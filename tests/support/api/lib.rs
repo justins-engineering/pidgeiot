@@ -12,6 +12,7 @@ pub mod db;
 pub mod device;
 pub mod fuzz;
 pub mod http;
+pub mod internal;
 pub mod mail;
 pub mod stack;
 pub mod timing;
