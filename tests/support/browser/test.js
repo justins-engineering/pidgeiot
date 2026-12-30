@@ -1,12 +1,15 @@
 import { expect, test as base } from '@playwright/test';
 
-// Every test imports from here, never from Playwright, so that none can reach another machine.
-// A test never calls request.newContext(): the guards below do not see it. check-specs.js fails the
-// run on it, and on page.request and context.request, since a test asks through `request`.
+// Every test imports from here, never from Playwright. The guards below fail a test for every
+// request that its pages, its `request` or its fetch() makes to a host that is not local.
 //
-// Not reported: a WebSocket opened by a worker, and any request of a shared worker, since
-// Playwright shows neither. The resolver switch in playwright.config.js still refuses them, but
-// the test passes.
+// They do not see:
+// - a WebSocket of a worker, a request of a shared worker, or the browser's own probes. The
+//   resolver switch in playwright.config.js refuses these, but the test passes.
+// - route.fetch({ url }), playwright.request, or another client in Node such as node:http. Nothing
+//   refuses these, so a test does not use them. check-specs.js fails the run on
+//   request.newContext, and on page.request and context.request, since a test asks through
+//   `request`.
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const NETWORK = ['http:', 'https:', 'ws:', 'wss:'];
