@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rstest::fixture;
 use serde_json::{Value, json};
 
-use crate::http::{Reply, send};
+use crate::http::{Reply, send, send_text};
 use crate::mail;
 use crate::stack;
 
@@ -81,6 +81,12 @@ impl Customer {
   pub fn send(&self, method: &str, route: &str, body: Option<&Value>) -> Reply {
     let cookies = self.cookies.header();
     send(method, &stack::api(route), &[("Cookie", &cookies)], body)
+  }
+
+  /// Calls a backend route with this customer's session and a body that need not be valid JSON.
+  pub fn send_text(&self, method: &str, route: &str, body: Option<&str>) -> Reply {
+    let cookies = self.cookies.header();
+    send_text(method, &stack::api(route), &[("Cookie", &cookies)], body)
   }
 
   /// Creates a flock and returns its id.

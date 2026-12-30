@@ -9,6 +9,7 @@
 
 pub mod customer;
 pub mod db;
+pub mod device;
 pub mod fuzz;
 pub mod http;
 pub mod mail;

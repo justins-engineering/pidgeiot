@@ -13,6 +13,17 @@ pub fn db() -> Client {
     .expect("the test database answers")
 }
 
+/// The Unix seconds of a time as the API writes it, read by Postgres.
+pub fn unix_seconds(written: &str) -> i64 {
+  let row = db()
+    .query_one(
+      "SELECT floor(extract(epoch FROM $1::text::timestamptz))::bigint",
+      &[&written],
+    )
+    .unwrap_or_else(|_| panic!("{written} is not a time"));
+  row.get(0)
+}
+
 /// Reads a database address with the parser that will connect, and refuses one off this machine.
 ///
 /// A Postgres address can name more hosts in its query, so every one of them is checked.

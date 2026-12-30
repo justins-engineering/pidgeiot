@@ -3,7 +3,8 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::time::Instant;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rstest::fixture;
 
@@ -36,5 +37,29 @@ impl Drop for Timed {
     if let Err(error) = written {
       eprintln!("the time of this test was not written: {error}");
     }
+  }
+}
+
+/// This machine's clock, in whole Unix seconds.
+pub fn now() -> i64 {
+  let since = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .expect("the clock is past 1970");
+  since
+    .as_secs()
+    .try_into()
+    .expect("the clock is before 2262")
+}
+
+/// Asks again every quarter of a second until the answer holds, for what the backend does after it
+/// has answered. Stops the test after 30 seconds.
+pub fn wait_until(what: &str, holds: impl Fn() -> bool) {
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while !holds() {
+    assert!(
+      Instant::now() < deadline,
+      "after 30 seconds, still not: {what}"
+    );
+    sleep(Duration::from_millis(250));
   }
 }

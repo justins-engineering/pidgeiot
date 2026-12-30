@@ -30,6 +30,8 @@ pub struct Reply {
   pub text: String,
   /// The `Set-Cookie` headers.
   pub set_cookies: Vec<String>,
+  /// The headers whose value is plain text, by name in lower case.
+  headers: Vec<(String, String)>,
   /// The method and the path, for messages. A query can hold a secret and is left out.
   request: String,
 }
@@ -45,6 +47,14 @@ impl Reply {
     })
   }
 
+  /// The value of a header, whose name is given in lower case. The first one, if it came twice.
+  pub fn header(&self, name: &str) -> Option<&str> {
+    let mut headers = self.headers.iter();
+    headers
+      .find(|(kept, _)| kept == name)
+      .map(|(_, value)| value.as_str())
+  }
+
   /// Stops a set-up step that was not answered with the status its documentation gives.
   pub fn expect_status(self, status: u16) -> Self {
     assert_eq!(self.status, status, "the status of {}", self.request);
@@ -56,6 +66,17 @@ impl Reply {
 ///
 /// A `body` goes as JSON. Without one the request is sent empty.
 pub fn send(method: &str, address: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Reply {
+  let text = body.map(Value::to_string);
+  send_text(method, address, headers, text.as_deref())
+}
+
+/// Sends one request as `send` does, with a body that need not be valid JSON.
+pub fn send_text(
+  method: &str,
+  address: &str,
+  headers: &[(&str, &str)],
+  body: Option<&str>,
+) -> Reply {
   let uri = stack::refuse_unless_local("the address of a request", address);
   let request = format!("{method} {}", uri.path());
 
@@ -64,10 +85,10 @@ pub fn send(method: &str, address: &str, headers: &[(&str, &str)], body: Option<
     builder = builder.header(*name, *value);
   }
   let result = match body {
-    Some(json) => {
+    Some(text) => {
       let built = builder
         .header("Content-Type", "application/json")
-        .body(json.to_string());
+        .body(text.to_owned());
       AGENT.run(built.expect("the headers of a request are valid"))
     }
     None => AGENT.run(
@@ -84,6 +105,11 @@ pub fn send(method: &str, address: &str, headers: &[(&str, &str)], body: Option<
     .iter()
     .filter_map(|value| value.to_str().ok().map(str::to_owned))
     .collect();
+  let headers = response
+    .headers()
+    .iter()
+    .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
+    .collect();
   let text = response
     .body_mut()
     .read_to_string()
@@ -92,6 +118,7 @@ pub fn send(method: &str, address: &str, headers: &[(&str, &str)], body: Option<
     status: response.status().as_u16(),
     text,
     set_cookies,
+    headers,
     request,
   }
 }
