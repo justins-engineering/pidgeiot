@@ -109,7 +109,8 @@ a product type does not compile. No saved product data is kept in the repository
    real failure and the count starts. A test that then passes is an **unsteady test** and is named
    in the report. The test runner has no automatic rerun.
 7. A fault found in code whose tests pass gets its own failing test first, then its own count. It
-   is not fixed in passing. Three such faults in one piece of work stop the work.
+   is not fixed in passing. Three such faults in one code change stop the work. A backfill step
+   records each fault it finds and carries on to the end.
 
 ## Outside services
 
