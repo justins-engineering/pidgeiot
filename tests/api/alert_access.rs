@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use support::alerts::{
   NO_ALERT, alert, alert_route, alerts_around, flock_alerts, stored_alert, too_hot,
 };
-use support::firmware::id_of;
+use support::firmware::{id_of, new_pigeon_for};
 use support::flocks::{Caller, NO_FLOCK, Team, shared_team};
 use support::{Customer, Pigeon, Timed, new_customer, new_pigeon, timed};
 
@@ -153,27 +153,30 @@ fn who_made_an_alert_changes_it_without_managing_the_flock(
   assert_eq!(team.owner.read(&route), json!([]));
 }
 
-/// Someone let in to one pigeon makes and sees its alerts, and nothing of its flock's.
+/// Someone let in to one pigeon makes and sees its alerts, and nothing of its flock's. The pigeon
+/// is one person's, because access to an organization's is not granted.
 #[rstest]
 fn a_guest_of_a_pigeon_makes_alerts_for_it_alone(
   #[from(timed)] _timed: Timed,
-  #[from(shared_team)] team: &Team,
+  #[from(new_customer)] owner: Customer,
   #[from(new_customer)] guest: Customer,
 ) {
-  let (flock, pigeon) = home(team);
-  let neighbour = team.new_pigeon(&flock);
-  let granted = team.owner.grant(&pigeon, &guest.account_id(), "member");
+  let flock = owner.new_flock("Porch lights");
+  let [pigeon, neighbour] = [(); 2].map(|()| new_pigeon_for(&owner, &flock, "Porch light", None));
+  let granted = owner.grant(&pigeon, &guest.account_id(), "member");
   granted.expect_status(200);
 
-  let made = guest.new_alert(&pigeon.route("/alerts"), &waffles());
-
-  assert_eq!(guest.read(&pigeon.route("/alerts")), json!([made]));
-  assert_eq!(guest.read(&pigeon.route("/alerts/state")), json!([]));
+  // First, because a free account has room for one alert and refuses the next with a 403 as well.
   for route in [flock_alerts(&flock), neighbour.route("/alerts")] {
     assert_eq!(guest.send("GET", &route, None).status, 403);
     let new = guest.send("POST", &route, Some(&waffles()));
     assert_eq!(new.status, 403);
   }
+
+  let made = guest.new_alert(&pigeon.route("/alerts"), &waffles());
+
+  assert_eq!(guest.read(&pigeon.route("/alerts")), json!([made]));
+  assert_eq!(guest.read(&pigeon.route("/alerts/state")), json!([]));
   assert_eq!(alerts_around(&flock), 1);
 }
 
