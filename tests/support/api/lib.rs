@@ -11,6 +11,7 @@ pub mod customer;
 pub mod db;
 pub mod device;
 pub mod firmware;
+pub mod flocks;
 pub mod fuzz;
 pub mod http;
 pub mod internal;
