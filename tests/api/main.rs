@@ -13,6 +13,7 @@ mod flock_access;
 mod flock_config;
 mod flock_config_layers;
 mod flock_config_refusals;
+mod flock_fuzz;
 mod flock_shadow_versions;
 mod flock_transfer;
 mod flocks;
