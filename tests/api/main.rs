@@ -54,5 +54,6 @@ mod pigeon_suspension;
 mod pigeon_telemetry_endpoint;
 mod pigeons;
 mod refusals;
+mod terms;
 mod token_refresh;
 mod token_refresh_fuzz;
