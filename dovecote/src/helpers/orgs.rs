@@ -309,8 +309,8 @@ fn pigeon_holder(org_id: Option<Uuid>) -> PigeonHolder {
   org_id.map_or(PigeonHolder::Person, PigeonHolder::Org)
 }
 
-/// Who holds each of `pigeon_ids`, by its lowercase id, for the batch routes. A pigeon Postgres has no row for, or
-/// every one of them when it does not answer, is left out.
+/// Who holds each of `pigeon_ids`, by its lowercase id, for the batch routes. A pigeon Postgres
+/// has no row for, or every one of them when it does not answer, is left out.
 pub async fn load_pigeon_holders(
   env: &Env,
   pigeon_ids: &[String],
@@ -322,11 +322,17 @@ pub async fn load_pigeon_holders(
       return HashMap::new();
     }
   };
+  // Postgres refuses the whole list over one id with a NUL in it.
+  let ids: Vec<String> = pigeon_ids
+    .iter()
+    .filter(|id| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .map(|id| id.to_ascii_lowercase())
+    .collect();
   let rows = client
     .query_typed(
       "SELECT p.id, f.org_id FROM pigeons p JOIN flocks f ON f.id = p.flock_id
-       WHERE p.id IN (SELECT lower(asked) FROM unnest($1) asked);",
-      &[(&pigeon_ids, Type::TEXT_ARRAY)],
+       WHERE p.id = ANY($1);",
+      &[(&ids, Type::TEXT_ARRAY)],
     )
     .await;
   match rows {
@@ -597,6 +603,11 @@ pub async fn change_member_role(
   new_role: OrgRole,
   caller_role: OrgRole,
 ) -> Result<std::result::Result<OrganizationMember, &'static str>> {
+  const OWNERS_ONLY: &str = "Forbidden: only an owner can add or change an owner";
+  if caller_role != OrgRole::Owner && new_role == OrgRole::Owner {
+    return Ok(Err(OWNERS_ONLY));
+  }
+
   let tx = client.transaction().await.map_err(|e| {
     console_error!("Member role transaction error: {e}");
     Error::RustError("Internal Server Error".into())
@@ -618,8 +629,8 @@ pub async fn change_member_role(
     return Ok(Err("Not Found: no such member in this organization"));
   };
 
-  if caller_role != OrgRole::Owner && (current == OrgRole::Owner || new_role == OrgRole::Owner) {
-    return Ok(Err("Forbidden: only an owner can add or change an owner"));
+  if caller_role != OrgRole::Owner && current == OrgRole::Owner {
+    return Ok(Err(OWNERS_ONLY));
   }
 
   if current == OrgRole::Owner && new_role != OrgRole::Owner {
@@ -945,6 +956,8 @@ fn suffix_hint(s: &str, n: usize) -> String {
 /// logging only -- the email body addresses the org by name and the
 /// inviter by the name and email address on their session, whichever of
 /// the two the identity carries.
+// Each argument is a separate fact the email needs.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_invite_email(
   env: &Env,
   to: &str,

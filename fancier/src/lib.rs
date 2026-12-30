@@ -64,9 +64,15 @@ impl Create for Configuration {
   }
 }
 
-#[derive(Routable, Clone, PartialEq)]
-#[rustfmt::skip]
-enum Route {
+/// The route table.
+// The Routable derive writes an unreachable call, and only an allow around its output covers it.
+#[allow(unreachable_code)]
+mod route {
+  use super::*;
+
+  #[derive(Routable, Clone, PartialEq)]
+  #[rustfmt::skip]
+  pub enum Route {
 #[layout(Wrapper)]
   #[layout(AuthGuard)]
     #[route("/dashboard")]
@@ -165,7 +171,9 @@ enum Route {
   Unauthorized {},
   #[route("/:..route")]
   PageNotFound { route: Vec<String> },
+  }
 }
+use route::Route;
 
 // `dx build --ssg` calls this endpoint (must be named exactly
 // "static_routes") to discover which routes to prerender. Dioxus router's

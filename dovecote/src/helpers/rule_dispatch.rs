@@ -527,6 +527,8 @@ mod tests {
     down: bool,
     gated: Vec<String>,
     dispatched: Vec<(String, String, Value, usize)>,
+    // Only this fake's assertions read the tuple, so a named type would add nothing.
+    #[allow(clippy::type_complexity)]
     recorded: Vec<(String, Vec<(Uuid, RunStatus)>, i32)>,
   }
 

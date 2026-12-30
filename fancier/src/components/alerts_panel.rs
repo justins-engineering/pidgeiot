@@ -269,7 +269,7 @@ fn AlertsSection(scope: AlertScope, available_keys: Vec<String>, can_change: boo
     .cloned()
     .collect();
   let mut alerts = alerts;
-  alerts.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+  alerts.sort_by_key(|a| a.name.to_lowercase());
 
   rsx! {
     div { class: "w-full flex flex-col justify-between gap-4 bg-base-100 p-6 rounded-box border border-base-content/10 shadow-sm",

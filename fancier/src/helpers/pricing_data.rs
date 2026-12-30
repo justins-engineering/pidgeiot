@@ -76,6 +76,7 @@ impl Figure {
   /// `None` for anything this cannot read, which `tco_data`'s tests refuse
   /// to let into the file, so callers may treat it as a formatting fault
   /// rather than a value they have to render around.
+  #[cfg(test)]
   pub fn amount(&self) -> Option<f64> {
     self
       .value

@@ -231,9 +231,7 @@ fn top_frame_url(stack: &str) -> Option<String> {
 /// `scheme://authority` for a URL known to start with `scheme:`.
 fn origin_of(scheme: &str, rest: &str) -> Option<String> {
   let authority = rest.strip_prefix("//")?;
-  let end = authority
-    .find(|c: char| matches!(c, '/' | '?' | '#'))
-    .unwrap_or(authority.len());
+  let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
   let authority = &authority[..end];
   if authority.is_empty() {
     return None;

@@ -208,7 +208,7 @@ pub async fn record_consent_event(
 /// one statement. It is not a uniqueness guarantee: under READ COMMITTED
 /// two tabs clicking Accept at the same moment each read their own
 /// snapshot and both append. A duplicate is harmless -- the reader takes
-/// the newest row -- so the index and the ON CONFLICT it would take are
+/// one row -- so the index and the ON CONFLICT it would take are
 /// not worth it.
 ///
 /// `consent_transition` is deliberately not reused. Its rule suppresses a
@@ -273,8 +273,13 @@ pub async fn record_terms_assent(
   Ok(rows.first().map(|row| row.get("seq")))
 }
 
-/// The account's most recent Terms assent, or `None` if it has never given
-/// one.
+/// The account's Terms assent to the current version, else its most recent
+/// one, or `None` if it has never given any.
+///
+/// The current version comes first because after a rollback the newest row
+/// names a later version than this build's. [`record_terms_assent`] will not
+/// write a second row for the current one, so reading only the newest would
+/// leave the account with nothing it could accept.
 ///
 /// Anchored on `now()`: Hyperdrive will not cache a statement carrying a
 /// volatile function, and this read gates a screen the user has just
@@ -289,16 +294,18 @@ pub async fn load_terms_assent(
 
   let purpose = TERMS_OF_SERVICE_PURPOSE;
   let kind = ConsentKind::Granted.as_str();
+  let current_version = TERMS_VERSION;
   let rows = client
     .query_typed(
       "SELECT notice_version, at, now() AS read_at
          FROM consent_events
         WHERE identity_id = $1 AND purpose = $2 AND kind = $3
-        ORDER BY seq DESC LIMIT 1;",
+        ORDER BY (notice_version = $4) DESC, seq DESC LIMIT 1;",
       &[
         (identity_id, Type::UUID),
         (&purpose, Type::TEXT),
         (&kind, Type::TEXT),
+        (&current_version, Type::TEXT),
       ],
     )
     .await
@@ -312,4 +319,67 @@ pub async fn load_terms_assent(
       .first()
       .map(|row| (row.get("notice_version"), row.get("at"))),
   )
+}
+
+/// Tests against a real Postgres, each in a scratch database (see `rule_store`'s `pg`).
+///
+/// `cargo test -p dovecote --target x86_64-unknown-linux-gnu -- --ignored consent`
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pg {
+  use super::*;
+  use crate::helpers::rule_store::pg::{Scratch, run};
+
+  /// Files an assent to `version`, without the code under test.
+  async fn file(client: &Client, id: Uuid, version: &str) {
+    client
+      .execute(
+        "INSERT INTO consent_events (identity_id, purpose, kind, source, notice_version)
+         VALUES ($1, 'terms_of_service', 'granted', 'gate', $2)",
+        &[&id, &version],
+      )
+      .await
+      .expect("Failed to file an assent");
+  }
+
+  /// The version the gate compares with the one this build publishes.
+  async fn read(client: &Client, id: Uuid) -> Option<String> {
+    load_terms_assent(client, &id)
+      .await
+      .expect("Failed to read an assent")
+      .map(|(version, _)| version)
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn a_later_versions_assent_does_not_hide_the_current_one() {
+    run(async {
+      let db = Scratch::new("assent_rollback").await;
+      let client = db.client().await;
+      let id = Uuid::from_u128(1);
+      file(&client, id, TERMS_VERSION).await;
+      file(&client, id, "9999-01-01").await;
+      assert_eq!(read(&client, id).await.as_deref(), Some(TERMS_VERSION));
+      db.drop().await;
+    });
+  }
+
+  #[test]
+  #[ignore = "needs DOVECOTE_TEST_PG: the dev docker Postgres"]
+  fn without_a_current_assent_the_newest_is_read_and_a_new_one_clears_it() {
+    run(async {
+      let db = Scratch::new("assent_newest").await;
+      let client = db.client().await;
+      let id = Uuid::from_u128(1);
+      assert_eq!(read(&client, id).await, None);
+      file(&client, id, "2000-01-01").await;
+      file(&client, id, "2000-01-02").await;
+      assert_eq!(read(&client, id).await.as_deref(), Some("2000-01-02"));
+      let written = record_terms_assent(&client, id, ConsentSource::Gate, None)
+        .await
+        .expect("Failed to record an assent");
+      assert!(written.is_some());
+      assert_eq!(read(&client, id).await.as_deref(), Some(TERMS_VERSION));
+      db.drop().await;
+    });
+  }
 }
