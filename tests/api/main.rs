@@ -76,6 +76,8 @@ mod public_demo;
 mod public_error_notes;
 mod public_errors;
 mod public_feedback;
+mod public_fuzz;
+mod public_limiters;
 mod refusals;
 mod terms;
 mod token_refresh;
