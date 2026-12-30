@@ -819,9 +819,11 @@ fn authorize_dashboard(
 
   let user_uuid = uuid::Uuid::parse_str(&requesting_user).ok();
 
-  let allowed = caller_rows(&rows, user_uuid, &org_access(req))
-    .iter()
-    .any(|(_, manages)| *manages || level == AclLevel::Member);
+  // A deleted pigeon has no row left and opens to nobody, whoever Postgres still says holds it.
+  let allowed = !rows.is_empty()
+    && caller_rows(&rows, user_uuid, &org_access(req))
+      .iter()
+      .any(|(_, manages)| *manages || level == AclLevel::Member);
 
   if allowed {
     Ok(())

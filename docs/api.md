@@ -182,8 +182,8 @@ then answers by who holds the pigeon:
 - **A person's pigeon** counts its ACL rows. A row's `entity_id` can be an **organization id**,
   and that row grants rights capped by the caller's role in that org.
 - **Holder unknown**, because Postgres did not answer or has no mirror row for the pigeon: the
-  caller's own ACL row counts only when it is the pigeon's only row. The request goes on without
-  org access rather than failing, and a pigeon that also lists someone else answers `403`.
+  caller's own ACL row counts only when it is the pigeon's only row. An organization's row counts
+  by the caller's role there, which is known only when Postgres answered. Anyone else gets `403`.
 
 Flocks have no separate ACL table. A flock is **exactly one** of:
 
@@ -541,7 +541,7 @@ model is rolled onto the existing per-pigeon ACL + flock tables.
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes |
 | Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, create alerts, be a transfer target) | yes | yes | no |
 | Org-shared pigeons: member-level routes (read, shadow get/put, telemetry, logs) | yes | yes | yes |
-| Org-shared pigeons: owner-level routes (delete, token refresh, ACL changes, shell) | yes | yes | no |
+| Org-shared pigeons: owner-level routes (delete, token refresh, reading the ACL, shell) | yes | yes | no |
 | View billing overview (`GET /orgs/:id/billing`) | yes | yes | yes |
 | Manage billing (`POST /orgs/:id/billing/checkout`, `POST /orgs/:id/billing/portal`, `PUT /orgs/:id/billing/plan`) | yes | yes | no |
 | View business details (`GET /orgs/:id/business-details`) | yes | yes | yes |
