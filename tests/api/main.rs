@@ -51,6 +51,7 @@ mod nul_text_forms;
 mod nul_text_pigeons;
 mod nul_text_still_taken;
 mod org_access;
+mod org_alert_mail;
 mod org_fuzz;
 mod org_members;
 mod org_pigeon_access;
