@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -e
+
+cd "$(dirname "$0")/.."
+# Git hands a hook its own GIT_DIR and index, which cargo's git calls would act on.
+unset $(git rev-parse --local-env-vars)
+
+scripts/lint

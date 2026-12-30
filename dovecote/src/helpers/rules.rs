@@ -3142,6 +3142,24 @@ mod tests {
   }
 
   #[test]
+  fn alert_mail_with_no_recipient_goes_to_every_owner_in_the_list() {
+    let (mut sent, refused) = deliverable_recipients(&[], Some("ann@x.io,bob@y.org"), None);
+    sent.sort();
+    assert_eq!(sent, ["ann@x.io", "bob@y.org"]);
+    assert_eq!(refused, 0);
+  }
+
+  #[test]
+  fn alert_mail_whose_recipients_all_left_goes_to_every_owner() {
+    let left = ["cat@x.io", "dan@x.io", "eve@y.org"].map(str::to_string);
+    let (mut sent, refused) =
+      deliverable_recipients(&left, Some("ann@x.io,bob@y.org"), Some("fay@x.io"));
+    sent.sort();
+    assert_eq!(sent, ["ann@x.io", "bob@y.org"]);
+    assert_eq!(refused, 3);
+  }
+
+  #[test]
   fn rule_mail_carries_a_fixed_prefix_and_names_its_rule() {
     let mut fire = alert("down", RuleAlertKind::Fire, RuleAlertScope::Pigeon);
     fire.subject = "Stop 9 is dark".to_string();
@@ -3695,16 +3713,16 @@ mod tests {
         open += toml_depth(line);
       } else if line.starts_with('[') {
         tables.push((line, Vec::new()));
-      } else if let Some((key, value)) = line.split_once('=') {
-        if !line.starts_with('#') {
-          let value = value.trim();
-          open = toml_depth(value);
-          tables
-            .last_mut()
-            .unwrap()
-            .1
-            .push((key.trim(), value.to_string()));
-        }
+      } else if let Some((key, value)) = line.split_once('=')
+        && !line.starts_with('#')
+      {
+        let value = value.trim();
+        open = toml_depth(value);
+        tables
+          .last_mut()
+          .unwrap()
+          .1
+          .push((key.trim(), value.to_string()));
       }
     }
     tables

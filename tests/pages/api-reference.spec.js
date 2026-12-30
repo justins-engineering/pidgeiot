@@ -1,0 +1,24 @@
+import { openDocs } from '../support/browser/docs-visit.js';
+import { expectGoodLayout } from '../support/browser/layout.js';
+import { expect, test } from '../support/browser/test.js';
+
+// The page is open to a visitor who is not signed in.
+test.use({ storageState: { cookies: [], origins: [] } });
+
+test('a visitor looks up the API', async ({ page }) => {
+  const main = page.getByRole('main');
+  let refused;
+
+  await test.step('they open the page', async () => {
+    refused = await openDocs(page, '/api-reference/');
+    await expect(main.getByRole('heading', {
+      level: 1, name: 'Dovecote API Reference',
+    })).toBeVisible();
+  });
+
+  await expectGoodLayout(page);
+
+  await test.step('nothing the page asked for was refused', async () => {
+    expect(refused).toEqual([]);
+  });
+});
