@@ -9,6 +9,7 @@
 
 pub mod alerts;
 pub mod customer;
+pub mod dashboards;
 pub mod db;
 pub mod device;
 pub mod firmware;
