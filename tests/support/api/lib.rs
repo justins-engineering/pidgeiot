@@ -17,6 +17,7 @@ pub mod http;
 pub mod internal;
 pub mod mail;
 pub mod nul;
+pub mod orgs;
 pub mod pigeons;
 pub mod stack;
 pub mod timing;
