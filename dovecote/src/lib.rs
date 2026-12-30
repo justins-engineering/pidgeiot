@@ -72,14 +72,14 @@ use capsules::{
   BillingPlanChangeRequest, BillingSessionUrl, Dashboard, DashboardCreateRequest,
   DashboardUpdateRequest, FirmwareTarget, FirmwareUploadQuery, FlockConfigUpdateRequest,
   FlockCreateRequest, JsonString, MAX_DASHBOARD_STATE_BYTES, MAX_TELEMETRY_BATCH_BYTES,
-  MAX_TELEMETRY_BATCH_PIGEONS, OrgAccess, OrgRole, OrganizationBusinessDetailsRequest,
+  MAX_TELEMETRY_BATCH_PIGEONS, NUL_REFUSED, OrgAccess, OrgRole, OrganizationBusinessDetailsRequest,
   OrganizationCreateRequest, OrganizationDetail, OrganizationInviteAcceptRequest,
   OrganizationInviteCreateRequest, OrganizationInviteCreated, OrganizationMemberRoleUpdateRequest,
   OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail, PigeonFlockUpdateRequest,
   PigeonLatestTelemetry, PigeonShadow, PigeonShadowView, PigeonSuspensionRequest,
   PigeonTelemetryBatchRequest, TELEMETRY_HISTORY_TRUNCATED_HEADER, TERMS_VERSION,
-  TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery, TelemetryReportBody,
-  normalize_dashboard_name, tax_id_log_label, valid_scope_key,
+  TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery, TelemetryReportBody, holds_nul,
+  json_holds_nul, normalize_dashboard_name, tax_id_log_label, valid_scope_key,
 };
 use capsules::{
   RuleCreateRequest, RuleDeployRequest, RuleTestRequest, RuleUpdateRequest,
@@ -854,6 +854,9 @@ async fn internal_signup_record(
       .unwrap()
       .with_cors(&cors);
   };
+  if holds_nul(&payload) {
+    return Response::error(NUL_REFUSED, 400).unwrap().with_cors(&cors);
+  }
   // No digest is mailed without a recipient, so nothing is stored either.
   if ops_alert_email(&ctx.env).is_none() {
     return Response::ok("ignored").unwrap().with_cors(&cors);
@@ -919,6 +922,10 @@ async fn internal_consent_record(
     return Response::error("Bad Request: Invalid consent hook payload", 400)
       .unwrap()
       .with_cors(&cors);
+  }
+
+  if holds_nul(&payload) {
+    return Response::error(NUL_REFUSED, 400).unwrap().with_cors(&cors);
   }
 
   get_db!(ctx.env, client, &cors);
@@ -1833,6 +1840,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return paused.with_cors(&cors);
         }
 
+        if json_holds_nul(&raw) {
+          let refused = Response::error(NUL_REFUSED, 400).unwrap();
+          set_seen(refused.headers(), seen.as_deref());
+          return refused.with_cors(&cors);
+        }
+
         // Pre-serialize the readings here: a Vec round-tripped through
         // Queue::send arrives at the consumer as an empty object
         // (serde-wasm-bindgen map -> JS Map -> JSON.stringify == "{}"),
@@ -2134,6 +2147,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       }
 
+      if holds_nul(&payload) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
       get_db!(ctx.env, client, &cors);
 
       let flock = create_user_flock(
@@ -2296,6 +2315,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .unwrap()
           .with_cors(&cors);
       }
+      if holds_nul(&request.keys) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
       let Ok(pigeon_namespace) = ctx.durable_object("PIGEONS") else {
         return Response::error("Failed to bind to PIGEONS namespace", 500)
           .unwrap()
@@ -2417,6 +2441,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       // Postgres blip can't block provisioning.
       if let EntitlementCap::Refuse(message) = check_device_cap(&client, &payload.flock_id).await {
         return Response::error(message, 403).unwrap().with_cors(&cors);
+      }
+
+      if holds_nul(&payload) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
       }
 
       let Ok(namespace) = ctx.durable_object("PIGEONS") else {
@@ -2836,6 +2866,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
         if access.is_none() {
           return Response::error("Forbidden: You do not manage this flock", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        if holds_nul(&body) {
+          return Response::error(NUL_REFUSED, 400)
             .unwrap()
             .with_cors(&cors);
         }
@@ -3344,6 +3380,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         };
 
+        if holds_nul(&keys) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
         let Ok(versions) = flock_shadow_versions(&client, &access, &keys).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -3498,6 +3540,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let keys = query.key_list();
+        if holds_nul(&keys) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         // `raw=true` serves the flat/truncating shape, Greptime-first
         // fallback and all -- see TelemetryHistoryQuery::raw's doc comment
@@ -3616,6 +3663,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let keys = query.key_list();
+        if holds_nul(&keys) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         // Same raw/bucketed split as the pigeon-scoped route above -- see
         // its comment for why the bucketed default skips Greptime.
@@ -3730,6 +3782,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // be called from a call site that skipped some form of check.
         let access = PigeonAccess::from_demo_allowlist(&pigeon_id);
         let keys = query.key_list();
+        if holds_nul(&keys) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         // Same raw/bucketed split as the authenticated pigeon-scoped route
         // -- the demo pigeon is the exact case that motivates bucketing
@@ -3910,6 +3967,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         }
 
+        if holds_nul(&query) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
         let sha256 = sha256_hex(&bytes);
 
         let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
@@ -4059,6 +4122,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
         if access.is_none() {
           return Response::error("Forbidden: Only flock managers can bind firmware", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        if holds_nul(&body) {
+          return Response::error(NUL_REFUSED, 400)
             .unwrap()
             .with_cors(&cors);
         }
@@ -4489,6 +4558,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return Response::error(message, 403).unwrap().with_cors(&cors);
         }
 
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
         let Ok(alert) = create_pigeon_alert(&client, &access, &user_id, &payload).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -4646,6 +4721,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         if let EntitlementCap::Refuse(message) = check_flock_alert_cap(&client, &flock_access).await
         {
           return Response::error(message, 403).unwrap().with_cors(&cors);
+        }
+
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
         }
 
         let Ok(alert) = create_flock_alert(&client, &flock_access, &user_id, &payload).await
@@ -4818,6 +4899,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           && let Err(msg) = check_alert_hold(condition)
         {
           return Response::error(msg, 400).unwrap().with_cors(&cors);
+        }
+
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
         }
 
         let Ok(alert) = update_alert_definition(&client, &alert_access, &payload).await else {
@@ -5685,6 +5772,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       }
 
+      if json_holds_nul(&body_text) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
       // The site's form always sends the page path, and a browser can only post JSON here
       // from the site's own origin. Anything else was sent straight to the API. A script can
       // send both, so this is a hint and every post is logged.
@@ -5811,6 +5904,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         }
         return Response::error(rejection.message(), status)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
+      if json_holds_nul(&body_text) {
+        return Response::error(NUL_REFUSED, 400)
           .unwrap()
           .with_cors(&cors);
       }
@@ -5986,6 +6085,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         (report, None, None)
       };
 
+      if json_holds_nul(&body_text) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
       get_db!(ctx.env, client, &cors);
       let Ok(()) = ingest_error_report(&ctx.env, &client, &report, user_id, note.as_deref()).await
       else {
@@ -6095,6 +6200,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
         if serde_json::from_str::<serde_json::Value>(&value).is_err() {
           return Response::error("Bad Request: body is not JSON", 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        if json_holds_nul(&value) {
+          return Response::error(NUL_REFUSED, 400)
             .unwrap()
             .with_cors(&cors);
         }
@@ -6233,6 +6344,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
       };
 
+      if holds_nul(&name) || json_holds_nul(&layout_json) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
       get_db!(ctx.env, client, &cors);
       let Ok(created) = create_dashboard(&client, owner, &caller, &name, &layout_json).await else {
         return Response::error("Internal Server Error", 500)
@@ -6347,6 +6464,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             return Response::error(message, status).unwrap().with_cors(&cors);
           }
         };
+
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(updated) =
           update_dashboard(&client, &id, payload.revision, &name, &layout_json).await
@@ -6581,6 +6704,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         return Response::error(message, 403).unwrap().with_cors(&cors);
       }
 
+      if holds_nul(&payload) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
       // Business details are optional here, and settled BEFORE the org is
       // inserted: a VAT ID that VIES definitively rejects should refuse the
       // whole creation rather than leave an org behind carrying a number we
@@ -6785,6 +6914,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         )
         .unwrap()
         .with_cors(&cors);
+      }
+
+      if holds_nul(&payload) {
+        return Response::error(NUL_REFUSED, 400)
+          .unwrap()
+          .with_cors(&cors);
       }
 
       let Ok(org) = update_organization(&client, &org_id, name, timezone.as_deref()).await else {
@@ -7067,6 +7202,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           return Response::error(message, 403).unwrap().with_cors(&cors);
         }
 
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
         let Ok((token, token_hash)) = mint_invite_token() else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -7224,6 +7365,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
       if payload.token.trim().is_empty() {
         return Response::error("Bad Request: missing invite token", 400)
+          .unwrap()
+          .with_cors(&cors);
+      }
+
+      if holds_nul(&payload) {
+        return Response::error(NUL_REFUSED, 400)
           .unwrap()
           .with_cors(&cors);
       }
@@ -7411,6 +7558,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           )
           .unwrap()
           .with_cors(&cors);
+        }
+
+        if holds_nul(&payload) {
+          return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
         }
 
         // Authorization first, then the VIES call -- a non-member must not

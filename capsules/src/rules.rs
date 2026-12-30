@@ -6,7 +6,7 @@
 //! first violation, so nothing of a bad result is ever applied. The JavaScript side of the same
 //! contract is `dovecote/rules/contract.d.ts`; a change to either changes both.
 
-use crate::{MAX_TELEMETRY_KEY_BYTES, MAX_TELEMETRY_VALUE_BYTES};
+use crate::{MAX_TELEMETRY_KEY_BYTES, MAX_TELEMETRY_VALUE_BYTES, holds_nul};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -585,7 +585,7 @@ fn document(
     return Err(at(field, RuleProblem::WrongType));
   };
   // Postgres jsonb cannot hold U+0000. Only the patch is walked: the stored copy came from there.
-  if object_holds_nul(doc) {
+  if holds_nul(doc) {
     return Err(at(field, RuleProblem::ControlCharacter));
   }
   // Concurrent writers can leave a stored document over its cap; refusing a patch that does not
@@ -595,21 +595,6 @@ fn document(
     return Err(at(field, RuleProblem::TooLarge));
   }
   Ok(Some(doc.clone()))
-}
-
-/// Whether any key or string in `obj`, at any depth, holds U+0000. Depth is bounded by the
-/// parser's recursion limit.
-fn object_holds_nul(obj: &Map<String, Value>) -> bool {
-  obj.iter().any(|(k, v)| k.contains('\0') || holds_nul(v))
-}
-
-fn holds_nul(v: &Value) -> bool {
-  match v {
-    Value::String(s) => s.contains('\0'),
-    Value::Array(items) => items.iter().any(holds_nul),
-    Value::Object(obj) => object_holds_nul(obj),
-    _ => false,
-  }
 }
 
 #[cfg(test)]

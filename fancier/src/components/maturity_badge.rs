@@ -3,14 +3,10 @@ use dioxus::prelude::*;
 /// Feature-maturity labeling for marketing/docs content (features page,
 /// landing-page partials) -- a different axis than `ConnectionState`/
 /// `ConnectionBadge` (which is per-device runtime status). A shipped,
-/// production-ready feature renders no badge at all -- only the two
-/// non-default states below get a caller-visible affordance, so a
-/// missing badge always means "this just works today."
+/// production-ready feature renders no badge at all, so a missing
+/// badge always means "this just works today."
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Maturity {
-  /// Real, working code -- hardware- or staging-verified per CLAUDE.md
-  /// -- but not yet promoted everywhere (e.g. not on production yet).
-  Beta,
   /// Design-stage only; nothing runs yet. Never attach this to a
   /// feature that's actually reachable today.
   Planned,
@@ -26,14 +22,12 @@ impl Maturity {
   /// against `badge-ghost`'s otherwise-transparent fill.
   fn badge_class(self) -> &'static str {
     match self {
-      Maturity::Beta => "badge-warning badge-outline",
       Maturity::Planned => "badge-ghost border-base-content/30",
     }
   }
 
   fn label(self) -> &'static str {
     match self {
-      Maturity::Beta => "Beta",
       Maturity::Planned => "Planned",
     }
   }

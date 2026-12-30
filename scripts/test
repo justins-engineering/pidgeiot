@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# The one test command. docs/testing.md has the rules it serves.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/test [command] [what]
+
+  unit [name]         The unit tests of dovecote, fancier and capsules
+  integration [what]  tests/api, then tests/pages
+  system [what]       tests/system
+  (nothing)           All three, stopping at the first level that fails
+  up, down, status    Start the test stack and leave it up, take it down, show its parts
+
+What to run: a file such as tests/api/device_shadow.rs or tests/pages/flocks.spec.js, the latter
+with a line (flocks.spec.js:12) if need be, a part of a Rust test's name, or for integration one
+half: tests/api or tests/pages.
+
+Exit code: 0 all passed, 1 a test failed or was skipped under tests/, 2 wrong usage or nothing ran,
+3 the test stack did not start, or a secret of the run could not be taken out of a log.
+USAGE
+}
+
+die() {
+  local code=$1
+  shift
+  echo "scripts/test: $*" >&2
+  exit "$code"
+}
+
+# The build output's place is fixed, wrangler must have no account to act on, and compose must not
+# take another project or file from the caller.
+unset CARGO_TARGET_DIR CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
+
+# shellcheck source=tests/support/stack.sh
+. "$ROOT/tests/support/stack.sh"
+
+# The level that is running, empty between levels.
+LEVEL=
+LEVEL_BEGAN=0
+declare -A CEILINGS=([unit]=120 [integration]=600 [system]=1200)
+
+now_ms() {
+  echo $((${EPOCHREALTIME/[^0-9]/} / 1000))
+}
+
+add_counts() {
+  PASSED=$((PASSED + $1))
+  FAILED=$((FAILED + $2))
+  SKIPPED=$((SKIPPED + $3))
+}
+
+# Keeps the first reason a level did not pass, and lets a failed test outweigh an empty run.
+mark() {
+  if [ "$RESULT" -eq 0 ] || [ "$1" -eq 1 ]; then RESULT=$1; fi
+}
+
+# $1 = crate, $2 = name filter, may be empty.
+run_cargo() {
+  local crate=$1 name=$2 log=$RUN/$LEVEL-$1.txt status=0 passed failed ignored
+  cargo test --locked -p "$crate" -- ${name:+"$name"} 2>&1 | tee "$log" || status=$?
+  read -r passed failed ignored < <(
+    awk '/^test result:/ { p += $4; f += $6; i += $8 } END { print p + 0, f + 0, i + 0 }' "$log"
+  )
+  add_counts "$passed" "$failed" "$ignored"
+  RAN=$((passed + failed))
+  [ "$status" -eq 0 ] || mark 1
+}
+
+run_unit() {
+  local name=$1 crate began ran=0
+  make_stylesheet
+  for crate in capsules dovecote fancier; do
+    began=$(now_ms)
+    run_cargo "$crate" "$name"
+    ran=$((ran + RAN))
+    printf '%s\t%s\n' $(($(now_ms) - began)) "$crate, compiling included" >>"$TIMES"
+  done
+  if [ "$RESULT" -eq 0 ] && [ "$ran" -eq 0 ]; then
+    echo "scripts/test: no unit test matches: $name" >&2
+    mark 2
+  fi
+}
+
+run_api() {
+  local name=$1
+  rm -f "$RUN/api-times.tsv"
+  run_cargo api-tests "$name"
+  if [ -f "$RUN/api-times.tsv" ]; then
+    awk -F '\t' '{ print $2 "\t" $1 }' "$RUN/api-times.tsv" >>"$TIMES"
+  fi
+  if [ "$RESULT" -eq 0 ] && [ "$RAN" -eq 0 ] && [ "$SKIPPED" -eq 0 ]; then
+    echo "scripts/test: no test in tests/api matches: ${name:-(any)}" >&2
+    mark 2
+  fi
+}
+
+# $1 = Playwright project, $2 = file, may be empty.
+run_playwright() {
+  local project=$1 file=$2 json=$RUN/playwright-$LEVEL.json status=0 passed failed skipped
+  (
+    cd "$ROOT/tests"
+    PLAYWRIGHT_JSON_OUTPUT_FILE=$json bunx playwright test --project="$project" ${file:+"$file"}
+  ) 2>&1 | tee "$RUN/$LEVEL-$project.txt" || status=$?
+  if [ ! -f "$json" ]; then
+    echo "scripts/test: Playwright wrote no report" >&2
+    mark 1
+    return
+  fi
+  read -r passed failed skipped < <(
+    jq -r '.stats | "\(.expected) \(.unexpected + .flaky) \(.skipped)"' "$json"
+  )
+  add_counts "$passed" "$failed" "$skipped"
+  jq -r '.. | objects | select(has("specs")) | .specs[]
+    | "\([.tests[].results[].duration] | add // 0 | round)\t\(.file)  \(.title)"' "$json" |
+    sed "s#\t#&tests/#" >>"$TIMES"
+  if [ $((passed + failed + skipped)) -eq 0 ] &&
+    jq -e 'any(.errors[]; .message | contains("No tests found"))' "$json" >/dev/null; then
+    echo "scripts/test: no test in tests/$project matches: ${file:-(any)}" >&2
+    mark 2
+  elif [ "$status" -ne 0 ] || [ "$failed" -gt 0 ]; then
+    mark 1
+  fi
+}
+
+seconds() {
+  awk -v ms="$1" 'BEGIN { printf "%.1f s", ms / 1000 }'
+}
+
+report_level() {
+  local outcome=passed took=$((SECONDS - LEVEL_BEGAN)) ceiling=${CEILINGS[$LEVEL]}
+  local note='' lead ms name
+  [ "$RESULT" -eq 0 ] || outcome=FAILED
+  [ "$RESULT" -ne 2 ] || outcome='NOTHING RAN'
+  [ "$RESULT" -ne 1 ] || [ "$FAILED" -gt 0 ] || [ "$SKIPPED" -eq 0 ] ||
+    note='   a skipped test under tests/ fails the run'
+  [ "$took" -le "$ceiling" ] || note="   OVER THE CEILING$note"
+  {
+    printf '%-13s %s   %s s   ceiling %s s   %s passed, %s failed, %s skipped%s\n' \
+      "$LEVEL" "$outcome" "$took" "$ceiling" "$PASSED" "$FAILED" "$SKIPPED" "$note"
+    [ "$STACK_SECONDS" -eq 0 ] || echo "  stack started in $STACK_SECONDS s of that"
+    lead='  slowest:'
+    while IFS=$'\t' read -r ms name; do
+      printf '%s %7s  %s\n' "$lead" "$(seconds "$ms")" "$name"
+      lead='          '
+    done < <(sort -rn "$TIMES" | head -n 3)
+  } >>"$RUN/report.txt"
+  STACK_SECONDS=0
+  LEVEL_BEGAN=$SECONDS
+  LEVEL=
+}
+
+# $1 = level, $2 = what, $3 = "last" when no other level follows.
+run_level() {
+  local what=$2 last=${3:-}
+  LEVEL=$1
+  RESULT=0 PASSED=0 FAILED=0 SKIPPED=0 RAN=0
+  TIMES=$RUN/$LEVEL-times.tsv
+  : >"$TIMES"
+  echo "== $LEVEL"
+  case $LEVEL in
+  unit) run_unit "$what" ;;
+  integration)
+    start_stack
+    case $what in
+    '')
+      run_api ''
+      run_playwright pages ''
+      ;;
+    tests/api | tests/api/) run_api '' ;;
+    tests/pages | tests/pages/) run_playwright pages '' ;;
+    tests/api/*) run_api "$(basename "$what" .rs)::" ;;
+    tests/pages/*) run_playwright pages "${what#tests/}" ;;
+    *) run_api "$what" ;;
+    esac
+    ;;
+  system)
+    if [ -z "$(find "$ROOT/tests/system" -name '*.spec.js' 2>/dev/null)" ]; then
+      echo 'scripts/test: tests/system holds no test yet, so there is nothing to run' >&2
+      mark 2
+    else
+      start_stack
+      run_playwright system "${what#tests/}"
+    fi
+    ;;
+  esac
+  # A test left out is a test that did not pass.
+  if [ "$LEVEL" != unit ] && [ "$SKIPPED" -gt 0 ]; then mark 1; fi
+  if [ -n "$last" ] || [ "$RESULT" -ne 0 ]; then stop_started; fi
+  redact_logs || true
+  report_level
+  [ "$RESULT" -eq 0 ] || exit "$RESULT"
+}
+
+check_what() {
+  local level=$1 what=$2 file=${2%:*}
+  case $level:$what in
+  *: | integration:tests/api | integration:tests/api/) return ;;
+  integration:tests/pages | integration:tests/pages/) return ;;
+  integration:tests/api/*.rs | integration:tests/pages/*.spec.js | system:tests/system/*.spec.js)
+    file=$what
+    ;;
+  integration:tests/pages/*.spec.js:* | system:tests/system/*.spec.js:*) ;;
+  system:* | *:*/*) die 2 "$level does not take $what; see scripts/test help" ;;
+  *) return ;;
+  esac
+  [ -f "$ROOT/$file" ] || die 2 "there is no $file"
+}
+
+# Runs on every way out, Ctrl-C included.
+finish() {
+  local code=$?
+  trap '' INT TERM HUP
+  set +e
+  # In a subshell, so that a failure to stop cannot hide the report.
+  (stop_started)
+  if [ -n "${RUN:-}" ]; then
+    if [ -n "$LEVEL" ]; then
+      echo "$LEVEL   DID NOT FINISH (exit code $code)   $PASSED passed, $FAILED failed," \
+        "$SKIPPED skipped so far" >>"$RUN/report.txt"
+    fi
+    echo
+    cat "$RUN/report.txt" 2>/dev/null
+    echo "Logs: $RUN"
+  fi
+  # Last, so that it stands below a report that may say "passed".
+  (check_logs) || code=3
+  exit "$code"
+}
+
+main() {
+  local level=${1:-} what=${2:-}
+  [ $# -le 2 ] || die 2 'too many arguments; see scripts/test help'
+  case $level in
+  help | -h | --help)
+    usage
+    return
+    ;;
+  up | down | status)
+    [ -z "$what" ] || die 2 "$level takes nothing after it"
+    ;;
+  unit | integration | system) check_what "$level" "$what" ;;
+  '') ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+  esac
+  cd "$ROOT"
+
+  case $level in
+  status)
+    print_status
+    return
+    ;;
+  down)
+    take_down
+    echo 'The test stack is down'
+    return
+    ;;
+  esac
+
+  trap finish EXIT
+  trap 'interrupt 130' INT
+  trap 'interrupt 143' TERM
+  # A closed terminal.
+  trap 'interrupt 129' HUP
+
+  if [ "$level" = up ]; then
+    start_stack
+    STARTED=()
+    if [ "$STACK_SECONDS" -eq 0 ]; then
+      echo 'The test stack was up already'
+    else
+      echo "The test stack is up, started in $STACK_SECONDS s"
+    fi
+    return
+  fi
+
+  RUN=$ROOT/target/test-runs/$(date -u +%Y%m%dT%H%M%SZ)-$$
+  # A browser trace in it holds a signed-in session, so only this user may read what the run writes.
+  umask 077
+  mkdir -p "$RUN"
+  export TEST_RUN_DIR=$RUN
+  if [ -n "$level" ]; then
+    run_level "$level" "$what" last
+    return
+  fi
+  # Before the unit tests, so that a bad address stops the run at once.
+  lock
+  prepare_stack
+  unlock
+  run_level unit ''
+  run_level integration ''
+  run_level system '' last
+}
+
+main "$@"
