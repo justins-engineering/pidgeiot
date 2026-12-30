@@ -22,6 +22,7 @@ pub mod mail;
 pub mod nul;
 pub mod orgs;
 pub mod pigeons;
+pub mod roles;
 pub mod stack;
 pub mod timing;
 
