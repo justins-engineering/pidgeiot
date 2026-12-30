@@ -5,5 +5,7 @@ mod device_shadow_answers;
 mod device_shadow_fuzz;
 mod device_shadow_refusals_fuzz;
 mod device_shadow_usage;
+mod device_values;
+mod device_values_fuzz;
 mod helpers;
 mod refusals;
