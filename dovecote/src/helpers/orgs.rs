@@ -1120,7 +1120,7 @@ fn flock_from_row(row: &Row) -> Flock {
 
 /// Moves a personal flock into an organization, in one transaction: the flock
 /// ([`set_flock_org`]), its firmware catalog, and the organization as the maker of its pigeons
-/// that record none. `None` when no flock has the id.
+/// that record none. `None` when no personal flock has the id.
 pub async fn transfer_flock(
   client: &mut Client,
   flock_id: &Uuid,
@@ -1160,7 +1160,8 @@ pub async fn transfer_flock(
 /// some harmlessly-early org ACL rows, and the transfer can simply be
 /// retried -- the DO grant is an idempotent upsert).
 ///
-/// Returns the row as this write left it, `None` when no flock has the id. The route answers
+/// Returns the row as this write left it, `None` when no personal flock has the id: another
+/// transfer may have finished since the route looked. The route answers
 /// with it rather than re-reading: Hyperdrive would serve that read from the cache the route's
 /// own pre-write lookup seeded, still showing the flock personal.
 pub async fn set_flock_org(
@@ -1170,7 +1171,7 @@ pub async fn set_flock_org(
 ) -> Result<Option<Flock>> {
   let rows = client
     .query_typed(
-      "UPDATE flocks SET org_id = $2 WHERE id = $1
+      "UPDATE flocks SET org_id = $2 WHERE id = $1 AND org_id IS NULL
        RETURNING id, user_id, org_id, name, service_plan, created_at, updated_at,
          ARRAY(SELECT pigeons.id FROM pigeons WHERE pigeons.flock_id = flocks.id) AS pigeon_ids;",
       &[(flock_id, Type::UUID), (org_id, Type::UUID)],
