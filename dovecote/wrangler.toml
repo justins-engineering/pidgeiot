@@ -783,8 +783,9 @@ binding = "FIRMWARE_BUCKET"
 bucket_name = "pidgeiot-firmware-test"
 
 # Limits set high, so that tests and fuzz rules running side by side do not meet them. The periods
-# stay production's, because the product's Retry-After headers state them. The shadow and
-# refused-token limits are higher: one fuzz rule alone sends up to 15,000 requests a minute.
+# stay production's, because the product's Retry-After headers state them. The shadow limit is
+# higher, because a long fuzz run reads one pigeon's shadow about 2,400 times a minute, and still
+# within reach of a test that sends one request at a time.
 [[env.test.ratelimits]]
 name = "ERROR_INGEST_LIMITER"
 namespace_id = "1025"
@@ -803,7 +804,7 @@ simple = { limit = 3000, period = 60 }
 [[env.test.ratelimits]]
 name = "DEVICE_SHADOW_LIMITER"
 namespace_id = "1028"
-simple = { limit = 30000, period = 60 }
+simple = { limit = 6000, period = 60 }
 
 [[env.test.ratelimits]]
 name = "DEVICE_VALUES_LIMITER"
@@ -818,7 +819,7 @@ simple = { limit = 1000, period = 10 }
 [[env.test.ratelimits]]
 name = "DEVICE_AUTH_FAIL_LIMITER"
 namespace_id = "1031"
-simple = { limit = 30000, period = 60 }
+simple = { limit = 3000, period = 60 }
 
 # Bound here though dev has none: without it telemetry takes a direct path production never uses.
 [[env.test.queues.producers]]
