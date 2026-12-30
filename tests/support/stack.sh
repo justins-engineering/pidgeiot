@@ -257,7 +257,7 @@ export TEST_COAP_SERVICE_SECRET=$coap
 export TEST_FUZZ_CASES=\${TEST_FUZZ_CASES:-64}
 export TEST_FUZZ_SEED=\${TEST_FUZZ_SEED:-20261229}
 SETTINGS
-    # Without this file wrangler would load the developer's own secrets from .dev.vars.
+    # start_part names this file to wrangler, which then reads no other.
     rm -f "$ROOT/dovecote/.dev.vars.test"
     cat >"$ROOT/dovecote/.dev.vars.test" <<SETTINGS
 KRATOS_HOOK_SECRET=$hook
@@ -388,12 +388,14 @@ start_process() {
   [ -z "$INTERRUPTED" ] || exit "$INTERRUPTED"
 }
 
-# The switches stop wrangler's own calls to outside hosts.
+# The switches stop wrangler's own calls to outside hosts. Without a named file of settings it would
+# also take the developer's own from .env.local.
 start_wrangler() {
-  local part=$1 folder=$2 port=$3 state=$4
+  local part=$1 folder=$2 port=$3 state=$4 settings=$5
   CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true \
     start_process "$part" "$ROOT/$folder" bunx wrangler dev --ip 127.0.0.1 --port "$port" \
-    --env test --persist-to "$STATE/$state" --show-interactive-dev-session=false
+    --env test --env-file "$settings" --persist-to "$STATE/$state" \
+    --show-interactive-dev-session=false
 }
 
 install_packages() {
@@ -459,7 +461,7 @@ start_part() {
     # The build installs worker-build, which must not replace the developer's own copy.
     PATH=$TOOLS/bin:$PATH CARGO_INSTALL_ROOT=$TOOLS \
       CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_YugabyteDB=$TEST_DATABASE_URL \
-      start_wrangler backend dovecote 18787 wrangler
+      start_wrangler backend dovecote 18787 wrangler .dev.vars.test
     echo "$sum" >"$ROOT/target/test-stack-backend.sum"
     ;;
   dashboard)
@@ -468,7 +470,7 @@ start_part() {
     if ! same_sum dashboard "$sum" || ! pages_are_ours; then
       build_dashboard "$sum"
     fi
-    start_wrangler dashboard fancier 14455 wrangler-dashboard
+    start_wrangler dashboard fancier 14455 wrangler-dashboard .env.test
     ;;
   esac
 }
