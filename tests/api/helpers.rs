@@ -6,12 +6,10 @@ use std::cell::RefCell;
 use rstest::rstest;
 use serde_json::{Value, json};
 use support::db::config;
-use support::fuzz::{run, settings};
+use support::fuzz::{json_object, run, same, settings};
 use support::http::send;
 use support::stack::{refuse_unless_local, variable};
 use support::{Timed, timed};
-
-use crate::device_shadow_fuzz::{json_object, same};
 
 #[rstest]
 #[case("http://localhost:1/")]
