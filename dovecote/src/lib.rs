@@ -7479,7 +7479,12 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        Response::from_json(&page)?.with_cors(&cors)
+        let Ok(response) = Response::from_json(&page) else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        response.with_cors(&cors)
       },
     )
     .get_async(

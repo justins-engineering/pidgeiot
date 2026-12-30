@@ -123,10 +123,16 @@ pub async fn notice(org_id: Uuid) -> Option<OrgNotice> {
 
 /// One page of the activity record: the newest, or the one after the entry `before`.
 pub async fn activity(org_id: Uuid, before: Option<Uuid>) -> Option<ActivityPage> {
-  let path = match before {
-    Some(before) => format!("/orgs/{org_id}/activity?before={before}"),
-    None => format!("/orgs/{org_id}/activity"),
-  };
+  let mut id = Uuid::encode_buffer();
+  // "/orgs/" + "/activity" + "?before=", and two hyphenated ids.
+  let mut path = String::with_capacity(23 + 2 * uuid::fmt::Hyphenated::LENGTH);
+  path.push_str("/orgs/");
+  path.push_str(org_id.hyphenated().encode_lower(&mut id));
+  path.push_str("/activity");
+  if let Some(before) = before {
+    path.push_str("?before=");
+    path.push_str(before.hyphenated().encode_lower(&mut id));
+  }
   parse(fetch_json("GET", &path, None).await?).await
 }
 
