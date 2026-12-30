@@ -9,7 +9,7 @@ use std::ops::Range;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::{Value, json};
-use support::fuzz::{LARGEST_WHOLE, json_object, same};
+use support::fuzz::{LARGEST_WHOLE, json_object, same, without_nul};
 use support::{Customer, Pigeon, Timed, fuzz, new_customer, new_pigeon, timed};
 
 /// Versions a device can count up to in 32 bits, which the backend has no reason to refuse.
@@ -23,7 +23,8 @@ fn a_reported_config_reads_back_as_sent(#[from(timed)] _timed: Timed, new_custom
   let sent = Cell::new(0);
   let accepted = Cell::new(0);
 
-  fuzz(&(json_object(), version()), |(config, version)| {
+  let input = (json_object().prop_map(without_nul), version());
+  fuzz(&input, |(config, version)| {
     sent.set(sent.get() + 1);
     let report = json!({ "current_config": config, "current_version": version });
     let reply = pigeon.send("POST", "/shadow", Some(&report));

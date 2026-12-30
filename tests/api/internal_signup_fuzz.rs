@@ -65,12 +65,13 @@ fn text() -> impl Strategy<Value = String> {
   prop::collection::vec(any::<char>(), 0..20).prop_map(String::from_iter)
 }
 
-/// Any text, and any text around an at sign.
+/// Any text, and any text around an at sign. Never a NUL character, which the backend refuses.
 fn address() -> impl Strategy<Value = String> {
   prop_oneof![
     text(),
     (text(), text()).prop_map(|(name, domain)| format!("{name}@{domain}")),
   ]
+  .prop_map(|address| address.replace('\0', ""))
 }
 
 /// Bodies that lack the account or its address, or are not JSON at all.

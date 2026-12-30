@@ -100,6 +100,21 @@ fn object(entries: Vec<(String, Value)>) -> Value {
   Value::Object(Map::from_iter(entries))
 }
 
+/// The same JSON with every NUL character taken out of its text and its keys, for a rule whose input
+/// must be accepted: the backend refuses the character, and has tests of its own for that.
+pub fn without_nul(value: Value) -> Value {
+  let clean = |text: String| text.replace('\0', "");
+  match value {
+    Value::String(text) => clean(text).into(),
+    Value::Array(items) => items.into_iter().map(without_nul).collect(),
+    Value::Object(entries) => {
+      let entries = entries.into_iter();
+      object(entries.map(|(k, v)| (clean(k), without_nul(v))).collect())
+    }
+    other => other,
+  }
+}
+
 /// Equal JSON, with numbers compared by value: 5.0 is 5, and -0.0 is 0.
 pub fn same(left: &Value, right: &Value) -> bool {
   match (left, right) {

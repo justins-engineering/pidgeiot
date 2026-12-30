@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::{Map, Value, json};
 use support::device::{basic, wrong_token};
-use support::fuzz::{json_object, same};
+use support::fuzz::{json_object, same, without_nul};
 use support::{Customer, Timed, fuzz, new_customer, new_pigeon, timed};
 
 /// Whatever the owner puts in a config, the sign is served its items, in both formats alike.
@@ -19,7 +19,8 @@ fn the_items_the_owner_sets_are_the_items_served(
 ) {
   let sign = new_pigeon(&new_customer);
 
-  fuzz(&(json_object(), json_object()), |(items, others)| {
+  let object = || json_object().prop_map(without_nul);
+  fuzz(&(object(), object()), |(items, others)| {
     let named = |(name, value): (&String, &Value)| (format!("item.{name}"), value.clone());
     let items = items.as_object().expect("an object");
     let mut config = others.as_object().expect("an object").clone();
