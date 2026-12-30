@@ -185,7 +185,7 @@ pub fn OrgView(org_id: Uuid) -> Element {
 #[component]
 fn NoticeSection(org_id: Uuid) -> Element {
   let notice = use_resource(move || async move { api::orgs::notice(org_id).await });
-  let text = match notice.read().clone().flatten() {
+  let text = match (*notice.read()).flatten() {
     Some(OrgNotice::Paused) => {
       "This organization is paused: it has used this month's messages, and its devices' reports \
        are refused until next month. An owner can change the plan."
