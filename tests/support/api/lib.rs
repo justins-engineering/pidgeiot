@@ -2,6 +2,10 @@
 //!
 //! They reach the product the way a customer or a device does: its public routes, Kratos's public
 //! routes and the mail. No message printed here holds a token, a cookie, a password or a code.
+//!
+//! No test and no generator may make a well-formed EU VAT number, and no test may fire the schedule
+//! with one stored. The backend then asks the real EU service, at an address that no setting changes
+//! and that has no stub yet.
 
 pub mod customer;
 pub mod db;

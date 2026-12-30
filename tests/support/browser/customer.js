@@ -1,6 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect } from './test.js';
 
+// No test may save a well-formed EU VAT number. The backend then asks the real EU service, at an
+// address that no setting changes and that has no stub yet.
+
 // A page shows its buttons before they work; the app raises this flag once they do.
 async function open(page, path) {
   await page.goto(path);
