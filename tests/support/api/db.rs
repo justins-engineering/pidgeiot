@@ -2,6 +2,7 @@
 
 use postgres::config::Host;
 use postgres::{Client, Config, NoTls};
+use serde_json::Value;
 
 use crate::stack;
 
@@ -22,6 +23,21 @@ pub fn unix_seconds(written: &str) -> i64 {
     )
     .unwrap_or_else(|_| panic!("{written} is not a time"));
   row.get(0)
+}
+
+/// The copy of a pigeon's shadow the owner's lists are made from.
+pub fn stored_shadow(pigeon: &str) -> Value {
+  let row = db()
+    .query_one(
+      "SELECT jsonb_build_object(
+         'target_version', target_version, 'current_version', current_version,
+         'target_config', target_config, 'current_config', current_config
+       )::text
+       FROM pigeon_shadow WHERE id = $1",
+      &[&pigeon],
+    )
+    .expect("the pigeon has a stored shadow");
+  serde_json::from_str(row.get(0)).expect("Postgres writes JSON")
 }
 
 /// Reads a database address with the parser that will connect, and refuses one off this machine.

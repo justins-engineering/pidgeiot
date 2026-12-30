@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde_json::Value;
-use ureq::Agent;
-use ureq::http::Request;
+use ureq::http::{Request, Response};
+use ureq::{Agent, Body};
 
 use crate::stack;
 
@@ -98,6 +98,47 @@ pub fn send_text(
     ),
   };
 
+  read_reply(result, request)
+}
+
+/// Sends one request as `send` does, with a body of raw bytes and no `Content-Type`.
+pub fn send_bytes(method: &str, address: &str, headers: &[(&str, &str)], body: &[u8]) -> Reply {
+  let uri = stack::refuse_unless_local("the address of a request", address);
+  let request = format!("{method} {}", uri.path());
+
+  let mut builder = Request::builder().method(method).uri(uri);
+  for (name, value) in headers {
+    builder = builder.header(*name, *value);
+  }
+  let built = builder
+    .body(body)
+    .expect("the headers of a request are valid");
+  read_reply(AGENT.run(built), request)
+}
+
+/// Reads an address whose answer need not be text, and returns the status and the raw bytes.
+pub fn download(address: &str, headers: &[(&str, &str)]) -> (u16, Vec<u8>) {
+  let uri = stack::refuse_unless_local("the address of a request", address);
+  let request = format!("GET {}", uri.path());
+
+  let mut builder = Request::builder().method("GET").uri(uri);
+  for (name, value) in headers {
+    builder = builder.header(*name, *value);
+  }
+  let built = builder
+    .body(())
+    .expect("the headers of a request are valid");
+  let mut response = AGENT
+    .run(built)
+    .unwrap_or_else(|error| panic!("{request} got no answer: {error}"));
+  let bytes = response
+    .body_mut()
+    .read_to_vec()
+    .unwrap_or_else(|error| panic!("{request} broke off its answer: {error}"));
+  (response.status().as_u16(), bytes)
+}
+
+fn read_reply(result: Result<Response<Body>, ureq::Error>, request: String) -> Reply {
   let mut response = result.unwrap_or_else(|error| panic!("{request} got no answer: {error}"));
   let set_cookies = response
     .headers()

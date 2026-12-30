@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rstest::fixture;
 use serde_json::{Value, json};
 
-use crate::http::{Reply, send, send_text};
+use crate::http::{Reply, send, send_bytes, send_text};
 use crate::mail;
 use crate::stack;
 
@@ -87,6 +87,12 @@ impl Customer {
   pub fn send_text(&self, method: &str, route: &str, body: Option<&str>) -> Reply {
     let cookies = self.cookies.header();
     send_text(method, &stack::api(route), &[("Cookie", &cookies)], body)
+  }
+
+  /// Calls a backend route with this customer's session and a body of raw bytes.
+  pub fn send_bytes(&self, method: &str, route: &str, body: &[u8]) -> Reply {
+    let cookies = self.cookies.header();
+    send_bytes(method, &stack::api(route), &[("Cookie", &cookies)], body)
   }
 
   /// Creates a flock and returns its id.

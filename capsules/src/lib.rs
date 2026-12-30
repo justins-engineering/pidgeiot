@@ -152,6 +152,9 @@ pub use dashboard_state::{
   MAX_DASHBOARD_STATE_KEY_BYTES, MAX_DASHBOARD_STATE_KEYS, valid_scope_key,
 };
 
+pub mod nul;
+pub use nul::{NUL_REFUSED, holds_nul, json_holds_nul};
+
 pub mod dashboards;
 pub use dashboards::{
   DASHBOARD_LAYOUT_VERSION, Dashboard, DashboardCreateRequest, DashboardLayout, DashboardRejection,

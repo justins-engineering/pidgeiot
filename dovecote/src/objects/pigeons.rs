@@ -1495,6 +1495,10 @@ async fn update(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
     }
   };
 
+  if capsules::holds_nul(&row) {
+    return Response::error(capsules::NUL_REFUSED, 400);
+  }
+
   // The connector is not writable here: its credentials are minted in this
   // DO, and a caller-supplied one would strand the device behind a PSK
   // terminator that no longer holds its key. `token/refresh` is the only
@@ -1685,6 +1689,10 @@ async fn update_acl(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
       return Response::error("Bad Request: Invalid JSON", 400);
     }
   };
+
+  if capsules::holds_nul(&acl) {
+    return Response::error(capsules::NUL_REFUSED, 400);
+  }
 
   match pigeons.sql.exec(
     "INSERT INTO pigeon_acl (entity_id, role) VALUES (?, ?)
@@ -1960,6 +1968,10 @@ async fn report_shadow_device(pigeons: &Pigeons, mut req: Request) -> Result<Res
     }
   };
 
+  if capsules::holds_nul(&report) {
+    return Response::error(capsules::NUL_REFUSED, 400);
+  }
+
   match write_shadow_report(pigeons, &report) {
     Ok(shadow) => Response::from_json(&shadow),
     Err(e) => {
@@ -2123,6 +2135,10 @@ async fn execute_shell_command(pigeons: &Pigeons, mut req: Request) -> Result<Re
 
   if body.cmd.trim().is_empty() {
     return Response::error("Bad Request: Empty command", 400);
+  }
+
+  if capsules::holds_nul(&body.cmd) {
+    return Response::error(capsules::NUL_REFUSED, 400);
   }
 
   // No socket means no live channel to relay over -- a cellular/HTTPS-only
@@ -2712,6 +2728,10 @@ async fn report_telemetry_device(pigeons: &Pigeons, mut req: Request) -> Result<
     Err(message) => return Response::error(message, 400),
   };
 
+  if capsules::holds_nul(&readings) {
+    return Response::error(capsules::NUL_REFUSED, 400);
+  }
+
   if write_telemetry_batch(pigeons, &mut readings).is_err() {
     return Response::error("Internal Server Error", 500);
   }
@@ -2943,6 +2963,10 @@ async fn update_telemetry_endpoint(pigeons: &Pigeons, mut req: Request) -> Resul
     }
   };
 
+  if capsules::holds_nul(&body) {
+    return Response::error(capsules::NUL_REFUSED, 400);
+  }
+
   let endpoint_json = match &body.telemetry_endpoint {
     Some(endpoint) => match serde_json::to_string(endpoint) {
       Ok(s) => Some(s),
@@ -3167,6 +3191,10 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
        firmware_repush",
       400,
     );
+  }
+
+  if capsules::holds_nul(&body) {
+    return Response::error(capsules::NUL_REFUSED, 400);
   }
 
   // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and a

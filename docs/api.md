@@ -280,6 +280,11 @@ models above; dev and production don't set these vars, so it's a no-op there.
   per-tier limit reached: see [Per-tier limits](#per-tier-limits)),
   `404` (no matching route), `413` (log chunk or telemetry batch over the size cap), `500` (internal error — DB
   connection failure, Durable Object dispatch failure, etc).
+- A NUL character in request text is a `400` and nothing is stored: `\u0000` in a string or key of a
+  JSON body, `%00` in a query value. It is checked after authentication, authorization and the size
+  caps. Bodies of raw bytes (firmware images, log chunks, log dictionaries) are not searched, and
+  the rule routes, `POST /billing/webhook`, `POST /internal/thingspace/nidd` and the device
+  WebSocket do not apply this check.
 - A deleted pigeon's Durable Object is never actually destroyed (Cloudflare DOs have no
   "delete yourself" API — see `objects/pigeons.rs`'s `delete` handler) — its tables are just
   emptied. A `GET` against a deleted pigeon therefore returns `403 Forbidden` (no ACL rows left

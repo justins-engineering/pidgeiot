@@ -10,14 +10,17 @@
 pub mod customer;
 pub mod db;
 pub mod device;
+pub mod firmware;
 pub mod fuzz;
 pub mod http;
 pub mod internal;
 pub mod mail;
+pub mod nul;
 pub mod stack;
 pub mod timing;
 
 pub use customer::{Customer, Pigeon, new_customer, new_pigeon, shared_customer};
 pub use db::db;
+pub use firmware::Image;
 pub use fuzz::fuzz;
 pub use timing::{Timed, timed};
