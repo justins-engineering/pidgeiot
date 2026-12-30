@@ -14,10 +14,13 @@ const BANNED = [
   ['context.request', /\bcontext\s*(\(\s*\)\s*)?\.\s*request\b/],
   ['browser.newContext', /\bbrowser\s*\.\s*newContext\b/],
   ['browser.newPage', /\bbrowser\s*\.\s*newPage\b/],
+  // A wrong answer would pass, at once or on a second try.
+  ['test.fail', /\btest\s*\.\s*fail\b/],
+  ['retries', /\bretries\b/],
   ['an import from Playwright itself', /['"](@playwright\/test|playwright(-core)?)['"]/],
 ];
 
-/** Throws if a test or helper goes around the host fixture in `test.js`. */
+/** Throws if a test or helper goes around the host fixture in `test.js`, or hides a failure. */
 export function checkSpecs() {
   const faults = [];
   for (const folder of ['pages', 'system', 'support/browser']) {
@@ -32,7 +35,7 @@ export function checkSpecs() {
     }
   }
   if (faults.length > 0) {
-    throw new Error(`Use test, page, context and request from support/browser/test.js, not:\n${
-      faults.join('\n')}`);
+    throw new Error('Use test, page, context and request from support/browser/test.js, and let a ' +
+      `failing test fail. Not allowed:\n${faults.join('\n')}`);
   }
 }

@@ -16,7 +16,8 @@ export default defineConfig({
   outputDir: join(runDir, 'playwright'),
   // A rerun would hide an unsteady test.
   retries: 0,
-  forbidOnly: Boolean(process.env.CI),
+  // The gate before a merge runs here too. One test is run by its file and line.
+  forbidOnly: true,
   timeout: 90_000,
   expect: { timeout: 15_000 },
   reporter: [

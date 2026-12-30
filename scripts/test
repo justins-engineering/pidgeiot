@@ -120,7 +120,7 @@ run_playwright() {
     jq -e 'any(.errors[]; .message | contains("No tests found"))' "$json" >/dev/null; then
     echo "scripts/test: no test in tests/$project matches: ${file:-(any)}" >&2
     mark 2
-  elif [ "$status" -ne 0 ]; then
+  elif [ "$status" -ne 0 ] || [ "$failed" -gt 0 ]; then
     mark 1
   fi
 }
