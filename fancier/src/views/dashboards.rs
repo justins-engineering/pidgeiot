@@ -883,7 +883,7 @@ fn WidgetEditor(
 
   // Fills the pigeon cache for the chosen flock so the picker can show names.
   let pigeons_for_flock = flock_pigeons.clone();
-  let loaded = use_resource(use_reactive(
+  let _loaded = use_resource(use_reactive(
     (&pigeons_for_flock,),
     |(pigeons_for_flock,)| async move {
       if !pigeons_for_flock.is_empty() {
@@ -891,7 +891,6 @@ fn WidgetEditor(
       }
     },
   ));
-  let _ = loaded;
 
   // Reads the flock's pigeons inside the memo, so choosing a flock reruns it.
   let key_source = use_memo(move || {

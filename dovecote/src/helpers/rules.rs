@@ -3694,16 +3694,16 @@ mod tests {
         open += toml_depth(line);
       } else if line.starts_with('[') {
         tables.push((line, Vec::new()));
-      } else if let Some((key, value)) = line.split_once('=') {
-        if !line.starts_with('#') {
-          let value = value.trim();
-          open = toml_depth(value);
-          tables
-            .last_mut()
-            .unwrap()
-            .1
-            .push((key.trim(), value.to_string()));
-        }
+      } else if let Some((key, value)) = line.split_once('=')
+        && !line.starts_with('#')
+      {
+        let value = value.trim();
+        open = toml_depth(value);
+        tables
+          .last_mut()
+          .unwrap()
+          .1
+          .push((key.trim(), value.to_string()));
       }
     }
     tables

@@ -199,13 +199,7 @@ impl<'d> Decoder<'d> {
     }
     match t {
       DType::LongLong => 8,
-      DType::Long => {
-        if b64 {
-          8
-        } else {
-          4
-        }
-      }
+      DType::Long if b64 => 8,
       _ => 4,
     }
   }
@@ -314,11 +308,11 @@ impl<'d> Decoder<'d> {
         // Reference quirk: '*' neither consumes an argument nor ends the
         // spec (see printf.rs's matching quirk note).
       } else if c.is_ascii_digit()
-        || c.to_ascii_lowercase() == 'l'
+        || c.eq_ignore_ascii_case(&'l')
         || matches!(c, ' ' | '#' | '-' | '+' | '.' | 'h')
       {
         // Width/precision/flag/length characters ('L' included via the
-        // lowercase check).
+        // case-insensitive check).
         continue;
       } else if matches!(c, 'j' | 'z' | 't') {
         // intmax_t/size_t/ptrdiff_t -- recorded, then (faithfully to the
