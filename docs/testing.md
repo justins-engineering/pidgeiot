@@ -124,6 +124,8 @@ wrangler's local runtime.
 | Cloudflare management API and dispatch namespace | A stub, written when the backfill reaches the rules; no test touches rules before that | One script on a staging namespace |
 | Verizon ThingSpace | Nothing. No test creates a NIDD pigeon | None. The client's tests belong to its own crate |
 
+- The EU VAT stub and the setting for the lookup's address do not exist yet. Until they do, no
+  test, generator or scheduled run sends or stores a well-formed EU VAT number.
 - A stub's replies are written by hand from the service's public documentation. A live check
   proves a reply by comparing its fields and types with the real one. A real reply is never
   saved in this repository.
@@ -194,7 +196,10 @@ that agree with the code or check nothing. Fuzzing is what tests the API.
 
 - The test stack is the four containers, the stub server, the backend under the `test`
   environment and a production-style dashboard build. `scripts/test` starts what is not running
-  and stops only what it started. One test or one file can be named after the level.
+  and stops only what it started. One test or one file can be named after the level, and for
+  integration one half: `tests/api` or `tests/pages`.
+- `scripts/test` needs docker, psql, jq, curl, openssl, ss, setsid, bun, python3 and Node 22.19
+  or later. It names a missing one before anything starts.
 - A hook runs `scripts/lint` on each commit and `cargo audit` on each push. The hooks are in
   `.githooks`; `git config core.hooksPath .githooks` turns them on in a checkout.
 - Mutation, the long fuzz run and live checks each have their own command.
@@ -263,8 +268,9 @@ alone.
 - The retry record is kept outside this repository and is written by the workflow, not by the
   agent making the fix.
 
-The build workflow, the test crate and the scripts above do not exist yet. Until they do, a
-session follows these steps by hand.
+The build workflow does not exist yet. Until it does, a session follows these steps by hand.
+Nor do `scripts/deploy-check`, the commands for mutation, the long fuzz run and the live checks,
+or the scheduled runs.
 
 ## The backfill
 
