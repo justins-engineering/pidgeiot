@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use support::fuzz::{LARGEST_WHOLE, json_object, same};
 use support::{Customer, Pigeon, Timed, fuzz, new_customer, new_pigeon, timed};
 
-/// Versions as small as a real device's, which the backend has no reason to refuse.
-const SMALL_VERSIONS: Range<i64> = 0..1000;
+/// Versions a device can count up to in 32 bits, which the backend has no reason to refuse.
+const REAL_VERSIONS: Range<i64> = 0..1 << 31;
 
-/// Never a 5xx, a report with a small version is accepted, and what was accepted reads back as it
-/// was sent.
+/// Never a 5xx, a report with a real device's version is accepted, and what was accepted reads back
+/// as it was sent.
 #[rstest]
 fn a_reported_config_reads_back_as_sent(#[from(timed)] _timed: Timed, new_customer: Customer) {
   let pigeon = new_pigeon(&new_customer);
@@ -30,8 +30,8 @@ fn a_reported_config_reads_back_as_sent(#[from(timed)] _timed: Timed, new_custom
     match reply.status {
       200..=299 => accepted.set(accepted.get() + 1),
       429 => prop_assert!(false, "the rate limiter answered, so nothing was checked"),
-      // The documentation names no largest version, so only a large one may be called invalid.
-      400 | 422 if !SMALL_VERSIONS.contains(&version) => return Ok(()),
+      // The documentation names no largest version, so only one past 32 bits may be called invalid.
+      400 | 422 if !REAL_VERSIONS.contains(&version) => return Ok(()),
       status => prop_assert!(false, "the report was answered with {status}"),
     }
 
@@ -145,7 +145,7 @@ fn wrong_token() -> impl Strategy<Value = WrongToken> {
   ]
 }
 
-/// A reported version. Few are large, because a refused report leaves its config unchecked.
+/// A reported version. Few are past 32 bits, because a refused report leaves its config unchecked.
 fn version() -> impl Strategy<Value = i64> {
-  prop_oneof![7 => SMALL_VERSIONS, 1 => -LARGEST_WHOLE..=LARGEST_WHOLE]
+  prop_oneof![5 => 0..1000i64, 2 => REAL_VERSIONS, 1 => -LARGEST_WHOLE..=LARGEST_WHOLE]
 }
