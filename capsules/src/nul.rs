@@ -28,6 +28,7 @@ pub fn json_holds_nul(json: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::FlockConfigUpdateRequest;
   use serde_json::json;
 
   #[test]
@@ -54,6 +55,7 @@ mod tests {
       r#""u0000""#,
       r#""\\u0000""#,
       r#""\\\\u0000""#,
+      r#""\u005cu0000""#,
       r#""\u0001""#,
       r#""\u4e00""#,
       r#"{"a":0,"b":"\\"}"#,
@@ -72,5 +74,17 @@ mod tests {
       &json!({ "a\\u0000": ["\\u0000", "\u{1}", 0, null] })
     ));
     assert!(!holds_nul(&None::<String>));
+  }
+
+  #[test]
+  fn a_field_left_out_when_empty_is_searched_when_filled() {
+    let request = |adopt: &[&str]| FlockConfigUpdateRequest {
+      target_config: json!({ "a": 1 }),
+      adopt: adopt.iter().map(ToString::to_string).collect(),
+      config_version: 1,
+    };
+    assert!(holds_nul(&request(&["a", "b\0"])));
+    assert!(!holds_nul(&request(&["a", "b"])));
+    assert!(!holds_nul(&request(&[])));
   }
 }

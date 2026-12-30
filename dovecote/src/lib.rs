@@ -2246,12 +2246,6 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .with_cors(&cors);
       }
 
-      if holds_nul(&pigeon_ids) {
-        return Response::error(NUL_REFUSED, 400)
-          .unwrap()
-          .with_cors(&cors);
-      }
-
       let Ok(pigeon_namespace) = ctx.durable_object("PIGEONS") else {
         return Response::error("Failed to bind to PIGEONS namespace", 500)
           .unwrap()
@@ -2310,7 +2304,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .unwrap()
           .with_cors(&cors);
       }
-      if holds_nul(&request) {
+      if holds_nul(&request.keys) {
         return Response::error(NUL_REFUSED, 400)
           .unwrap()
           .with_cors(&cors);
