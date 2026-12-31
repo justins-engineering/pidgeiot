@@ -11,7 +11,7 @@ pub struct ActivityEntry {
   #[serde(with = "time::serde::rfc3339")]
   pub at: OffsetDateTime,
   pub user_id: Uuid,
-  /// The person's address when they did it.
+  /// The person's address when they did it; `None` once their account is deleted.
   pub email: Option<String>,
   /// What was done, as [`activity_label`] knows it.
   pub action: String,

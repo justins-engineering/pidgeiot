@@ -114,14 +114,22 @@ Proving it afterwards would be reporting a problem one step too late to fix.
    the identity wrote on a flock that stays, or a surviving rule whose list
    names the address, holds the account: `created_by` is `NOT NULL`, and
    editing another account's rule changes who it mails.
-   `organization_activity` is not swept. It is the organization's record of
-   who changed what, so an entry keeps the account id and address until it
-   is 12 months old, or the organization is deleted.
+   `organization_activity` keeps its entries, which are the organization's
+   record, and loses the account's address, after the last route call because
+   those calls are recorded too: `email` where `user_id` is the account or it
+   equals the address, and `subject` where `subject_id` is the account, where it
+   equals the address, or where the account accepted an invitation. Case doesn't
+   count, nor does space around `subject`, which holds an invited address as it
+   was typed. The account id stays. An entry that holds the address is a row of
+   the account, so it is swept even when there is no other. A database without
+   the table is skipped.
 7. **Prove the rows are gone, before the identity.** Direct `psql` only —
    one `SELECT count(*)` per identity-keyed column the sweep or the routes
    were responsible for, plus the deleted orgs' own rows and the deleted
    pigeons' mirror rows, all zero; with the rule tables, also `rule_usage`
    and the deleted flocks' and pigeons' rule rows, which proves the cascades.
+   In `organization_activity` it counts the entries that still hold the
+   address, by the same conditions as the sweep.
    Never a list route: Hyperdrive's ~60 s
    query cache makes the natural list-write-list check poison its own
    result. A non-zero count stops that account **with its identity intact**,

@@ -1070,9 +1070,9 @@ says whether any follow the last. `400` for a `before` that is not a UUID, `403`
 | Field | Holds |
 |---|---|
 | `id`, `at` | The entry's id, and when the change was asked for |
-| `user_id`, `email` | Who asked, and their address at the time |
+| `user_id`, `email` | Who asked, and their address at the time. `email` is `null` once their account is deleted |
 | `action` | What was done, such as `pigeon_deleted`. `capsules::activity_label` lists them all |
-| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made, and `subject` is for an invited address older than 7 days |
+| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made, and `subject` is for an invited address older than 7 days or the address of a deleted account |
 | `detail` | A few words more, or `null`: the config keys whose value changes on the pigeon or flock, a firmware version, the old and new role |
 | `went_through` | `true` once the change was made, `false` when it was refused, `null` while it runs or when the answer was a `5xx`, which cannot say |
 
