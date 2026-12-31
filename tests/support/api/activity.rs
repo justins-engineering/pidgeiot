@@ -1,5 +1,6 @@
 //! An organization's activity record, as its owner reads it.
 
+use postgres::Client;
 use serde_json::Value;
 
 use crate::db::db;
@@ -89,4 +90,58 @@ pub fn stored_entries(org: &str) -> Vec<String> {
   );
   let rows = rows.expect("the entries can be read");
   rows.iter().map(|row| row.get(0)).collect()
+}
+
+/// Keeps the entries of one organization from being saved, until it is dropped.
+pub struct Unrecorded {
+  /// Opened beforehand, because opening one can fail the test and a drop must not.
+  db: Client,
+  /// The name of the constraint that refuses the entries.
+  constraint: String,
+}
+
+impl Org<'_> {
+  /// Waits until every stored entry of this organization says how its change ended. One whose
+  /// change was answered with a 5xx never does.
+  pub fn settle(&self) {
+    wait_until("every entry is settled", || {
+      let open = db().query_one(
+        "SELECT count(*) FROM organization_activity
+         WHERE org_id = $1::text::uuid AND went_through IS NULL",
+        &[&self.id],
+      );
+      open.expect("the entries can be counted").get::<_, i64>(0) == 0
+    });
+  }
+
+  /// Keeps entries of this organization, and of no other, from being saved. An entry already there
+  /// could not be written to either, so those are settled first.
+  pub fn unrecorded(&self) -> Unrecorded {
+    self.settle();
+    let constraint = format!("no_entries_of_{}", self.id.replace('-', "_"));
+    let mut db = db();
+    // Such a statement takes no parameters. Without a look at the stored rows it locks the table
+    // for a moment only.
+    let refuse = format!(
+      "ALTER TABLE organization_activity
+       ADD CONSTRAINT {constraint} CHECK (org_id <> '{}') NOT VALID",
+      self.id
+    );
+    let refused = db.batch_execute(&refuse);
+    refused.expect("the entries of an organization can be refused");
+    Unrecorded { db, constraint }
+  }
+}
+
+impl Drop for Unrecorded {
+  fn drop(&mut self) {
+    let allow = format!(
+      "ALTER TABLE organization_activity DROP CONSTRAINT {}",
+      self.constraint
+    );
+    // A second panic while a failed test unwinds would end the whole run, so this only prints.
+    if let Err(error) = self.db.batch_execute(&allow) {
+      eprintln!("an organization's entries are still refused: {error}");
+    }
+  }
 }
