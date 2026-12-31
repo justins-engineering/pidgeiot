@@ -66,6 +66,7 @@ mod org_roles_billing;
 mod org_roles_dashboard_gone;
 mod org_roles_dashboards;
 mod org_roles_details;
+mod org_roles_firmware_left_out;
 mod org_roles_first_setting;
 mod org_roles_fuzz;
 mod org_roles_members;
