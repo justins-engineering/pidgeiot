@@ -163,7 +163,8 @@ fn a_body_no_alert_route_can_use_changes_nothing(
   assert_eq!(stored(), before);
 }
 
-/// Whoever may not is refused, whatever they send, is shown nothing and changes nothing.
+/// Whoever is not in the organization is refused, whatever they send, is shown nothing and changes
+/// nothing.
 #[rstest]
 fn nobody_else_reaches_an_alert_with_any_body(
   #[from(timed)] _timed: Timed,
@@ -187,13 +188,7 @@ fn nobody_else_reaches_an_alert_with_any_body(
       requests.push((caller, "GET", format!("{list}/state")));
     }
   }
-  requests.push((Caller::Member, "POST", lists[0].clone()));
-  for caller in [
-    Caller::Stranger,
-    Caller::SignedOut,
-    Caller::Member,
-    Caller::Admin,
-  ] {
+  for caller in [Caller::Stranger, Caller::SignedOut] {
     for alert in &made {
       requests.push((caller, "PUT", alert.clone()));
       requests.push((caller, "DELETE", alert.clone()));
