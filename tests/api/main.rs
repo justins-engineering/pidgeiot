@@ -57,6 +57,7 @@ mod nul_text_pigeons;
 mod nul_text_still_taken;
 mod org_access;
 mod org_activity;
+mod org_activity_read;
 mod org_alert_mail;
 mod org_firmware_catalog;
 mod org_firmware_fuzz;
