@@ -936,6 +936,19 @@ def confirm(expected):
     die("count did not match; nothing was changed")
 
 
+def sweep_database(db, identity, plan, mode):
+  """Sweep one database for one account, in one transaction. Returns the status for the
+  run's log."""
+  if db.name in plan["empty_envs"]:
+    # The inventory covers every column the sweep touches, so an empty
+    # one means there is nothing to write.
+    return "nothing-to-sweep"
+  orgs = "{" + ",".join(plan["deleted_orgs"].get(db.name, [])) + "}"
+  statements = "\n".join(sql + ";" for _label, sql in sweep_sql(mode, db.has_rule_tables()))
+  db.script(statements, id=identity["id"], email=identity["email"] or NO_EMAIL, orgs=orgs)
+  return "applied"
+
+
 def purge_one(plan, identity, databases, kratos, run, options):
   """Objects through the product, then SQL, then the row check, then the identity.
 
@@ -981,17 +994,8 @@ def purge_one(plan, identity, databases, kratos, run, options):
     key = f"{env}:sweep"
     if run.done(identity["id"], key):
       continue
-    if env in plan["empty_envs"]:
-      # The inventory covers every column the sweep touches, so an empty
-      # one means there is nothing to write.
-      run.log(identity=identity["id"], env=env, step="sweep", status="nothing-to-sweep")
-      run.mark(identity["id"], key)
-      continue
-    orgs = "{" + ",".join(plan["deleted_orgs"].get(env, [])) + "}"
-    statements = "\n".join(sql + ";" for _label, sql
-                           in sweep_sql(options["mode"], db.has_rule_tables()))
-    db.script(statements, id=identity["id"], email=identity["email"] or NO_EMAIL, orgs=orgs)
-    run.log(identity=identity["id"], env=env, step="sweep", status="applied")
+    status = sweep_database(db, identity, plan, options["mode"])
+    run.log(identity=identity["id"], env=env, step="sweep", status=status)
     run.mark(identity["id"], key)
 
   left = verify_rows(identity, plan, databases)
