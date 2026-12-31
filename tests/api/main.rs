@@ -25,6 +25,7 @@ mod device_shadow_refusals_fuzz;
 mod device_shadow_usage;
 mod device_values;
 mod device_values_fuzz;
+mod firmware_upload;
 mod flock_access;
 mod flock_config;
 mod flock_config_layers;

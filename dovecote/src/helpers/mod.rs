@@ -210,9 +210,10 @@ pub use firmware::firmware_object_key;
 pub use firmware::list_flock_firmware;
 pub use firmware::sha256_hex;
 pub use firmware::{
-  IMAGE_BUSY, NOT_SERVED, abandon, begin_catalog, bind_firmware, catalog_lock_key, delete_firmware,
-  end_catalog, finish_assignment, hold_assignment, list_pigeon_firmware, lock_catalog_image,
-  serves, upload_firmware,
+  IMAGE_BUSY, NOT_IN_FLOCK, NOT_SERVED, Staged, abandon, begin_catalog, bind_firmware,
+  catalog_lock_key, declared_length, delete_firmware, discard_staged, end_catalog,
+  finish_assignment, hold_assignment, list_pigeon_firmware, lock_catalog_image, pigeon_in_flock,
+  serves, stage_upload, upload_firmware,
 };
 
 mod ops_probe;

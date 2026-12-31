@@ -87,8 +87,11 @@ pub const NIDD_FOTA_READ_LIMIT: Duration = Duration::from_secs(2);
 /// Hex characters of the image's sha256 that name it in a FOTA frame: the content, not the
 /// `target_version`, which also moves on config-only writes.
 pub const NIDD_FOTA_SHA_CHARS: usize = 16;
-/// Longest `FOTA_CHUNK` header: the sha prefix, two seven-digit integers (images cap at 2 MiB),
-/// the two spaces and the newline.
+/// Largest image a NIDD device is served: its offsets and totals stay within seven digits, and an
+/// image over NB-IoT is costly long before this.
+pub const NIDD_FOTA_MAX_IMAGE_BYTES: u32 = 2 * 1024 * 1024;
+/// Longest `FOTA_CHUNK` header: the sha prefix, two seven-digit integers
+/// (`NIDD_FOTA_MAX_IMAGE_BYTES`), the two spaces and the newline.
 const NIDD_FOTA_HEADER_MAX: usize = NIDD_FOTA_SHA_CHARS + 1 + 7 + 1 + 7 + 1;
 /// Most decimal digits of a FOTA frame's offset, length or total.
 const NIDD_FOTA_DIGITS_MAX: usize = 7;
@@ -480,6 +483,15 @@ pub fn fota_none_arg(sha: &str) -> u32 {
     .get(..8)
     .and_then(|prefix| u32::from_str_radix(prefix, 16).ok())
     .unwrap_or(0)
+}
+
+/// A target image's size as the `<total>` a NIDD device is served, `None` for an empty image and
+/// for one over [`NIDD_FOTA_MAX_IMAGE_BYTES`], which the upload cap allows and a frame cannot
+/// carry.
+pub fn fota_total(size: i64) -> Option<u32> {
+  u32::try_from(size)
+    .ok()
+    .filter(|&total| total != 0 && total <= NIDD_FOTA_MAX_IMAGE_BYTES)
 }
 
 /// Bytes a `FOTA_REQ` is served from `offset` of an image of `total` bytes: what it asked for, at
@@ -1257,6 +1269,17 @@ mod tests {
   }
 
   #[test]
+  fn a_nidd_device_is_served_no_image_over_its_cap() {
+    let cap = NIDD_FOTA_MAX_IMAGE_BYTES;
+    assert_eq!(fota_total(1), Some(1));
+    assert_eq!(fota_total(i64::from(cap)), Some(cap));
+    assert_eq!(fota_total(i64::from(cap) + 1), None);
+    assert_eq!(fota_total(capsules::MAX_FIRMWARE_BYTES as i64), None);
+    assert_eq!(fota_total(0), None);
+    assert_eq!(fota_total(-1), None);
+  }
+
+  #[test]
   fn a_fota_span_stops_at_four_chunks_and_the_end() {
     assert_eq!(fota_span(0, 1280, 1285), Some(1280));
     assert_eq!(fota_span(1280, 1280, 1285), Some(5));
@@ -1570,7 +1593,13 @@ mod tests {
   #[test]
   fn the_widest_fota_chunk_fits_one_downlink() {
     let chunk = [0xffu8; NIDD_FOTA_CHUNK_BYTES as usize];
-    let frame = fota_chunk_frame("ffffffffffffffff", 2_095_872, 2_097_152, &chunk);
+    let total = NIDD_FOTA_MAX_IMAGE_BYTES;
+    let frame = fota_chunk_frame(
+      "ffffffffffffffff",
+      total - NIDD_FOTA_CHUNK_BYTES,
+      total,
+      &chunk,
+    );
     assert_eq!(frame.len(), 1 + NIDD_FOTA_HEADER_MAX + 1286);
     let whole = signed(&[0xff; NIDD_CLAIM_KEY_BYTES], frame);
     assert_eq!(whole.len(), 1336);

@@ -5,8 +5,8 @@ const SCREENS = [
   { name: 'phone', width: 390, height: 844 },
 ];
 
-// Runs in the page, so it can use nothing from this file.
-async function measure() {
+// Runs in the page, so it can use nothing from this file. `area` is null for the whole page.
+async function measure(area) {
   const TOLERANCE = 1;
   const BUTTONS = 'button, .btn';
   const PILLS = '.badge';
@@ -25,7 +25,7 @@ async function measure() {
     return box.width > 1 && box.height > 1 &&
       element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   };
-  const find = (selector) => [...document.querySelectorAll(selector)].filter(visible);
+  const find = (selector) => [...(area ?? document).querySelectorAll(selector)].filter(visible);
   const label = (element) => {
     const text = element.innerText || element.value || element.placeholder ||
       element.getAttribute('aria-label') || '';
@@ -42,11 +42,13 @@ async function measure() {
       Number.isFinite(animation.effect.getComputedTiming().endTime))
     .map((animation) => animation.finished));
 
-  // The dashboard's main clips what is too wide, which the document alone does not show.
-  for (const area of [document.documentElement, ...document.querySelectorAll('main')]) {
-    if (area.scrollWidth > area.clientWidth + TOLERANCE) {
+  // The dashboard's main clips what is too wide, and a dialog scrolls on its own. The document
+  // alone shows neither.
+  const dialog = area ? [area, ...area.querySelectorAll('.modal-box')] : [];
+  for (const box of [document.documentElement, ...document.querySelectorAll('main'), ...dialog]) {
+    if (box.scrollWidth > box.clientWidth + TOLERANCE) {
       faults.push('the page does not scroll sideways: ' +
-        `content ${area.scrollWidth} px, screen ${area.clientWidth} px (${area.localName})`);
+        `content ${box.scrollWidth} px, screen ${box.clientWidth} px (${box.localName})`);
     }
   }
 
@@ -58,8 +60,14 @@ async function measure() {
     }
     const inner = element.getBoundingClientRect();
     const outer = card.getBoundingClientRect();
-    if (inner.left < outer.left - TOLERANCE || inner.top < outer.top - TOLERANCE ||
-        inner.right > outer.right + TOLERANCE || inner.bottom > outer.bottom + TOLERANCE) {
+    let { top, bottom } = outer;
+    // A dialog higher than the screen scrolls, and holds what is scrolled out of sight too.
+    if (area && ['auto', 'scroll'].includes(getComputedStyle(card).overflowY)) {
+      top -= card.scrollTop;
+      bottom = Math.max(bottom, top + card.scrollHeight);
+    }
+    if (inner.left < outer.left - TOLERANCE || inner.top < top - TOLERANCE ||
+        inner.right > outer.right + TOLERANCE || inner.bottom > bottom + TOLERANCE) {
       faults.push(`every button and pill sits inside its card: ${label(element)} ` +
         `at ${edges(inner)}, card at ${edges(outer)} (left, top, right, bottom)`);
     }
@@ -109,16 +117,17 @@ async function measure() {
 
 /**
  * Fails unless the page keeps the four layout rules of docs/testing.md on a laptop and a phone
- * screen. Call it once the page shows what the test waits for.
+ * screen. Call it once the page shows what the test waits for. With `area`, such as an open
+ * dialog, only the buttons, pills and controls inside it are measured.
  */
-export async function expectGoodLayout(page) {
+export async function expectGoodLayout(page, area) {
   await test.step('the page keeps the four layout rules on a laptop and a phone', async () => {
     const before = page.viewportSize();
     const faults = [];
     try {
       for (const { name, width, height } of SCREENS) {
         await page.setViewportSize({ width, height });
-        const found = await page.evaluate(measure);
+        const found = await page.evaluate(measure, (await area?.elementHandle()) ?? null);
         faults.push(...found.faults.map((fault) => `${name} ${width}x${height}: ${fault}`));
         for (const control of found.withoutCard) {
           console.log(`${name}: ${control} has no card around it, so its place was not checked`);
