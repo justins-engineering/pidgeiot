@@ -16,6 +16,7 @@ use support::firmware::encoded;
 use support::flocks::{Caller, Team, shared_team};
 use support::fuzz::same;
 use support::pigeons::{account, text};
+use support::roles::{Roles, shared_roles};
 use support::{Customer, Timed, fuzz, new_customer, timed};
 
 /// Each dashboard is deleted before anything is judged: an owner holds fifty at most.
@@ -179,22 +180,26 @@ fn no_body_breaks_a_new_dashboard_or_a_save(#[from(timed)] _timed: Timed, new_cu
   );
 }
 
-/// Whoever may not is refused, whatever they send, and changes nothing.
+/// Whoever may not is refused, whatever they send, and changes nothing: a stranger, someone signed
+/// out and a viewer of the organization.
 #[rstest]
 fn nobody_else_changes_a_dashboard_with_any_page(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
+  #[from(shared_roles)] roles: &Roles,
 ) {
+  let org = &roles.org.id;
   let garage = layout(&[note("w1", "a")]);
-  let made = team.owner.new_dashboard("Garage", Some(&team.org), &garage);
+  let made = team.owner.new_dashboard("Garage", Some(org), &garage);
   let id = id_in(&made);
   let before = stored_dashboard(id);
   // Nothing but this name tells what was made here from what other tests make.
   let marked = format!("Fuzzed {}", &id[..8]);
 
-  let caller = prop::sample::select(vec![Caller::Stranger, Caller::SignedOut, Caller::Member]);
+  // No `Caller` is a viewer, so `None` stands for them.
+  let caller = prop::sample::select(vec![Some(Caller::Stranger), Some(Caller::SignedOut), None]);
   fuzz(&(caller, 0..3, page()), |(caller, route, page)| {
-    let new = json!({ "name": marked, "org_id": team.org, "layout": page });
+    let new = json!({ "name": marked, "org_id": org, "layout": page });
     let save = json!({ "name": marked, "layout": page, "revision": made["revision"] });
     let one = dashboard(id);
     let (method, route, body) = match route {
@@ -203,11 +208,15 @@ fn nobody_else_changes_a_dashboard_with_any_page(
       _ => ("DELETE", one.as_str(), None),
     };
 
-    let status = team.send(caller, method, route, body).status;
+    let reply = match caller {
+      Some(caller) => team.send(caller, method, route, body),
+      None => roles.viewer.send(method, route, body),
+    };
+    let status = reply.status;
 
     let refused = match (caller, method) {
-      (Caller::SignedOut, _) => 401,
-      (Caller::Stranger, "PUT" | "DELETE") => 404,
+      (Some(Caller::SignedOut), _) => 401,
+      (Some(Caller::Stranger), "PUT" | "DELETE") => 404,
       _ => 403,
     };
     prop_assert_eq!(status, refused);
