@@ -177,6 +177,7 @@ fn nobody_is_let_in_to_an_organizations_pigeon_one_by_one(
 }
 
 /// The admin who registered it has a row of their own, which is not shown because it opens nothing.
+/// A plain member sees the organization's row as `member` in the detail.
 #[rstest]
 fn the_access_list_of_an_organizations_pigeon_is_the_organization(
   #[from(timed)] _timed: Timed,
@@ -190,9 +191,14 @@ fn the_access_list_of_an_organizations_pigeon_is_the_organization(
     let list = manager.read(&pigeon.route("/acl"));
     assert_eq!(list, json!([organization]));
   }
-  for person in [&team.owner, &team.admin, &team.member] {
+  let member = json!({ "entity_id": team.org, "role": "member" });
+  for (person, shown) in [
+    (&team.owner, &organization),
+    (&team.admin, &organization),
+    (&team.member, &member),
+  ] {
     let detail = person.read(&pigeon.route("/detail"));
-    assert_eq!(detail["acl"], organization);
+    assert_eq!(&detail["acl"], shown);
   }
 }
 
@@ -288,8 +294,8 @@ fn a_manager_runs_a_pigeon_whose_object_lacks_the_organization(
   assert_eq!(old_token.status, 401);
 }
 
-/// Someone who registered this pigeon reads it and changes its config, and is refused what only a
-/// manager may do.
+/// Someone who registered this pigeon reads it, changes its config and suspends it, and is refused
+/// what only a manager may do.
 #[track_caller]
 fn has_a_members_rights(team: &Team, customer: &Customer, pigeon: &Pigeon) {
   let config = json!({ "target_config": { "brightness": 40 } });
@@ -311,6 +317,7 @@ fn has_a_members_rights(team: &Team, customer: &Customer, pigeon: &Pigeon) {
     ("GET", "/alerts", None),
     ("GET", "/alerts/state", None),
     ("PUT", "/shadow", Some(&config)),
+    ("PUT", "/suspension", Some(&suspended)),
   ];
   assert_eq!(
     allowed.map(ask),
@@ -321,7 +328,6 @@ fn has_a_members_rights(team: &Team, customer: &Customer, pigeon: &Pigeon) {
   let refused = [
     ("GET", "/acl", None),
     ("POST", "/acl", Some(&grant)),
-    ("PUT", "/suspension", Some(&suspended)),
     ("POST", "/shell", Some(&command)),
     ("POST", "/token/refresh", None),
     ("DELETE", "", None),

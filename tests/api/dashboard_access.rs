@@ -9,13 +9,14 @@ use support::dashboards::{
   assert_refused, dashboard, dashboards_named, id_in, layout, note, stored_dashboard,
 };
 use support::flocks::{Caller, NO_FLOCK, Team, shared_team};
+use support::roles::{Roles, shared_roles};
 use support::timing::wait_until;
 use support::{Customer, Timed, timed};
 
 #[rstest]
 #[case(Caller::Owner, true)]
 #[case(Caller::Admin, true)]
-#[case(Caller::Member, false)]
+#[case(Caller::Member, true)]
 fn everyone_in_the_organization_reads_its_dashboard(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
@@ -98,20 +99,23 @@ fn a_manager_changes_what_another_one_made(
   assert_eq!(stored_dashboard(id), None);
 }
 
+/// The one who may not is the viewer. A plain member may.
 #[rstest]
 #[case::save("PUT")]
 #[case::delete("DELETE")]
 fn a_plain_member_does_not_change_the_organizations_dashboard(
   #[from(timed)] _timed: Timed,
-  #[from(shared_team)] team: &Team,
+  #[from(shared_roles)] roles: &Roles,
   #[case] method: &str,
 ) {
-  let made = new_page(team, true);
+  let owner = &roles.org.team.owner;
+  let page = layout(&[note("w1", "Depot 3. Call Sam at ext 412.")]);
+  let made = owner.new_dashboard("Depot 3", Some(&roles.org.id), &page);
   let id = id_in(&made);
   let before = stored_dashboard(id);
 
   let body = (method == "PUT").then(|| taken_over(&made));
-  let reply = team.member.send(method, &dashboard(id), body.as_ref());
+  let reply = roles.viewer.send(method, &dashboard(id), body.as_ref());
 
   assert_refused(&reply, 403);
   assert_eq!(stored_dashboard(id), before);
@@ -190,6 +194,8 @@ fn nobody_else_uses_a_dashboard(
   }
 }
 
+/// No `Caller` is a viewer. In the row of the member it is the viewer of `shared_roles` who asks,
+/// for a dashboard of that organization: a plain member may make one.
 #[rstest]
 #[case::a_member(Caller::Member, 403)]
 #[case::a_stranger(Caller::Stranger, 403)]
@@ -197,13 +203,21 @@ fn nobody_else_uses_a_dashboard(
 fn nobody_else_makes_a_dashboard_of_the_organization(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
+  #[from(shared_roles)] roles: &Roles,
   #[case] caller: Caller,
   #[case] status: u16,
 ) {
-  let name = format!("Made by {caller:?} for {}", team.org);
+  let org = match caller {
+    Caller::Member => &roles.org.id,
+    _ => &team.org,
+  };
+  let name = format!("Made by {caller:?} for {org}");
 
-  let body = json!({ "name": name, "org_id": team.org });
-  let reply = team.send(caller, "POST", "/dashboards", Some(&body));
+  let body = json!({ "name": name, "org_id": org });
+  let reply = match caller {
+    Caller::Member => roles.viewer.send("POST", "/dashboards", Some(&body)),
+    _ => team.send(caller, "POST", "/dashboards", Some(&body)),
+  };
 
   assert_refused(&reply, status);
   assert_eq!(dashboards_named(&name), 0);
@@ -268,7 +282,8 @@ fn someone_removed_from_the_organization_loses_its_dashboards(
   assert_eq!(team.owner.read(&dashboard(id)), made);
 }
 
-/// An organization of its own, because the roles in it change.
+/// An organization of its own, because the roles in it change: the member becomes a viewer and then
+/// an admin, and the admin becomes a viewer.
 #[rstest]
 fn a_new_role_decides_who_changes_the_organizations_dashboard(
   #[from(timed)] _timed: Timed,
@@ -282,7 +297,11 @@ fn a_new_role_decides_who_changes_the_organizations_dashboard(
   let revision = made["revision"].as_i64().expect("a revision");
   let can_edit = |customer: &Customer| customer.read(&dashboard(id))["can_edit"].clone();
 
-  for (customer, role) in [(&team.member, "admin"), (&team.admin, "member")] {
+  for (customer, role) in [
+    (&team.member, "viewer"),
+    (&team.member, "admin"),
+    (&team.admin, "viewer"),
+  ] {
     let person = format!("/members/{}", team.user_id(customer));
     let changed = org.send(
       Caller::Owner,
