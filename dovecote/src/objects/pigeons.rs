@@ -603,7 +603,8 @@ impl DurableObject for Pigeons {
       "/pigeon/shadow/flock" => apply_flock_config(self, req).await,
       "/pigeon/token/refresh" => refresh_token(self, req).await,
       // Trusted-internal: only the activity record reads it, to say what a write changes.
-      "/pigeon/internal/shadow" => match read_shadow_view(self) {
+      // `null` for a deleted pigeon, whose object still answers.
+      "/pigeon/internal/shadow" => match find_shadow_view(self) {
         Ok(view) => Response::from_json(&view),
         Err(e) => {
           console_error!("PigeonShadow READ error: {e}");
@@ -2091,13 +2092,19 @@ fn read_shadow(pigeons: &Pigeons) -> Result<PigeonShadow> {
 /// The shadow with its layer row beside it, for the dashboard routes only: a device is always
 /// sent the bare [`PigeonShadow`] `read_shadow` reads.
 fn read_shadow_view(pigeons: &Pigeons) -> Result<PigeonShadowView> {
+  find_shadow_view(pigeons)?.ok_or_else(|| worker::Error::RustError("Pigeon not found".into()))
+}
+
+/// [`read_shadow_view`] with `None` for a deleted pigeon.
+fn find_shadow_view(pigeons: &Pigeons) -> Result<Option<PigeonShadowView>> {
   let cursor = pigeons.sql.exec(
     "SELECT s.target_version, s.current_version, s.target_config, s.current_config, s.updated_at,
        l.pigeon_config, l.flock_config, l.flock_version, l.flock_apply_error
      FROM pigeon_shadow s LEFT JOIN pigeon_layers l ON l.id = 1 LIMIT 1;",
     None,
   )?;
-  one_row::<PigeonShadowViewRow>(&cursor).map(PigeonShadowView::from)
+  let row = cursor.to_array::<PigeonShadowViewRow>()?.into_iter().next();
+  Ok(row.map(PigeonShadowView::from))
 }
 
 /// Device WebSocket upgrade -- the real-time channel for non-cellular

@@ -445,18 +445,25 @@ fn capped(text: Option<String>) -> Option<String> {
 }
 
 /// The config a pigeon runs, as text, and the one it will run once `own` is its own layer. The
-/// layers alone would name keys the flock supplies as added or removed.
-async fn running_configs(env: &Env, pigeon_id: &str, own: &Value) -> Result<(String, Value)> {
+/// layers alone would name keys the flock supplies as added or removed. `None` for a deleted
+/// pigeon the database still lists.
+async fn running_configs(
+  env: &Env,
+  pigeon_id: &str,
+  own: &Value,
+) -> Result<Option<(String, Value)>> {
   let namespace = env.durable_object("PIGEONS")?;
   let stub = namespace.id_from_string(pigeon_id)?.get_stub()?;
   let mut answer = stub
     .fetch_with_str("https://internal/pigeon/internal/shadow")
     .await?;
-  let view: PigeonShadowView = answer.json().await?;
+  let Some(view) = answer.json::<Option<PigeonShadowView>>().await? else {
+    return Ok(None);
+  };
   let flock = parse_layer(&view.flock_config.to_string()).unwrap_or_default();
   // The route refuses anything but an object.
   let after = own.as_object().map(|own| effective_config(&flock, own));
-  Ok((view.shadow.target_config.to_string(), json!(after)))
+  Ok(Some((view.shadow.target_config.to_string(), json!(after))))
 }
 
 /// Records a change before the router sees it, and gives the entry to close once it is answered.
@@ -570,8 +577,10 @@ async fn open_entry(
       target: Target::Pigeon(id),
       ..
     } => {
-      let (before, after) = running_configs(env, id, &body["target_config"]).await?;
-      detail_of(action, &json!({ "target_config": after }), Some(&before))
+      let configs = running_configs(env, id, &body["target_config"]).await?;
+      configs.and_then(|(before, after)| {
+        detail_of(action, &json!({ "target_config": after }), Some(&before))
+      })
     }
     _ => detail_of(change.action, body, found.before.as_deref()),
   };

@@ -7279,7 +7279,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let email = payload.email.trim().to_lowercase();
-        if !email.contains('@') || email.chars().any(char::is_control) {
+        if !email.contains('@') {
           return Response::error("Bad Request: invalid invite email address", 400)
             .unwrap()
             .with_cors(&cors);
@@ -7323,6 +7323,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         if holds_nul(&payload) {
           return Response::error(NUL_REFUSED, 400)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        // After authorization, like the check for a NUL in any request.
+        if email.chars().any(char::is_control) {
+          return Response::error("Bad Request: invalid invite email address", 400)
             .unwrap()
             .with_cors(&cors);
         }
