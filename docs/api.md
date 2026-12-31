@@ -194,7 +194,8 @@ Flocks have no separate ACL table. A flock is **exactly one** of:
 
 Every gateway flock check funnels through one helper (`helpers/orgs.rs::authorize_flock`), so
 routes below are marked **flock: view** (personal owner, or any org role), **flock: alert**
-(personal owner, or any org role) or **flock: manage** (personal owner, or org owner/admin).
+(personal owner, or any org role but `viewer`) or **flock: manage** (personal owner, or org
+owner/admin).
 
 ### Device authentication (bearer token)
 
@@ -694,8 +695,8 @@ in Stripe has no open sessions to expire, and its subscriptions decide as above.
 **Auth:** owner/admin
 
 Changes a member's role. Body: `capsules::OrganizationMemberRoleUpdateRequest`
-(`{ role }`). `403` when an admin names an owner or the `owner` role. `409` if it would leave the
-org ownerless. Returns the updated
+(`{ role }`). `403` when an admin names an owner or the `owner` role. `404` when the person is not
+in the org. `409` if it would leave the org ownerless. Returns the updated
 `capsules::OrganizationMember`.
 
 #### `DELETE /orgs/:org_id/members/:user_id`
@@ -1049,8 +1050,8 @@ decided `effective_plan`. The grant's note is not exposed over the API.
 
 Returns `capsules::OrganizationNotice` (`{ notice }`): `"paused"` once the month's messages are
 spent and devices' reports are refused, `"at_limit"` once the org holds as many devices as its plan
-allows, or `null`. Always `null` on a plan that bills what goes over. `403` for non-members, `404`
-for an unknown org.
+allows, or `null`. An org at both limits reads `"paused"`. Always `null` on a plan that bills what
+goes over. `403` for non-members, `404` for an unknown org.
 
 #### `GET /orgs/:org_id/billing`
 
@@ -1768,7 +1769,8 @@ flock layer the effective config is the body less its `null` keys, as it always 
 shadow with its layers, as the `GET` above.
 
 Changing the `firmware` or `firmware_repush` key takes an **owner**: a member gets `403`, and may
-send either back as stored.
+send either back as stored. Leaving out a stored one changes it too, since the body replaces the
+whole pigeon layer.
 
 Do not write back the `target_config` you just read: it is the effective config, so sending it
 copies every flock key into this pigeon's layer and pins it there. Start from `pigeon_config`.
@@ -2821,7 +2823,8 @@ instead.)
 
 Every alert scoped directly to this pigeon, newest first — **not** flock-scoped alerts that
 happen to cover it (see [`GET /flocks/:flock_id/alerts`](#get-flocksflock_idalerts) for those).
-Same per-item shape as the `POST` response above, as `Vec<capsules::AlertDefinition>`.
+Same per-item shape as the `POST` response above, as `Vec<capsules::AlertDefinition>`. An
+organization's `viewer` gets an empty `to` in every one, whoever it mails.
 
 ```sh
 curl -s https://api.pidgeiot.com/pigeons/<pigeon_id>/alerts \
@@ -2885,7 +2888,8 @@ curl -s -X POST https://api.pidgeiot.com/flocks/<flock_id>/alerts \
 
 **Auth:** flock: view
 
-Every alert scoped to this flock, newest first, as `Vec<capsules::AlertDefinition>`.
+Every alert scoped to this flock, newest first, as `Vec<capsules::AlertDefinition>`. An
+organization's `viewer` gets an empty `to` in every one, whoever it mails.
 
 ```sh
 curl -s https://api.pidgeiot.com/flocks/<flock_id>/alerts \
@@ -2917,10 +2921,10 @@ Partial update — an omitted field keeps its current value. Body:
 enabled? }`). An omitted `notes` keeps the stored notes; an empty string clears them. A
 `condition` replaces the stored one whole, so a `Threshold` sent without `hold_secs` goes back to
 the 60-second default, and one outside `0` to `86400` is refused with `400`.
-An organization's alerts belong to the organization, not to who wrote them: anyone in it may
-change one, and someone who has left may not. On a personal flock only the alert's creator may.
-The `enabled`-only body is also how the dashboard's list-view toggle flips an alert on/off
-without a full edit.
+An organization's alerts belong to the organization, not to who wrote them: its owners, admins and
+members may change one, and its viewers and anyone who has left may not. On a personal flock only
+the alert's creator may. The `enabled`-only body is also how the dashboard's list-view toggle flips
+an alert on/off without a full edit.
 
 ```sh
 curl -s -X PUT https://api.pidgeiot.com/alerts/<alert_id> \
