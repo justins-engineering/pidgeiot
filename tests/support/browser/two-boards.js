@@ -63,3 +63,40 @@ export function labelOf(control) {
     return { lines, cutOff };
   });
 }
+
+/**
+ * Registers a pigeon with a board from its flock's page and ends on the pigeon's own page.
+ * Returns the address of that page, and the endpoint and token a customer copies for the device.
+ */
+export async function registerTaggedPigeon(page, name, board) {
+  await page.getByRole('button', { name: 'Register Pigeon' }).click();
+  const form = page.getByRole('dialog', { name: 'Register New Pigeon' });
+  await form.getByPlaceholder('e.g., Sensor Node Alpha').fill(name);
+  await form.getByPlaceholder('e.g., circuitdojo_feather/nrf9160/ns').fill(board);
+  await form.getByRole('button', { name: 'Register Device' }).click();
+
+  const credentials = page.getByRole('dialog', { name: /Device Credentials/ });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const copied = async (button) => {
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await credentials.getByRole('button', { name: button }).click();
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()) !== '');
+    return page.evaluate(() => navigator.clipboard.readText());
+  };
+  const token = await copied('Copy Device token');
+  const endpoint = await copied('Copy Device endpoint');
+  // Closing the credentials opens the new pigeon's page.
+  await credentials.getByRole('button', { name: "I've Saved These" }).click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  return { address: page.url(), endpoint, token };
+}
+
+/** The status the backend answers when the device asks to download its image. */
+export async function downloadStatus({ endpoint, token }) {
+  // The test stack serves the same address without TLS.
+  const reply = await fetch(`${endpoint.replace(/^https:/, 'http:')}/firmware`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  await reply.arrayBuffer();
+  return reply.status;
+}
