@@ -44,12 +44,7 @@ fn everyone_in_the_organization_reads_its_pigeon(
 #[rstest]
 #[case::edit("PUT", "", Some(json!({ "name": "Garden light" })), "the pigeon")]
 #[case::configure("PUT", "/shadow", Some(json!({ "target_config": { "a": 1 } })), "the shadow")]
-#[case::endpoint(
-  "PUT",
-  "/telemetry-endpoint",
-  Some(json!({ "telemetry_endpoint": { "url": NOWHERE } })),
-  "the pigeon"
-)]
+#[case::suspend("PUT", "/suspension", Some(json!({ "suspended": true })), "the pigeon")]
 #[case::write_dictionary(
   "PUT",
   "/log-dictionary",
@@ -80,7 +75,12 @@ fn everyone_in_the_organization_changes_how_its_pigeon_is_set_up(
 #[rstest]
 #[case::read_access("GET", "/acl", None, None)]
 #[case::move_to("PUT", "/flock", Some(json!({ "flock_id": "OTHER" })), Some("the pigeon"))]
-#[case::suspend("PUT", "/suspension", Some(json!({ "suspended": true })), Some("the pigeon"))]
+#[case::endpoint(
+  "PUT",
+  "/telemetry-endpoint",
+  Some(json!({ "telemetry_endpoint": { "url": NOWHERE } })),
+  Some("the pigeon")
+)]
 fn a_manager_runs_the_organizations_pigeon_and_a_member_does_not(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
@@ -265,16 +265,18 @@ fn a_manager_does_not_use_a_members_own_pigeon(
   assert_eq!(before.changed(&after), None);
 }
 
-/// The document gives a meaning to the role `owner` alone. Any other lets its holder in.
+/// The document gives a meaning to the roles `owner` and `viewer` alone. A viewer only reads, and
+/// any other role makes a member, who may change the config and suspend the pigeon.
 #[rstest]
-#[case("member")]
-#[case("viewer")]
-#[case("Owner")]
+#[case("member", 200)]
+#[case("viewer", 403)]
+#[case("Owner", 200)]
 fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
   #[from(new_customer)] owner: Customer,
   #[case] role: &str,
+  #[case] change: u16,
 ) {
   let friend = &team.stranger;
   let flock = owner.new_flock("Porch lights");
@@ -288,8 +290,14 @@ fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
   assert_eq!(detail["pigeon"]["name"], "Porch light");
   assert_eq!(detail["acl"], json!({ "entity_id": account, "role": role }));
   let config = json!({ "brightness": 40 });
-  friend.configure(&pigeon, &config).expect_status(200);
-  assert_eq!(pigeon.target(), config);
+  let configured = friend.configure(&pigeon, &config);
+  assert_eq!(configured.status, change);
+  let target = if change == 200 {
+    config
+  } else {
+    json!({ "menu": "waffles" })
+  };
+  assert_eq!(pigeon.target(), target);
 
   let before = Kept::of(&owner, &pigeon);
   let requests = [
@@ -299,7 +307,6 @@ fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
       "/acl",
       Some(json!({ "entity_id": account, "role": "owner" })),
     ),
-    ("PUT", "/suspension", Some(json!({ "suspended": true }))),
     ("POST", "/shell", Some(json!({ "cmd": "help" }))),
     ("DELETE", "", None),
   ];
@@ -308,6 +315,12 @@ fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
     assert_eq!(reply.status, 403, "{method} {rest}");
   }
   assert_eq!(before.changed(&Kept::of(&owner, &pigeon)), None);
+
+  let suspended = json!({ "suspended": true });
+  let suspended = friend.send("PUT", &pigeon.route("/suspension"), Some(&suspended));
+  assert_eq!(suspended.status, change);
+  let changed = (change == 200).then_some("the pigeon");
+  assert_eq!(before.changed(&Kept::of(&owner, &pigeon)), changed);
 }
 
 #[rstest]
@@ -361,8 +374,8 @@ fn an_organization_let_in_as_a_member_does_not_run_a_pigeon(
   assert_eq!(before.changed(&after), None);
 }
 
-/// The organization's row for everyone in it, and never the row of the admin who registered the
-/// pigeon.
+/// The organization's row for everyone in it, as `member` for someone without an owner's rights,
+/// and never the row of the admin who registered the pigeon.
 #[rstest]
 fn the_detail_shows_the_callers_own_access_alone(
   #[from(timed)] _timed: Timed,
@@ -374,7 +387,8 @@ fn the_detail_shows_the_callers_own_access_alone(
 
   let organizations = json!({ "entity_id": team.org, "role": "owner" });
   assert_eq!(access(&team.admin), organizations);
-  assert_eq!(access(&team.member), organizations);
+  let members = json!({ "entity_id": team.org, "role": "member" });
+  assert_eq!(access(&team.member), members);
 }
 
 #[rstest]
