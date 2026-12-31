@@ -61,6 +61,7 @@ mod org_pigeon_gone;
 mod org_roles_alerts;
 mod org_roles_dashboards;
 mod org_roles_members;
+mod org_roles_org;
 mod org_roles_pigeon;
 mod org_seats;
 mod orgs;
