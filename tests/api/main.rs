@@ -64,6 +64,7 @@ mod org_activity;
 mod org_activity_attempts;
 mod org_activity_details;
 mod org_activity_fuzz;
+mod org_activity_people;
 mod org_activity_read;
 mod org_activity_refusals;
 mod org_activity_secrets;
