@@ -72,6 +72,7 @@ mod org_roles_members;
 mod org_roles_org;
 mod org_roles_pigeon;
 mod org_roles_registrar;
+mod org_roles_viewer_alerts;
 mod org_seats;
 mod orgs;
 mod pigeon_access;
