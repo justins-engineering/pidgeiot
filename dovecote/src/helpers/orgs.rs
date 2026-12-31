@@ -1151,8 +1151,33 @@ pub async fn set_flock_org(
 
 #[cfg(test)]
 mod tests {
-  use super::{parse_role, suffix_hint};
-  use capsules::OrgRole;
+  use super::{Principal, parse_role, suffix_hint};
+  use capsules::{OrgRole, OrgRoleEntry, PigeonHolder};
+  use uuid::Uuid;
+
+  fn caller(org_roles: Vec<OrgRoleEntry>) -> Principal {
+    Principal::new("p".to_string(), None, Vec::new(), org_roles)
+  }
+
+  #[test]
+  fn the_header_says_who_holds_the_pigeon_and_the_callers_roles() {
+    let org = Uuid::from_u128(7);
+    let id = "00000000-0000-0000-0000-000000000007";
+    let member = caller(vec![OrgRoleEntry {
+      id: org,
+      role: OrgRole::Member,
+    }]);
+    let nobody = caller(Vec::new());
+
+    let both = r#"{"holder":{"org":"ID"},"roles":[{"id":"ID","role":"member"}]}"#.replace("ID", id);
+    let holder = Some(PigeonHolder::Org(org));
+    assert_eq!(member.header_for(holder), Some(both));
+    let roles = r#"{"holder":null,"roles":[{"id":"ID","role":"member"}]}"#.replace("ID", id);
+    assert_eq!(member.header_for(None), Some(roles));
+    let person = r#"{"holder":"person","roles":[]}"#.to_string();
+    assert_eq!(nobody.header_for(Some(PigeonHolder::Person)), Some(person));
+    assert_eq!(nobody.header_for(None), None, "nothing to say");
+  }
 
   #[test]
   fn a_role_this_version_does_not_know_only_views() {
