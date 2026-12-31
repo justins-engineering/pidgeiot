@@ -7143,7 +7143,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let email = payload.email.trim().to_lowercase();
-        if !email.contains('@') || email.chars().any(char::is_control) {
+        if !email.contains('@') {
           return Response::error("Bad Request: invalid invite email address", 400)
             .unwrap()
             .with_cors(&cors);
@@ -7183,6 +7183,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // Pending invites count as spent seats -- see check_seat_cap.
         if let EntitlementCap::Refuse(message) = check_seat_cap(&client, &org_id).await {
           return Response::error(message, 403).unwrap().with_cors(&cors);
+        }
+
+        // After authorization, like the check for a NUL in any request.
+        if email.chars().any(char::is_control) {
+          return Response::error("Bad Request: invalid invite email address", 400)
+            .unwrap()
+            .with_cors(&cors);
         }
 
         let Ok((token, token_hash)) = mint_invite_token() else {
