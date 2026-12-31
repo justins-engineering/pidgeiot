@@ -1,5 +1,7 @@
 //! Plain blocking HTTP that keeps a reply as the raw text it was.
 
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -8,6 +10,9 @@ use ureq::http::{Request, Response};
 use ureq::{Agent, Body};
 
 use crate::stack;
+
+/// Above the largest firmware image, because the client stops reading at 10 MB by itself.
+const LARGEST_DOWNLOAD: u64 = 128 * 1024 * 1024;
 
 static AGENT: LazyLock<Agent> = LazyLock::new(|| {
   Agent::config_builder()
@@ -133,9 +138,64 @@ pub fn download(address: &str, headers: &[(&str, &str)]) -> (u16, Vec<u8>) {
     .unwrap_or_else(|error| panic!("{request} got no answer: {error}"));
   let bytes = response
     .body_mut()
+    .with_config()
+    .limit(LARGEST_DOWNLOAD)
     .read_to_vec()
     .unwrap_or_else(|error| panic!("{request} broke off its answer: {error}"));
   (response.status().as_u16(), bytes)
+}
+
+/// A request written by hand, for what the functions above never send: a body with no declared
+/// length, or one that stops partway. Dropping it breaks the connection off.
+pub struct HandWritten {
+  connection: TcpStream,
+  /// The method and the path, for messages.
+  request: String,
+}
+
+impl HandWritten {
+  /// Connects and sends the head, with exactly these headers besides `Host` and `Connection`.
+  pub fn start(method: &str, address: &str, headers: &[(&str, &str)]) -> Self {
+    let uri = stack::refuse_unless_local("the address of a request", address);
+    let host = uri.authority().expect("a local address has a host");
+    let route = uri.path_and_query().expect("an address has a path");
+
+    let mut head = format!("{method} {route} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+      head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+
+    let connection = TcpStream::connect(host.as_str()).expect("the backend takes a connection");
+    connection
+      .set_read_timeout(Some(Duration::from_secs(30)))
+      .expect("a connection takes a time limit");
+    let mut started = Self {
+      connection,
+      request: format!("{method} {}", uri.path()),
+    };
+    started.write(head.as_bytes());
+    started
+  }
+
+  /// Sends these bytes as they are.
+  pub fn write(&mut self, bytes: &[u8]) {
+    let written = self.connection.write_all(bytes);
+    written.unwrap_or_else(|error| panic!("{} was cut off: {error}", self.request));
+  }
+
+  /// Waits for the answer and returns its status.
+  pub fn status(self) -> u16 {
+    let mut line = String::new();
+    BufReader::new(&self.connection)
+      .read_line(&mut line)
+      .unwrap_or_else(|error| panic!("{} got no answer: {error}", self.request));
+    let status = line
+      .split(' ')
+      .nth(1)
+      .and_then(|status| status.parse().ok());
+    status.unwrap_or_else(|| panic!("{} got an answer with no status", self.request))
+  }
 }
 
 fn read_reply(result: Result<Response<Body>, ureq::Error>, request: String) -> Reply {

@@ -100,6 +100,18 @@ for (const { fault, body, rule, screens, says } of BAD_PAGES) {
   });
 }
 
+test('the layout check fails when an open dialog scrolls sideways', async ({ page }) => {
+  await page.setContent(`${STYLE}<section><button>Upload</button></section>
+    <div role="dialog" style="position: fixed; inset: 0; overflow: clip">
+      <div class="modal-box" style="width: 380px; overflow: auto">
+        <div style="width: 600px">Wide</div><button>Save</button></div></div>`);
+  const failure = await expectGoodLayout(page, page.getByRole('dialog'))
+    .then(() => '', (error) => error.message);
+
+  expect(RULES.filter((name) => failure.includes(name)), 'the rules it names').toEqual([RULES[0]]);
+  expect(failure).toContain('content 600 px, screen 380 px');
+});
+
 test('the layout check fails on a page without a control', async ({ page }) => {
   await page.setContent(`${STYLE}<section>Only words</section>`);
   await expect(expectGoodLayout(page)).rejects.toThrow('no visible control');

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rstest::fixture;
 use serde_json::{Value, json};
 
-use crate::http::{Reply, send, send_bytes, send_text};
+use crate::http::{HandWritten, Reply, send, send_bytes, send_text};
 use crate::mail;
 use crate::stack;
 
@@ -107,6 +107,15 @@ impl Customer {
     let mut all = vec![("Cookie", cookies.as_str())];
     all.extend(headers);
     send_bytes(method, &stack::api(route), &all, body)
+  }
+
+  /// Starts a request by hand with this customer's session and exactly these more headers. The
+  /// caller writes the body.
+  pub fn start(&self, headers: &[(&str, &str)], method: &str, route: &str) -> HandWritten {
+    let cookies = self.cookies.header();
+    let mut all = vec![("Cookie", cookies.as_str())];
+    all.extend(headers);
+    HandWritten::start(method, &stack::api(route), &all)
   }
 
   /// Creates a flock and returns its id.

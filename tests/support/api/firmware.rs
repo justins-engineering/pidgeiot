@@ -27,7 +27,12 @@ impl Image {
   /// An image of 3,000 random bytes. A binding goes with the bytes into every flock, so no two
   /// tests may share an image.
   pub fn new() -> Self {
-    let mut bytes = vec![0; 3000];
+    Self::sized(3000)
+  }
+
+  /// An image of this many random bytes.
+  pub fn sized(size: usize) -> Self {
+    let mut bytes = vec![0; size];
     File::open("/dev/urandom")
       .and_then(|mut source| source.read_exact(&mut bytes))
       .expect("the system gives random bytes");
