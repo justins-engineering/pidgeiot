@@ -57,6 +57,7 @@ mod org_fuzz;
 mod org_members;
 mod org_members_not_there;
 mod org_notice;
+mod org_notice_both_limits;
 mod org_pigeon_access;
 mod org_pigeon_access_fuzz;
 mod org_pigeon_gone;
