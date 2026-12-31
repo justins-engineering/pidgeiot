@@ -548,7 +548,7 @@ the dashboard calls `viewer` "View-only":
 | Read whether the org is paused or at a limit (`GET /orgs/:id/notice`) | yes | yes | yes | yes |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes | yes |
-| Org-owned flocks: manage (create pigeons, upload, bind and delete firmware, be a transfer target) | yes | yes | no | no |
+| Org-owned flocks: manage (create pigeons, upload, bind, release, and delete firmware, be a transfer target) | yes | yes | no | no |
 | Org-owned flocks: create, change and delete alerts, whoever made them | yes | yes | yes | no |
 | Org-shared pigeons: viewer-level routes (read, shadow, telemetry, logs, alerts list/state) | yes | yes | yes | yes |
 | Org-shared pigeons: member-level routes (rename, change the shadow, log dictionary, alerts, suspension) | yes | yes | yes | no |
@@ -1473,7 +1473,8 @@ with no Postgres mirror row to compare owners against.
 
 The move leaves the device's id, bearer token, connector endpoint and Durable Object untouched,
 and it needs no reboot or re-provisioning. What changes is which flock lists it, and therefore
-which flock-scoped firmware catalog, alerts and [config layer](#flock-config) apply to it. The
+which flock-scoped alerts and [config layer](#flock-config) apply to it. An organization's flocks
+share one firmware catalog, so only a move between personal flocks changes that too. The
 destination's layer is installed in the same step, so the device sees at most one new
 `target_version`; a layer that cannot apply to this pigeon (its firmware is for another board, or
 a `Nidd` pigeon's merged config is over one frame) refuses the move with `409`, nothing written.
