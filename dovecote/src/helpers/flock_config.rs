@@ -281,7 +281,7 @@ pub fn decide_apply(input: ApplyInput<'_>) -> ApplyDecision {
 }
 
 /// Whether `current_target` already names the image `flock_layer` does, or neither names one.
-fn targets_flock_image(current_target: &str, flock_layer: &Map<String, Value>) -> bool {
+pub fn targets_flock_image(current_target: &str, flock_layer: &Map<String, Value>) -> bool {
   parse_layer(current_target)
     .is_some_and(|target| target.get("firmware") == flock_layer.get("firmware"))
 }
