@@ -76,6 +76,7 @@ mod pigeon_edit;
 mod pigeon_fuzz;
 mod pigeon_limit;
 mod pigeon_log_dictionary;
+mod pigeon_member_row;
 mod pigeon_move;
 mod pigeon_shadow;
 mod pigeon_shell;
