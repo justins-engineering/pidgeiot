@@ -12,12 +12,12 @@ use support::{Customer, Pigeon, Timed, new_customer, new_pigeon, timed};
 /// What a refusal must not show.
 const NAME: &str = "Waffle iron too hot";
 
-/// Everyone in the organization makes and sees a pigeon's alerts, and only a manager makes a
-/// flock's.
+/// An owner, an admin and a member alike see and make the alerts of the organization's flocks and
+/// pigeons.
 #[rstest]
 #[case(Caller::Owner, 201)]
 #[case(Caller::Admin, 201)]
-#[case(Caller::Member, 403)]
+#[case(Caller::Member, 201)]
 fn each_role_sees_every_alert_and_makes_what_it_may(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
@@ -71,7 +71,8 @@ fn nobody_else_reaches_the_alerts_of_a_pigeon_or_a_flock(
   assert_eq!(alerts_around(&flock), 2);
 }
 
-/// Only whoever made an alert changes or deletes it, whatever the others may do with the flock.
+/// An owner, an admin and a member change and delete the organization's alerts, whoever made them.
+/// A stranger and someone signed out do not.
 #[rstest]
 #[case::the_owner_and_a_members(Caller::Owner, Caller::Member, false)]
 #[case::an_admin_and_a_members(Caller::Admin, Caller::Member, false)]
@@ -105,6 +106,15 @@ fn an_alert_is_changed_only_by_whoever_made_it(
   };
 
   let change = json!({ "enabled": false });
+  if matches!(caller, Caller::Owner | Caller::Admin | Caller::Member) {
+    let changed = team.send(caller, "PUT", &alert_route(id), Some(&change));
+    assert_eq!(changed.status, 200);
+    assert_eq!(team.owner.read(&route)[0]["enabled"], false);
+    let deleted = team.send(caller, "DELETE", &alert_route(id), None);
+    assert_eq!(deleted.status, 200);
+    assert_eq!(team.owner.read(&route), json!([]));
+    return;
+  }
   let changed = team.send(caller, "PUT", &alert_route(id), Some(&change));
   let deleted = team.send(caller, "DELETE", &alert_route(id), None);
 
@@ -118,16 +128,17 @@ fn an_alert_is_changed_only_by_whoever_made_it(
   assert_eq!(deleted.status, 200);
 }
 
-/// Having made an alert is enough, even for someone who may no longer make one for the flock or
-/// even see it.
+/// An admin who is made a member still makes, changes and deletes the flock's alerts. One who was
+/// removed does none of it, not even to the alert they made.
 #[rstest]
-#[case::made_a_member(Some("member"), 200)]
-#[case::removed(None, 403)]
+#[case::made_a_member(Some("member"), 200, 201)]
+#[case::removed(None, 403, 403)]
 fn who_made_an_alert_changes_it_without_managing_the_flock(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
   #[case] new_role: Option<&str>,
   #[case] sees: u16,
+  #[case] makes: u16,
 ) {
   let org = team.new_org();
   let flock = team.owner.new_flock("Porch lights");
@@ -142,9 +153,22 @@ fn who_made_an_alert_changes_it_without_managing_the_flock(
   moved.expect_status(200);
   assert_eq!(team.admin.send("GET", &route, None).status, sees);
   let new = team.admin.send("POST", &route, Some(&waffles()));
-  assert_eq!(new.status, 403);
+  assert_eq!(new.status, makes);
+  if makes == 201 {
+    let deleted = alert_route(id_of(&new.json()));
+    let deleted = team.admin.send("DELETE", &deleted, None);
+    assert_eq!(deleted.status, 200);
+  }
 
   let changed = team.admin.change_alert(id, &json!({ "enabled": false }));
+  if new_role.is_none() {
+    assert_eq!(changed.status, 403);
+    assert_eq!(team.owner.read(&route), json!([made]));
+    let deleted = team.admin.send("DELETE", &alert_route(id), None);
+    assert_eq!(deleted.status, 403);
+    assert_eq!(team.owner.read(&route), json!([made]));
+    return;
+  }
   assert_eq!(changed.status, 200);
   assert_eq!(team.owner.read(&route)[0]["enabled"], false);
 

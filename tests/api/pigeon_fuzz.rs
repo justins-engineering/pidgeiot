@@ -494,7 +494,7 @@ fn change() -> impl Strategy<Value = Change> {
     }),
     text(0..40).prop_map(|url| {
       let body = json!({ "telemetry_endpoint": { "url": url } });
-      ("PUT", "/telemetry-endpoint", Some(body), true)
+      ("PUT", "/telemetry-endpoint", Some(body), false)
     }),
     config().prop_map(|file| ("PUT", "/log-dictionary", Some(file), true)),
     Just(("DELETE", "/log-dictionary", None, true)),
@@ -504,7 +504,7 @@ fn change() -> impl Strategy<Value = Change> {
     }),
     any::<bool>().prop_map(|suspended| {
       let body = json!({ "suspended": suspended });
-      ("PUT", "/suspension", Some(body), false)
+      ("PUT", "/suspension", Some(body), true)
     }),
     text(1..40).prop_map(|command| {
       let body = json!({ "cmd": command });

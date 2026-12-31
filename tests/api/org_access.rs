@@ -79,7 +79,7 @@ fn a_plain_member_changes_nothing(
 #[rstest]
 #[case::delete("DELETE", "", None)]
 #[case::raise_themselves("PUT", "/members/ADMIN", Some(json!({ "role": "owner" })))]
-#[case::raise_a_member("PUT", "/members/MEMBER", Some(json!({ "role": "admin" })))]
+#[case::raise_a_member("PUT", "/members/MEMBER", Some(json!({ "role": "owner" })))]
 #[case::lower_the_owner("PUT", "/members/OWNER", Some(json!({ "role": "member" })))]
 #[case::remove_the_owner("DELETE", "/members/OWNER", None)]
 #[case::invite_an_owner(

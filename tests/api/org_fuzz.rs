@@ -151,6 +151,7 @@ fn any_changes_of_roles_follow_the_table(
           (Some(&"owner"), _, _) => true,
           (Some(_), None, _) if caller == whose => true,
           (Some(&"admin"), None, target) => target != Some(&"owner"),
+          (Some(&"admin"), Some(role), target) => role != "owner" && target != Some(&"owner"),
           _ => false,
         };
         let expected = if !allowed {
