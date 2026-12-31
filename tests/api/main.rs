@@ -53,6 +53,7 @@ mod invite_accept;
 mod invite_fuzz;
 mod invite_mail;
 mod invite_not_allowed;
+mod invite_order;
 mod invites;
 mod nul_text_account;
 mod nul_text_device;
