@@ -30,6 +30,7 @@ mod flock_access;
 mod flock_config;
 mod flock_config_layers;
 mod flock_config_refusals;
+mod flock_firmware_fuzz;
 mod flock_firmware_skip;
 mod flock_firmware_write;
 mod flock_fuzz;
