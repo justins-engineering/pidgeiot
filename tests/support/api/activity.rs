@@ -72,6 +72,61 @@ impl Org<'_> {
   }
 }
 
+impl Org<'_> {
+  /// This organization's whole record as its owner reads it, page by page, the newest entry first.
+  pub fn whole_record(&self) -> Vec<Value> {
+    let mut entries = Vec::new();
+    let mut route = self.route("/activity");
+    loop {
+      let page = self.team.owner.read(&route);
+      let shown = page["entries"].as_array();
+      entries.extend(shown.expect("the entries are a list").iter().cloned());
+      let stored = stored_entries(&self.id).len();
+      assert!(entries.len() <= stored, "an entry is shown twice");
+      if page["more"] == false {
+        return entries;
+      }
+      let last = entries.last().and_then(|entry| entry["id"].as_str());
+      let last = last.expect("more entries follow the last one shown");
+      route = self.route(&format!("/activity?before={last}"));
+    }
+  }
+
+  /// The entries after a noted one as `entries_after` gives them, for a test that makes more
+  /// changes than one page holds.
+  pub fn all_entries_after(&self, noted: Option<&str>, count: usize) -> Vec<Value> {
+    let after = || {
+      let mut entries = self.whole_record();
+      if let Some(noted) = noted {
+        let place = entries.iter().position(|entry| entry["id"] == noted);
+        entries.truncate(place.expect("the noted entry is in the record"));
+      }
+      entries
+    };
+    wait_until(&format!("{count} new entries, each settled"), || {
+      let entries = after();
+      entries.len() >= count
+        && entries
+          .iter()
+          .all(|entry| entry["went_through"].is_boolean())
+    });
+    after()
+  }
+}
+
+/// The text in every stored entry of an organization: what each names, says more of it, and the
+/// address of who asked.
+pub fn stored_texts(org: &str) -> String {
+  let row = db().query_one(
+    "SELECT coalesce(
+       string_agg(concat_ws(E'\n', subject_id, subject, detail, email), E'\n'), ''
+     )
+     FROM organization_activity WHERE org_id = $1::text::uuid",
+    &[&org],
+  );
+  row.expect("the entries can be read").get(0)
+}
+
 /// Moves entries to this long before now, such as `6 days`.
 pub fn age_entries(ids: &[&str], age: &str) {
   let moved = db().execute(
