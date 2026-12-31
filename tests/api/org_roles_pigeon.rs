@@ -8,7 +8,7 @@ use rstest::{fixture, rstest};
 use serde_json::{Value, json};
 use support::alerts::{alert, flock_alerts, state_in, too_hot};
 use support::db::unix_seconds;
-use support::firmware::{BOARD, id_of};
+use support::firmware::{BOARD, id_of, sha256};
 use support::flocks::{NO_FLOCK, Team, inside, shared_team};
 use support::http::{Reply, send_bytes};
 use support::pigeons::{Kept, NOWHERE, stored_pigeon};
@@ -21,6 +21,9 @@ const OTHER_BOARD: &str = "garden_light/esp32c6/hpcore";
 
 /// The admin then sends the same and is not refused for who they are, so only the role decided.
 /// With no device connected a command is a 409, and so is a grant on an organization's pigeon.
+///
+/// Every flock of the organization shares one catalog and other tests upload to it meanwhile, so
+/// only the row of the test's own image is compared, and what the viewer uploads is looked for.
 #[rstest]
 #[case::rename("PUT", "/pigeons/PIGEON", Some(json!({ "name": "Garden light" })), 200)]
 #[case::configure(
@@ -100,7 +103,8 @@ fn a_viewer_changes_nothing_on_a_pigeon_or_a_flock(
     .owner
     .send("PUT", &pigeon.route("/log-dictionary"), Some(&dictionary));
   uploaded.expect_status(200);
-  let image = team.owner.uploaded(&flock, &Image::new());
+  let built = Image::new();
+  let image = team.owner.uploaded(&flock, &built);
   let fill = |text: &str| {
     text
       .replace("PIGEON", &pigeon.id)
@@ -113,13 +117,18 @@ fn a_viewer_changes_nothing_on_a_pigeon_or_a_flock(
     serde_json::from_str(&fill(&body.to_string())).expect("the body stays JSON")
   });
   let before = Kept::of(&team.owner, &pigeon);
-  let beside = around(&team.owner, &flock, &pigeon);
+  let beside = around(&team.owner, &flock, &pigeon, &built);
 
   let reply = roles.viewer.send(method, &route, body.as_ref());
 
   assert_eq!(reply.status, 403);
   assert_eq!(before.changed(&Kept::of(&team.owner, &pigeon)), None);
-  assert_eq!(around(&team.owner, &flock, &pigeon), beside);
+  assert_eq!(around(&team.owner, &flock, &pigeon, &built), beside);
+  if route.contains("/firmware?") {
+    let sent = body.as_ref().expect("an upload has bytes").to_string();
+    let catalog = team.owner.catalog(&flock);
+    assert_eq!(row_of(&catalog, &sha256(sent.as_bytes())), None);
+  }
   let by_the_admin = team.admin.send(method, &route, body.as_ref());
   assert_eq!(by_the_admin.status, for_the_admin, "for the admin");
 }
@@ -343,7 +352,8 @@ fn watched(#[from(shared_roles)] roles: &'static Roles) -> Watched {
 }
 
 /// `at` is where in the answer the value stands. `SHA256`, `ALERT` and `FLOCKS_ALERT` stand for the
-/// image's checksum and the ids of the two alerts.
+/// image's checksum and the ids of the two alerts. Of a list of images it is the row of the test's
+/// own that is looked at, because other tests upload to the same catalog meanwhile.
 #[rstest]
 #[case::pigeon("GET", "/pigeons/PIGEON", None, "/name", json!("Porch light"))]
 #[case::detail("GET", "/pigeons/PIGEON/detail", None, "/pigeon/name", json!("Porch light"))]
@@ -356,7 +366,7 @@ fn watched(#[from(shared_roles)] roles: &'static Roles) -> Watched {
   "/target_config",
   json!({ "menu": "waffles" })
 )]
-#[case::firmware("GET", "/pigeons/PIGEON/firmware", None, "/0/sha256", json!("SHA256"))]
+#[case::firmware("GET", "/pigeons/PIGEON/firmware", None, "/sha256", json!("SHA256"))]
 #[case::alerts("GET", "/pigeons/PIGEON/alerts", None, "/0/id", json!("ALERT"))]
 #[case::alert_states(
   "GET",
@@ -374,7 +384,7 @@ fn watched(#[from(shared_roles)] roles: &'static Roles) -> Watched {
   json!("21.5")
 )]
 #[case::flocks("GET", "/flocks", None, "/pigeon_ids", json!(["PIGEON"]))]
-#[case::flocks_firmware("GET", "/flocks/FLOCK/firmware", None, "/0/sha256", json!("SHA256"))]
+#[case::flocks_firmware("GET", "/flocks/FLOCK/firmware", None, "/sha256", json!("SHA256"))]
 #[case::flocks_alerts("GET", "/flocks/FLOCK/alerts", None, "/0/id", json!("FLOCKS_ALERT"))]
 #[case::flocks_alert_states(
   "GET",
@@ -424,6 +434,8 @@ fn a_viewer_reads_what_the_document_gives_them(
     answer = ours.next().expect("the flock is listed").clone();
   } else if route == "/pigeons/PIGEON/shadow" {
     answer["target_config"] = inside(&answer["target_config"]);
+  } else if route.ends_with("/firmware") {
+    answer = json!(row_of(&answer, &watched.sha256));
   }
   assert_eq!(answer.pointer(at), Some(&filled(expected)), "{at}");
   match route {
@@ -470,15 +482,22 @@ fn a_change_of_role_counts_both_ways(
   assert_eq!(rename("Shed light"), (403, json!("Garden light")));
 }
 
-/// What else of a flock its owner reads: its entry in the list, its config, its firmware, and the
-/// alerts of a pigeon in it.
-fn around(owner: &Customer, flock: &str, pigeon: &Pigeon) -> Value {
+/// What else of a flock its owner reads: its entry in the list, its config, the row of one image
+/// in its catalog, and the alerts of a pigeon in it.
+fn around(owner: &Customer, flock: &str, pigeon: &Pigeon, image: &Image) -> Value {
+  let row = row_of(&owner.catalog(flock), &image.sha256);
   json!({
     "flock": owner.listed(flock),
     "config": owner.flock_config(flock),
-    "firmware": owner.catalog(flock),
+    "firmware": row.expect("the image is in the catalog"),
     "alerts": owner.read(&pigeon.route("/alerts")),
   })
+}
+
+/// The row of the image with this checksum in a list of images.
+fn row_of(images: &Value, sha256: &str) -> Option<Value> {
+  let mut rows = images.as_array().expect("the images are a list").iter();
+  rows.find(|row| row["sha256"] == sha256).cloned()
 }
 
 fn suspend(who: &Customer, pigeon: &Pigeon, suspended: bool) -> Reply {
