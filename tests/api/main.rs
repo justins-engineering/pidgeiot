@@ -60,6 +60,7 @@ mod org_pigeon_access;
 mod org_pigeon_access_fuzz;
 mod org_pigeon_gone;
 mod org_roles_alerts;
+mod org_roles_billing;
 mod org_roles_dashboards;
 mod org_roles_details;
 mod org_roles_fuzz;
