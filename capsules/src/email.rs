@@ -1344,6 +1344,26 @@ mod tests {
     assert!(message.text.contains("As a member you can view"));
   }
 
+  // The roles table in docs/api.md gives "Manage billing" and the "business details" rows to
+  // the owner alone.
+  #[test]
+  fn an_invited_admin_is_not_promised_the_billing_an_owner_manages() {
+    let mut email = invite(Some("Ana Ruiz"), Some("ana@example.com"), "Acme Sensors");
+    email.role = OrgRole::Admin;
+    let admin = format_invite_email(&email, Clock::utc());
+    for part in [&admin.subject, &admin.text, &admin.html] {
+      let part = part.to_lowercase();
+      assert!(!part.contains("billing"), "{part}");
+      assert!(!part.contains("business details"), "{part}");
+    }
+
+    email.role = OrgRole::Owner;
+    let owner = format_invite_email(&email, Clock::utc());
+    for part in [&owner.text, &owner.html] {
+      assert!(part.to_lowercase().contains("billing"), "{part}");
+    }
+  }
+
   #[test]
   fn alert_subjects_are_scannable() {
     let high = definition(
