@@ -2170,9 +2170,10 @@ downlink frame carries.
 A flock's `firmware` applies only to the pigeons tagged with the image's board. Any other member
 takes the rest of the layer, leaves the image out of its `flock_config`, and says so in
 `flock_apply_error`; what it runs does not change. The board is checked when the image changes, so
-a pigeon that already targets the image keeps it if it is tagged with another board later. A
-pigeon tagged with the image's board after skipping it takes it with the flock's next write or
-resync.
+a pigeon that already targets the image keeps it if it is tagged with another board later, and
+a pigeon that drops its own `firmware` key goes back to the flock's image only if it is tagged with
+that image's board then. A pigeon tagged with the image's board after skipping it takes it with the
+flock's next write or resync.
 
 Writing the same layer
 again is a **resync**: it moves `config_version` and re-sends to every member, and members already
