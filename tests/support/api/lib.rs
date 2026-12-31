@@ -13,6 +13,7 @@ pub mod dashboards;
 pub mod db;
 pub mod device;
 pub mod firmware;
+pub mod flock_firmware;
 pub mod flocks;
 pub mod forms;
 pub mod fuzz;
