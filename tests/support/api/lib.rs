@@ -20,6 +20,7 @@ pub mod http;
 pub mod internal;
 pub mod mail;
 pub mod nul;
+pub mod org_firmware;
 pub mod orgs;
 pub mod pigeons;
 pub mod roles;
