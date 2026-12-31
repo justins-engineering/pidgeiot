@@ -33,6 +33,7 @@ mod flock_config_refusals;
 mod flock_fuzz;
 mod flock_shadow_versions;
 mod flock_transfer;
+mod flock_transfer_meanwhile;
 mod flocks;
 mod helpers;
 mod internal_consent;
