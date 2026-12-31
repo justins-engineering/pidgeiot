@@ -1732,138 +1732,6 @@ async fn send_via_binding(
 }
 
 #[cfg(test)]
-mod scheduled_condition_tests {
-  use super::{PigeonLastSeen, condition_holds};
-  use capsules::connection_state::{self, ConnectionState};
-  use capsules::{AlertCondition, ConnectionStateKind};
-  use time::{Duration, OffsetDateTime};
-
-  fn now() -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap()
-  }
-
-  fn seen(report_ago: Option<i64>, contact_ago: Option<i64>) -> PigeonLastSeen {
-    let at = |ago: Option<i64>| ago.map(|secs| now() - Duration::seconds(secs));
-    PigeonLastSeen {
-      last_report: at(report_ago),
-      last_seen_at: at(contact_ago),
-      interval_secs: None,
-      suspended: false,
-    }
-  }
-
-  fn fires(condition: &AlertCondition, seen: &PigeonLastSeen) -> bool {
-    condition_holds(condition, seen, now()).unwrap().0
-  }
-
-  fn offline_for(min_secs: Option<i64>) -> AlertCondition {
-    AlertCondition::DeviceState {
-      state: ConnectionStateKind::Offline,
-      min_duration_secs: min_secs,
-    }
-  }
-
-  #[test]
-  fn device_state_reads_contact_not_reports() {
-    // Telemetry held for a 45-minute firmware download while the device kept polling.
-    let stalled = seen(Some(45 * 60), Some(30));
-    assert!(!fires(&offline_for(Some(1800)), &stalled));
-    assert!(!fires(&offline_for(None), &stalled));
-
-    let silent = seen(Some(75 * 60), Some(70 * 60));
-    let (holds, last_seen) = condition_holds(&offline_for(Some(1800)), &silent, now()).unwrap();
-    assert!(holds);
-    assert_eq!(last_seen, Some(now() - Duration::seconds(70 * 60)));
-  }
-
-  #[test]
-  fn missing_report_still_sees_a_telemetry_stall() {
-    let stalled = seen(Some(45 * 60), Some(30));
-    let condition = AlertCondition::MissingReport {
-      max_silence_secs: 1200,
-    };
-    let (holds, last_seen) = condition_holds(&condition, &stalled, now()).unwrap();
-    assert!(holds);
-    assert_eq!(last_seen, Some(now() - Duration::seconds(45 * 60)));
-  }
-
-  #[test]
-  fn a_pigeon_that_only_polled_counts_as_seen() {
-    let polled = seen(None, Some(30));
-    assert_eq!(
-      connection_state::classify(
-        connection_state::contact_until(polled.last_seen_at, polled.last_report),
-        polled.interval_secs,
-        now()
-      ),
-      ConnectionState::Online
-    );
-    assert!(!fires(&offline_for(None), &polled));
-
-    let never = seen(None, None);
-    assert_eq!(
-      connection_state::classify(
-        connection_state::contact_until(never.last_seen_at, never.last_report),
-        never.interval_secs,
-        now()
-      ),
-      ConnectionState::Unknown
-    );
-    assert!(!fires(&offline_for(None), &never));
-  }
-
-  #[test]
-  fn a_fresh_stamp_holds_a_short_interval_out_of_offline() {
-    // Ten-second cadence with telemetry held: only the stamp, up to a minute old, shows contact.
-    let held = PigeonLastSeen {
-      interval_secs: Some(10),
-      ..seen(Some(45 * 60), Some(55))
-    };
-    let stale = AlertCondition::DeviceState {
-      state: ConnectionStateKind::Stale,
-      min_duration_secs: None,
-    };
-    assert!(!fires(&offline_for(None), &held));
-    assert!(!fires(&stale, &held));
-
-    let gone = PigeonLastSeen {
-      interval_secs: Some(10),
-      ..seen(Some(45 * 60), Some(200))
-    };
-    let (holds, last_seen) = condition_holds(&offline_for(None), &gone, now()).unwrap();
-    assert!(holds);
-    // The mail reports the stamp itself, not the credited time.
-    assert_eq!(last_seen, Some(now() - Duration::seconds(200)));
-  }
-
-  #[test]
-  fn min_duration_counts_from_the_state_crossing_not_from_the_silence() {
-    // 60 s cadence: Offline past 300 s of credited silence, Stale past 120 s. The stamp is
-    // credited 60 s, so a stamp 361 s old is 301 s of credited silence: 1 s into Offline.
-    let at = |stamp_ago: i64| PigeonLastSeen {
-      interval_secs: Some(60),
-      ..seen(None, Some(stamp_ago))
-    };
-    assert!(!fires(&offline_for(Some(300)), &at(361)));
-    assert!(fires(&offline_for(Some(300)), &at(660)));
-
-    let stale_for = |secs: i64| AlertCondition::DeviceState {
-      state: ConnectionStateKind::Stale,
-      min_duration_secs: Some(secs),
-    };
-    // 150 s of credited silence: 30 s into Stale.
-    assert!(!fires(&stale_for(60), &at(210)));
-    assert!(fires(&stale_for(60), &at(240)));
-
-    // No interval: Offline past 1800 s of credited silence, so 30 minutes in it needs 3600 s.
-    let unset = |stamp_ago: i64| seen(None, Some(stamp_ago));
-    assert!(!fires(&offline_for(Some(1800)), &unset(1861)));
-    assert!(!fires(&offline_for(Some(1800)), &unset(3659)));
-    assert!(fires(&offline_for(Some(1800)), &unset(3660)));
-  }
-}
-
-#[cfg(test)]
 mod tests {
   use super::{
     EMAIL_BINDING, PigeonLastSeen, ResolvedReading, Transition, batch_transitions, condition_holds,
@@ -2798,5 +2666,136 @@ mod tests {
       replay(&device_offline(), 1_200, 0, i64::MAX, &ticks),
       Some(1_500)
     );
+  }
+
+  mod scheduled_condition_tests {
+    use super::super::{PigeonLastSeen, condition_holds};
+    use capsules::connection_state::{self, ConnectionState};
+    use capsules::{AlertCondition, ConnectionStateKind};
+    use time::{Duration, OffsetDateTime};
+
+    fn now() -> OffsetDateTime {
+      OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap()
+    }
+
+    fn seen(report_ago: Option<i64>, contact_ago: Option<i64>) -> PigeonLastSeen {
+      let at = |ago: Option<i64>| ago.map(|secs| now() - Duration::seconds(secs));
+      PigeonLastSeen {
+        last_report: at(report_ago),
+        last_seen_at: at(contact_ago),
+        interval_secs: None,
+        suspended: false,
+      }
+    }
+
+    fn fires(condition: &AlertCondition, seen: &PigeonLastSeen) -> bool {
+      condition_holds(condition, seen, now()).unwrap().0
+    }
+
+    fn offline_for(min_secs: Option<i64>) -> AlertCondition {
+      AlertCondition::DeviceState {
+        state: ConnectionStateKind::Offline,
+        min_duration_secs: min_secs,
+      }
+    }
+
+    #[test]
+    fn device_state_reads_contact_not_reports() {
+      // Telemetry held for a 45-minute firmware download while the device kept polling.
+      let stalled = seen(Some(45 * 60), Some(30));
+      assert!(!fires(&offline_for(Some(1800)), &stalled));
+      assert!(!fires(&offline_for(None), &stalled));
+
+      let silent = seen(Some(75 * 60), Some(70 * 60));
+      let (holds, last_seen) = condition_holds(&offline_for(Some(1800)), &silent, now()).unwrap();
+      assert!(holds);
+      assert_eq!(last_seen, Some(now() - Duration::seconds(70 * 60)));
+    }
+
+    #[test]
+    fn missing_report_still_sees_a_telemetry_stall() {
+      let stalled = seen(Some(45 * 60), Some(30));
+      let condition = AlertCondition::MissingReport {
+        max_silence_secs: 1200,
+      };
+      let (holds, last_seen) = condition_holds(&condition, &stalled, now()).unwrap();
+      assert!(holds);
+      assert_eq!(last_seen, Some(now() - Duration::seconds(45 * 60)));
+    }
+
+    #[test]
+    fn a_pigeon_that_only_polled_counts_as_seen() {
+      let polled = seen(None, Some(30));
+      assert_eq!(
+        connection_state::classify(
+          connection_state::contact_until(polled.last_seen_at, polled.last_report),
+          polled.interval_secs,
+          now()
+        ),
+        ConnectionState::Online
+      );
+      assert!(!fires(&offline_for(None), &polled));
+
+      let never = seen(None, None);
+      assert_eq!(
+        connection_state::classify(
+          connection_state::contact_until(never.last_seen_at, never.last_report),
+          never.interval_secs,
+          now()
+        ),
+        ConnectionState::Unknown
+      );
+      assert!(!fires(&offline_for(None), &never));
+    }
+
+    #[test]
+    fn a_fresh_stamp_holds_a_short_interval_out_of_offline() {
+      // Ten-second cadence with telemetry held: only the stamp, up to a minute old, shows contact.
+      let held = PigeonLastSeen {
+        interval_secs: Some(10),
+        ..seen(Some(45 * 60), Some(55))
+      };
+      let stale = AlertCondition::DeviceState {
+        state: ConnectionStateKind::Stale,
+        min_duration_secs: None,
+      };
+      assert!(!fires(&offline_for(None), &held));
+      assert!(!fires(&stale, &held));
+
+      let gone = PigeonLastSeen {
+        interval_secs: Some(10),
+        ..seen(Some(45 * 60), Some(200))
+      };
+      let (holds, last_seen) = condition_holds(&offline_for(None), &gone, now()).unwrap();
+      assert!(holds);
+      // The mail reports the stamp itself, not the credited time.
+      assert_eq!(last_seen, Some(now() - Duration::seconds(200)));
+    }
+
+    #[test]
+    fn min_duration_counts_from_the_state_crossing_not_from_the_silence() {
+      // 60 s cadence: Offline past 300 s of credited silence, Stale past 120 s. The stamp is
+      // credited 60 s, so a stamp 361 s old is 301 s of credited silence: 1 s into Offline.
+      let at = |stamp_ago: i64| PigeonLastSeen {
+        interval_secs: Some(60),
+        ..seen(None, Some(stamp_ago))
+      };
+      assert!(!fires(&offline_for(Some(300)), &at(361)));
+      assert!(fires(&offline_for(Some(300)), &at(660)));
+
+      let stale_for = |secs: i64| AlertCondition::DeviceState {
+        state: ConnectionStateKind::Stale,
+        min_duration_secs: Some(secs),
+      };
+      // 150 s of credited silence: 30 s into Stale.
+      assert!(!fires(&stale_for(60), &at(210)));
+      assert!(fires(&stale_for(60), &at(240)));
+
+      // No interval: Offline past 1800 s of credited silence, so 30 minutes in it needs 3600 s.
+      let unset = |stamp_ago: i64| seen(None, Some(stamp_ago));
+      assert!(!fires(&offline_for(Some(1800)), &unset(1861)));
+      assert!(!fires(&offline_for(Some(1800)), &unset(3659)));
+      assert!(fires(&offline_for(Some(1800)), &unset(3660)));
+    }
   }
 }

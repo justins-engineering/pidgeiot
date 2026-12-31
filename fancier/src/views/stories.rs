@@ -539,7 +539,7 @@ pub fn StoryPage(slug: String) -> Element {
 // anchor points at slides its figure to the end of the story with nothing
 // to report it.
 #[cfg(test)]
-mod the_story_files_and_the_layout_agree {
+mod tests {
   use super::{
     FigureKind, POSTS, Post, STORIES, Story, blocks_between, month_year, place_figures,
     reading_minutes, size_at_800, split_headline,

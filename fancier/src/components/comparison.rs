@@ -181,7 +181,7 @@ pub fn ComparisonTable(
 }
 
 #[cfg(test)]
-mod a_stacked_row_keeps_every_column {
+mod tests {
   use super::{cells, shared_unit};
   use crate::helpers::pricing_data::{Column, Row};
 

@@ -136,7 +136,7 @@ pub fn onload_trigger_fn(t: OnloadTriggerEnum) -> &'static str {
 }
 
 #[cfg(test)]
-mod attribute_tokens {
+mod tests {
   use super::{
     AutocompleteEnum, InputTypeEnum, OnclickTriggerEnum, OnloadTriggerEnum, autocomplete_token,
     input_type_token, onclick_trigger_fn, onload_trigger_fn,

@@ -98,7 +98,7 @@ pub fn page_title(route: &Route) -> String {
 // and quietly serves the brand title, and a page added to the router without a
 // JSON entry does the same.
 #[cfg(test)]
-mod page_meta_matches_the_router {
+mod tests {
   use super::{META, STORIES, page_title};
   use crate::Route;
   use std::str::FromStr;

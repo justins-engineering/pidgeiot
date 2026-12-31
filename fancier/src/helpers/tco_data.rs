@@ -71,7 +71,7 @@ pub struct Section {
 // longer equals the lines above it. `pricing_data`'s tests hold its
 // statuses and dates.
 #[cfg(test)]
-mod the_tco_file_says_what_it_claims {
+mod tests {
   use super::BAKED_TCO;
   use crate::helpers::pricing_data::Provenance;
 

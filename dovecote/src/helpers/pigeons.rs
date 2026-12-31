@@ -945,42 +945,6 @@ pub async fn stamp_last_seen(env: &Env, pigeon_id: &str, at: i64) {
 }
 
 #[cfg(test)]
-mod seen_tests {
-  use super::{LAST_SEEN_STAMP_SECS, parse_seen_header, seen_header_value, seen_stamp_due};
-
-  #[test]
-  fn seen_stamp_is_due_first_then_once_a_minute() {
-    assert!(seen_stamp_due(None, 1_000));
-    assert!(!seen_stamp_due(
-      Some(1_000),
-      1_000 + LAST_SEEN_STAMP_SECS - 1
-    ));
-    assert!(seen_stamp_due(Some(1_000), 1_000 + LAST_SEEN_STAMP_SECS));
-    assert!(!seen_stamp_due(Some(1_000), 900));
-  }
-
-  #[test]
-  fn seen_header_round_trips_and_garbage_is_ignored() {
-    let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let value = seen_header_value(id, 1_760_000_000);
-    assert_eq!(value.len(), value.capacity());
-    assert_eq!(parse_seen_header(&value), Some((id, 1_760_000_000)));
-    for garbage in [
-      "",
-      "1760000000",
-      "x abc",
-      "0 abc",
-      "-5 abc",
-      "1760000000 ",
-      "1 a b",
-      "1 a\r\nX",
-    ] {
-      assert_eq!(parse_seen_header(garbage), None, "{garbage:?}");
-    }
-  }
-}
-
-#[cfg(test)]
 mod tests {
   use super::connector_without_secrets;
   use capsules::{CoapConfig, Connector, NiddConfig};
@@ -1018,5 +982,42 @@ mod tests {
       panic!("variant changed");
     };
     assert_eq!(coap.tls_psk_identity.as_deref(), Some("abc"));
+  }
+
+  mod seen_tests {
+    use super::super::{
+      LAST_SEEN_STAMP_SECS, parse_seen_header, seen_header_value, seen_stamp_due,
+    };
+
+    #[test]
+    fn seen_stamp_is_due_first_then_once_a_minute() {
+      assert!(seen_stamp_due(None, 1_000));
+      assert!(!seen_stamp_due(
+        Some(1_000),
+        1_000 + LAST_SEEN_STAMP_SECS - 1
+      ));
+      assert!(seen_stamp_due(Some(1_000), 1_000 + LAST_SEEN_STAMP_SECS));
+      assert!(!seen_stamp_due(Some(1_000), 900));
+    }
+
+    #[test]
+    fn seen_header_round_trips_and_garbage_is_ignored() {
+      let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      let value = seen_header_value(id, 1_760_000_000);
+      assert_eq!(value.len(), value.capacity());
+      assert_eq!(parse_seen_header(&value), Some((id, 1_760_000_000)));
+      for garbage in [
+        "",
+        "1760000000",
+        "x abc",
+        "0 abc",
+        "-5 abc",
+        "1760000000 ",
+        "1 a b",
+        "1 a\r\nX",
+      ] {
+        assert_eq!(parse_seen_header(garbage), None, "{garbage:?}");
+      }
+    }
   }
 }

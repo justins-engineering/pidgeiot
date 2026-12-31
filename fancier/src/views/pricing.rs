@@ -724,7 +724,7 @@ pub fn PricingPage() -> Element {
 }
 
 #[cfg(test)]
-mod name_org_prompt_tests {
+mod tests {
   use super::name_org_prompt;
   use capsules::BillingPlan;
 

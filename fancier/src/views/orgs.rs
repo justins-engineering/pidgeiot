@@ -302,7 +302,7 @@ fn CreateOrgModal() -> Element {
 }
 
 #[cfg(test)]
-mod upgrade_intent_message_tests {
+mod tests {
   use super::upgrade_intent_message;
   use capsules::BillingPlan;
 

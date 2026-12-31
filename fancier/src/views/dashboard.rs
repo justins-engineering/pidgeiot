@@ -578,7 +578,7 @@ fn DeviceCard(
 }
 
 #[cfg(test)]
-mod flock_status_summary_tests {
+mod tests {
   use super::{FlockConnStats, flock_status_summary};
 
   #[test]

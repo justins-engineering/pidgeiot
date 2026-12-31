@@ -22,7 +22,7 @@
 //!   covering the conversions the reference parser supports.
 //!
 //! Parity with the reference is enforced by unit tests against fixtures
-//! generated with Zephyr's own tooling (`testdata/` -- see `parity` tests
+//! generated with Zephyr's own tooling (`testdata/` -- see the tests
 //! below): the rendered text must match `log_parser.py`'s output byte for
 //! byte. Where the reference parser has quirks (e.g. `%z` handling, `*`
 //! width never consuming an argument), this port deliberately reproduces
@@ -43,7 +43,7 @@ pub use dictionary::LogDictionary;
 pub use render::{level_str, render_hexdump, render_plaintext};
 
 #[cfg(test)]
-mod parity {
+mod tests {
   use super::*;
 
   // Fixture provenance (Zephyr v4.4.1 via the ~/pigeon-examples

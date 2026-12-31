@@ -421,162 +421,163 @@ pub fn App() -> Element {
   }
 }
 
-// These prove the ROUTER parses `?flow=` correctly — including the
-// trailing-slash form that wrangler's `html_handling` 307 produces for every
-// prerendered route (`/registration?flow=X` → `/registration/?flow=X`).
-// What drops the flow id on a real page load is SSG hydration restoring the
-// prerendered `flow: None` route instead of re-parsing `window.location`;
-// see helpers::url_query_param for the fix.
 #[cfg(test)]
-mod route_query_param_parsing {
-  use super::Route;
-  use std::str::FromStr;
+mod tests {
+  // These prove the ROUTER parses `?flow=` correctly — including the
+  // trailing-slash form that wrangler's `html_handling` 307 produces for every
+  // prerendered route (`/registration?flow=X` → `/registration/?flow=X`).
+  // What drops the flow id on a real page load is SSG hydration restoring the
+  // prerendered `flow: None` route instead of re-parsing `window.location`;
+  // see helpers::url_query_param for the fix.
+  mod route_query_param_parsing {
+    use super::super::Route;
+    use std::str::FromStr;
 
-  #[test]
-  fn flow_param_no_trailing_slash() {
-    let r = Route::from_str("/registration?flow=abc123").unwrap();
-    assert!(
-      matches!(r, Route::RegisterFlow { flow: Some(ref f) } if f == "abc123"),
-      "got {}",
-      r
-    );
-  }
-
-  #[test]
-  fn flow_param_with_trailing_slash() {
-    let r = Route::from_str("/registration/?flow=abc123").unwrap();
-    assert!(
-      matches!(r, Route::RegisterFlow { flow: Some(ref f) } if f == "abc123"),
-      "got {}",
-      r
-    );
-  }
-
-  #[test]
-  fn session_local_state_param() {
-    let r = Route::from_str("/session/local?state=true").unwrap();
-    assert!(
-      matches!(r, Route::SetSessionCookie { state: true }),
-      "got {}",
-      r
-    );
-  }
-
-  // Stripe Checkout returns to /orgs/:id?billing=success|cancelled -- the
-  // route declares no query params, so this proves an undeclared query
-  // string is ignored rather than falling through to the PageNotFound
-  // catch-all.
-  #[test]
-  fn org_view_ignores_undeclared_billing_query() {
-    let r = Route::from_str("/orgs/8b0e4c9e-05ff-4a3b-9d5e-111111111111?billing=success").unwrap();
-    assert!(matches!(r, Route::OrgView { .. }), "got {}", r);
-  }
-}
-
-// Public routes are annotated with trailing-slash paths so generated hrefs
-// are wrangler's canonical form directly (no 307 hop for crawlers). These
-// prove the router still accepts BOTH forms — a deep load of /features (no
-// slash, e.g. a stale external link) and /features/ must resolve to the
-// same component, never fall through to the PageNotFound catch-all — and
-// that Display emits the trailing-slash canonical.
-#[cfg(test)]
-mod public_route_trailing_slash {
-  use super::Route;
-  use std::str::FromStr;
-
-  macro_rules! both_forms {
-    ($name:ident, $path:literal, $variant:ident) => {
-      #[test]
-      fn $name() {
-        let with_slash = Route::from_str(concat!($path, "/")).unwrap();
-        assert!(
-          matches!(with_slash, Route::$variant {}),
-          "got {}",
-          with_slash
-        );
-        let without_slash = Route::from_str($path).unwrap();
-        assert!(
-          matches!(without_slash, Route::$variant {}),
-          "got {}",
-          without_slash
-        );
-        // Rendered <a href> values are the canonical trailing-slash URL.
-        assert_eq!(with_slash.to_string(), concat!($path, "/"));
-      }
-    };
-  }
-
-  both_forms!(about, "/about", AboutUs);
-  both_forms!(architecture, "/architecture", Architecture);
-  both_forms!(contact, "/contact", ContactPage);
-  both_forms!(features, "/features", FeaturesPage);
-  both_forms!(how_it_works, "/how-it-works", HowItWorksPage);
-  both_forms!(use_cases, "/use-cases", UseCasesPage);
-  both_forms!(hardware_makers, "/hardware-makers", HardwareMakersPage);
-  both_forms!(documentation, "/documentation", DocumentationPage);
-  both_forms!(getting_started, "/getting-started", GettingStartedPage);
-  both_forms!(pricing, "/pricing", PricingPage);
-  both_forms!(self_hosting, "/self-hosting", SelfHostingPage);
-  both_forms!(demo, "/demo", DemoPage);
-  both_forms!(api_reference, "/api-reference", ApiReferencePage);
-  both_forms!(stories, "/stories", StoriesIndex);
-  both_forms!(privacy, "/privacy", PrivacyPage);
-  both_forms!(open_source, "/open-source", OpenSourcePage);
-  both_forms!(terms, "/terms", TermsPage);
-  both_forms!(dpa, "/dpa", DpaPage);
-  both_forms!(subprocessors, "/subprocessors", SubprocessorsPage);
-
-  #[test]
-  fn root_unchanged() {
-    assert!(matches!(Route::from_str("/").unwrap(), Route::Index {}));
-    assert_eq!(Route::Index {}.to_string(), "/");
-  }
-
-  // The one public route with a dynamic segment: both forms parse to the
-  // same post, and the href the index writes is the trailing-slash form.
-  #[test]
-  fn story_slug_both_forms() {
-    for path in ["/stories/departure-board", "/stories/departure-board/"] {
-      let route = Route::from_str(path).unwrap();
+    #[test]
+    fn flow_param_no_trailing_slash() {
+      let r = Route::from_str("/registration?flow=abc123").unwrap();
       assert!(
-        matches!(route, Route::StoryPage { ref slug } if slug == "departure-board"),
+        matches!(r, Route::RegisterFlow { flow: Some(ref f) } if f == "abc123"),
         "got {}",
-        route
+        r
       );
     }
-    let route = Route::StoryPage {
-      slug: "departure-board".to_string(),
-    };
-    assert_eq!(route.to_string(), "/stories/departure-board/");
+
+    #[test]
+    fn flow_param_with_trailing_slash() {
+      let r = Route::from_str("/registration/?flow=abc123").unwrap();
+      assert!(
+        matches!(r, Route::RegisterFlow { flow: Some(ref f) } if f == "abc123"),
+        "got {}",
+        r
+      );
+    }
+
+    #[test]
+    fn session_local_state_param() {
+      let r = Route::from_str("/session/local?state=true").unwrap();
+      assert!(
+        matches!(r, Route::SetSessionCookie { state: true }),
+        "got {}",
+        r
+      );
+    }
+
+    // Stripe Checkout returns to /orgs/:id?billing=success|cancelled -- the
+    // route declares no query params, so this proves an undeclared query
+    // string is ignored rather than falling through to the PageNotFound
+    // catch-all.
+    #[test]
+    fn org_view_ignores_undeclared_billing_query() {
+      let r =
+        Route::from_str("/orgs/8b0e4c9e-05ff-4a3b-9d5e-111111111111?billing=success").unwrap();
+      assert!(matches!(r, Route::OrgView { .. }), "got {}", r);
+    }
   }
-}
 
-// A rule's page has its own URL so a rule's mail or a bookmark can open it directly.
-#[cfg(test)]
-mod rule_routes {
-  use super::Route;
-  use std::str::FromStr;
-  use uuid::Uuid;
+  // Public routes are annotated with trailing-slash paths so generated hrefs
+  // are wrangler's canonical form directly (no 307 hop for crawlers). These
+  // prove the router still accepts BOTH forms — a deep load of /features (no
+  // slash, e.g. a stale external link) and /features/ must resolve to the
+  // same component, never fall through to the PageNotFound catch-all — and
+  // that Display emits the trailing-slash canonical.
+  mod public_route_trailing_slash {
+    use super::super::Route;
+    use std::str::FromStr;
 
-  const FLOCK: &str = "8b0e4c9e-05ff-4a3b-9d5e-111111111111";
-  const RULE: &str = "1c2d3e4f-0000-4000-8000-222222222222";
+    macro_rules! both_forms {
+      ($name:ident, $path:literal, $variant:ident) => {
+        #[test]
+        fn $name() {
+          let with_slash = Route::from_str(concat!($path, "/")).unwrap();
+          assert!(
+            matches!(with_slash, Route::$variant {}),
+            "got {}",
+            with_slash
+          );
+          let without_slash = Route::from_str($path).unwrap();
+          assert!(
+            matches!(without_slash, Route::$variant {}),
+            "got {}",
+            without_slash
+          );
+          // Rendered <a href> values are the canonical trailing-slash URL.
+          assert_eq!(with_slash.to_string(), concat!($path, "/"));
+        }
+      };
+    }
 
-  #[test]
-  fn the_rules_list_and_one_rule_parse_and_print() {
-    let flock_id = Uuid::parse_str(FLOCK).unwrap();
-    let rule_id = Uuid::parse_str(RULE).unwrap();
-    let list = Route::from_str(&["/flocks/", FLOCK, "/rules"].concat()).unwrap();
-    assert!(matches!(list, Route::FlockRules { flock_id: f } if f == flock_id));
-    assert_eq!(list.to_string(), ["/flocks/", FLOCK, "/rules"].concat());
-    let one = Route::from_str(&["/flocks/", FLOCK, "/rules/", RULE].concat()).unwrap();
-    assert!(
-      matches!(one, Route::RuleView { flock_id: f, rule_id: r } if f == flock_id && r == rule_id)
-    );
+    both_forms!(about, "/about", AboutUs);
+    both_forms!(architecture, "/architecture", Architecture);
+    both_forms!(contact, "/contact", ContactPage);
+    both_forms!(features, "/features", FeaturesPage);
+    both_forms!(how_it_works, "/how-it-works", HowItWorksPage);
+    both_forms!(use_cases, "/use-cases", UseCasesPage);
+    both_forms!(hardware_makers, "/hardware-makers", HardwareMakersPage);
+    both_forms!(documentation, "/documentation", DocumentationPage);
+    both_forms!(getting_started, "/getting-started", GettingStartedPage);
+    both_forms!(pricing, "/pricing", PricingPage);
+    both_forms!(self_hosting, "/self-hosting", SelfHostingPage);
+    both_forms!(demo, "/demo", DemoPage);
+    both_forms!(api_reference, "/api-reference", ApiReferencePage);
+    both_forms!(stories, "/stories", StoriesIndex);
+    both_forms!(privacy, "/privacy", PrivacyPage);
+    both_forms!(open_source, "/open-source", OpenSourcePage);
+    both_forms!(terms, "/terms", TermsPage);
+    both_forms!(dpa, "/dpa", DpaPage);
+    both_forms!(subprocessors, "/subprocessors", SubprocessorsPage);
+
+    #[test]
+    fn root_unchanged() {
+      assert!(matches!(Route::from_str("/").unwrap(), Route::Index {}));
+      assert_eq!(Route::Index {}.to_string(), "/");
+    }
+
+    // The one public route with a dynamic segment: both forms parse to the
+    // same post, and the href the index writes is the trailing-slash form.
+    #[test]
+    fn story_slug_both_forms() {
+      for path in ["/stories/departure-board", "/stories/departure-board/"] {
+        let route = Route::from_str(path).unwrap();
+        assert!(
+          matches!(route, Route::StoryPage { ref slug } if slug == "departure-board"),
+          "got {}",
+          route
+        );
+      }
+      let route = Route::StoryPage {
+        slug: "departure-board".to_string(),
+      };
+      assert_eq!(route.to_string(), "/stories/departure-board/");
+    }
   }
 
-  #[test]
-  fn a_malformed_rule_id_is_not_a_rule_page() {
-    let route = Route::from_str(&["/flocks/", FLOCK, "/rules/not-a-uuid"].concat()).unwrap();
-    assert!(matches!(route, Route::PageNotFound { .. }), "got {route}");
+  // A rule's page has its own URL so a rule's mail or a bookmark can open it directly.
+  mod rule_routes {
+    use super::super::Route;
+    use std::str::FromStr;
+    use uuid::Uuid;
+
+    const FLOCK: &str = "8b0e4c9e-05ff-4a3b-9d5e-111111111111";
+    const RULE: &str = "1c2d3e4f-0000-4000-8000-222222222222";
+
+    #[test]
+    fn the_rules_list_and_one_rule_parse_and_print() {
+      let flock_id = Uuid::parse_str(FLOCK).unwrap();
+      let rule_id = Uuid::parse_str(RULE).unwrap();
+      let list = Route::from_str(&["/flocks/", FLOCK, "/rules"].concat()).unwrap();
+      assert!(matches!(list, Route::FlockRules { flock_id: f } if f == flock_id));
+      assert_eq!(list.to_string(), ["/flocks/", FLOCK, "/rules"].concat());
+      let one = Route::from_str(&["/flocks/", FLOCK, "/rules/", RULE].concat()).unwrap();
+      assert!(
+        matches!(one, Route::RuleView { flock_id: f, rule_id: r } if f == flock_id && r == rule_id)
+      );
+    }
+
+    #[test]
+    fn a_malformed_rule_id_is_not_a_rule_page() {
+      let route = Route::from_str(&["/flocks/", FLOCK, "/rules/not-a-uuid"].concat()).unwrap();
+      assert!(matches!(route, Route::PageNotFound { .. }), "got {route}");
+    }
   }
 }
