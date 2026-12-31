@@ -61,6 +61,7 @@ mod nul_text_pigeons;
 mod nul_text_still_taken;
 mod org_access;
 mod org_activity;
+mod org_activity_attempts;
 mod org_activity_details;
 mod org_activity_fuzz;
 mod org_activity_read;
