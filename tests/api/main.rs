@@ -30,6 +30,7 @@ mod flock_access;
 mod flock_config;
 mod flock_config_layers;
 mod flock_config_refusals;
+mod flock_firmware_dropped;
 mod flock_firmware_fuzz;
 mod flock_firmware_own_image;
 mod flock_firmware_owner_view;
