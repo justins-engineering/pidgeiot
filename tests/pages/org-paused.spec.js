@@ -19,7 +19,7 @@ test('a member and someone let in to look learn that the organization is paused'
   page,
 }) => {
   const main = page.getByRole('main');
-  const flock = main.getByText('Pier signs', { exact: true });
+  const flock = main.getByRole('link').getByText('Pier signs', { exact: true });
   let owner;
   let member;
   let organization;
