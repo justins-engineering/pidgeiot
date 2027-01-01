@@ -683,7 +683,8 @@ has.
 
 Deletes the org **only when it owns no flocks** (`409` otherwise — transfer or delete them
 first). Membership and invite rows and the firmware catalog cascade, and a pigeon it made that
-another organization holds takes that organization as its maker. Returns `200` with an empty body.
+another organization holds takes that organization as its maker. Its
+[activity record](#get-orgsorg_idactivity) is deleted with it. Returns `200` with an empty body.
 
 An org with a Stripe customer is deleted only when Stripe holds no subscription for it that has
 not ended: the route takes the same billing lock as
