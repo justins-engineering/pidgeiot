@@ -549,7 +549,7 @@ limitations under the License.
 
 ````
 
-**Used by:** [ryu 1.0.23](https://github.com/dtolnay/ryu), [worker-macros 0.9.0](https://github.com/cloudflare/workers-rs/tree/main/worker-macros), [worker-sys 0.9.0](https://github.com/cloudflare/workers-rs/tree/main/worker-sys), [worker 0.9.0](https://github.com/cloudflare/workers-rs)
+**Used by:** [ryu 1.0.24](https://github.com/dtolnay/ryu), [worker-macros 0.9.0](https://github.com/cloudflare/workers-rs/tree/main/worker-macros), [worker-sys 0.9.0](https://github.com/cloudflare/workers-rs/tree/main/worker-sys), [worker 0.9.0](https://github.com/cloudflare/workers-rs)
 
 
 </details>
@@ -853,7 +853,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if), [js-sys 0.3.107](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys), [wasm-bindgen-futures 0.4.80](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures), [wasm-bindgen-macro-support 0.2.130](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support), [wasm-bindgen-macro 0.2.130](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro), [wasm-bindgen-shared 0.2.130](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared), [wasm-bindgen 0.2.130](https://github.com/wasm-bindgen/wasm-bindgen), [web-sys 0.3.107](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys)
+**Used by:** [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if), [js-sys 0.3.109](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys), [wasm-bindgen-futures 0.4.82](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures), [wasm-bindgen-macro-support 0.2.132](https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support), [wasm-bindgen-macro 0.2.132](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro), [wasm-bindgen-shared 0.2.132](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared), [wasm-bindgen 0.2.132](https://github.com/wasm-bindgen/wasm-bindgen), [web-sys 0.3.109](https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys)
 
 
 ````text
@@ -951,7 +951,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [uuid 1.30.0](https://github.com/uuid-rs/uuid)
+**Used by:** [uuid 1.30.1](https://github.com/uuid-rs/uuid)
 
 
 ````text
@@ -1037,7 +1037,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [iso8601 0.6.6](https://github.com/badboy/iso8601)
+**Used by:** [iso8601 0.6.13](https://github.com/badboy/iso8601)
 
 
 ````text
@@ -1509,7 +1509,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [smallvec 1.16.7](https://github.com/smallvec/smallvec)
+**Used by:** [smallvec 1.16.8](https://github.com/smallvec/smallvec)
 
 
 ````text
@@ -2347,7 +2347,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [chrono 0.4.46](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [uuid-rng-internal 1.30.0](https://github.com/uuid-rs/uuid), [whoami 2.1.3](https://github.com/ardaku/whoami)
+**Used by:** [chrono 0.4.46](https://github.com/chronotope/chrono), [gloo-utils 0.3.1](https://github.com/rustwasm/gloo/tree/master/crates/utils), [parse-zoneinfo 0.3.1](https://github.com/chronotope/chrono-tz), [uuid-rng-internal 1.30.1](https://github.com/uuid-rs/uuid), [whoami 2.1.3](https://github.com/ardaku/whoami)
 
 
 ````text
@@ -2375,7 +2375,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.55.0](https://github.com/tokio-rs/tokio)
+**Used by:** [tokio-util 0.7.20](https://github.com/tokio-rs/tokio), [tokio 1.55.1](https://github.com/tokio-rs/tokio)
 
 
 ````text
@@ -2433,7 +2433,7 @@ DEALINGS IN THE SOFTWARE.
 
 ````
 
-**Used by:** [async-trait 0.1.92](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.230](https://github.com/serde-rs/serde), [serde_core 1.0.230](https://github.com/serde-rs/serde), [serde_derive 1.0.230](https://github.com/serde-rs/serde), [serde_json 1.0.157](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.10](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
+**Used by:** [async-trait 0.1.96](https://github.com/dtolnay/async-trait), [displaydoc 0.2.7](https://github.com/yaahc/displaydoc), [itoa 1.0.19](https://github.com/dtolnay/itoa), [pin-project-internal 1.2.0](https://github.com/taiki-e/pin-project), [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite), [pin-project 1.2.0](https://github.com/taiki-e/pin-project), [proc-macro2 1.0.113](https://github.com/dtolnay/proc-macro2), [quote 1.0.47](https://github.com/dtolnay/quote), [rustversion 1.0.23](https://github.com/dtolnay/rustversion), [semver 1.0.28](https://github.com/dtolnay/semver), [serde 1.0.230](https://github.com/serde-rs/serde), [serde_core 1.0.230](https://github.com/serde-rs/serde), [serde_derive 1.0.230](https://github.com/serde-rs/serde), [serde_json 1.0.158](https://github.com/serde-rs/json), [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr), [syn 2.0.119](https://github.com/dtolnay/syn), [syn 3.0.15](https://github.com/dtolnay/syn), [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror), [thiserror 1.0.69](https://github.com/dtolnay/thiserror), [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident), [wasm-streams 0.7.1](https://github.com/MattiasBuelens/wasm-streams/), [zmij 1.0.23](https://github.com/dtolnay/zmij)
 
 
 ````text
@@ -2457,7 +2457,7 @@ SOFTWARE.
 
 ````
 
-**Used by:** [siphasher 1.0.5](https://github.com/jedisct1/rust-siphash)
+**Used by:** [siphasher 1.0.6](https://github.com/jedisct1/rust-siphash)
 
 
 ````text
