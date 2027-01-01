@@ -463,7 +463,7 @@ async fn running_configs(
   let Some(view) = answer.json::<Option<PigeonShadowView>>().await? else {
     return Ok(None);
   };
-  let before = view.shadow.target_config.to_string();
+  let before = view.shadow.target_config.into_inner();
   // The route refuses anything but an object.
   let Some(own) = own.as_object() else {
     return Ok(Some((before, Value::Null)));
@@ -475,7 +475,7 @@ async fn running_configs(
       flock.remove("firmware");
     }
   }
-  Ok(Some((before, json!(effective_config(&flock, own)))))
+  Ok(Some((before, Value::Object(effective_config(&flock, own)))))
 }
 
 /// Records a change before the router sees it, and gives the entry to close once it is answered.

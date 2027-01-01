@@ -289,8 +289,7 @@ pub fn targets_flock_image(current_target: &str, flock_layer: &Map<String, Value
 }
 
 /// The flock's image, when writing `pigeon_layer` would put it in the target and it is not there
-/// now: the write drops the pigeon's own image or its opt-out. Only then is it checked against
-/// the pigeon again.
+/// now: the write drops the pigeon's own image or its opt-out.
 pub fn returning_flock_image<'a>(
   current_target: &str,
   flock_layer: &'a Map<String, Value>,
