@@ -132,10 +132,10 @@ pub use errors::{
 // preview cannot disagree on what a device will be sent.
 pub mod flock_config;
 pub use flock_config::{
-  FLOCK_FIRMWARE_REPUSH_KEY, FLOCK_REFUSED_KEYS, FlockConfig, FlockConfigUpdateRequest,
-  FlockLayerRejection, KeySource, MAX_FLOCK_CONFIG_BYTES, PigeonShadowView, PigeonShadowViewRow,
-  effective_config, effective_text, firmware_from_flock, flock_firmware_allowed, key_sources,
-  parse_layer, validate_flock_layer,
+  FLOCK_FIRMWARE_REPUSH_KEY, FLOCK_FIRMWARE_SKIPPED, FLOCK_REFUSED_KEYS, FlockConfig,
+  FlockConfigUpdateRequest, FlockLayerRejection, KeySource, MAX_FLOCK_CONFIG_BYTES,
+  PigeonShadowView, PigeonShadowViewRow, effective_config, effective_text, firmware_from_flock,
+  flock_firmware_fits, key_sources, parse_layer, validate_flock_layer,
 };
 
 // Data items: what a sign polling `GET /device/pigeons/:pigeon_id/values` is served from its

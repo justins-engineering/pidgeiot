@@ -6,8 +6,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::{
-  FirmwareTarget, FlockConfig, JsonString, NIDD_MAX_TARGET_CONFIG_BYTES, PigeonShadow,
-  effective_text, firmware_from_flock, flock_firmware_allowed,
+  FLOCK_FIRMWARE_SKIPPED, FirmwareTarget, FlockConfig, JsonString, NIDD_MAX_TARGET_CONFIG_BYTES,
+  PigeonShadow, effective_text, flock_firmware_fits, parse_layer,
 };
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, types::Type};
@@ -88,9 +88,9 @@ pub struct FlockMember {
 
 /// The checks a flock write runs against its members, as `(status, message)`: no field pigeon,
 /// the NIDD floor when any member is a Nidd pigeon, and for a layer naming firmware
-/// (`image_board` is `Some`, holding `None` for an untagged image or no catalog row) one tagged
-/// board across the image and every member, and an image bound to no pigeon (`image_bound`),
-/// since a layer reaches every member, now and later.
+/// (`image_board` is `Some`, holding `None` for an untagged image or no catalog row) a tagged
+/// image bound to no pigeon (`image_bound`), since a layer reaches every member, now and later. A
+/// member of another board skips the image ([`decide_apply`]).
 pub fn check_flock_write(
   members: &[FlockMember],
   layer_bytes: usize,
@@ -113,12 +113,11 @@ pub fn check_flock_write(
     ));
   }
   if let Some(image_board) = image_board {
-    let boards: Vec<Option<&str>> = members.iter().map(|m| m.board.as_deref()).collect();
-    if !flock_firmware_allowed(image_board, &boards) {
+    if image_board.is_none() {
       return Err((
         400,
-        "Bad Request: flock firmware needs an image in this flock's catalog, and it and every \
-         pigeon tagged with one board",
+        "Bad Request: flock firmware needs an image in this flock's catalog that is tagged with a \
+         board",
       ));
     }
     if image_bound {
@@ -226,9 +225,12 @@ pub enum ApplyDecision {
   Drop(&'static str),
   /// The layer cannot apply here; the reason is recorded and the old layer kept.
   Refuse(&'static str),
-  /// Take the layer: store `pigeon_layer` (less any adopted keys) and, when `changed`, write
-  /// `effective` as the shadow's `target_config`.
+  /// Take the layer: store `flock_layer` (less an image this pigeon cannot take) and
+  /// `pigeon_layer` (less any adopted keys) and, when `changed`, write `effective` as the
+  /// shadow's `target_config`. `skipped` is recorded when the flock's image was left out.
   Apply {
+    flock_layer: Map<String, Value>,
+    skipped: Option<&'static str>,
     pigeon_layer: Map<String, Value>,
     effective: String,
     changed: bool,
@@ -237,13 +239,12 @@ pub enum ApplyDecision {
 
 /// Recorded as `flock_apply_error` when this pigeon's own layer is not a JSON object.
 pub const REFUSED_NOT_AN_OBJECT: &str = "this pigeon's own config is not a JSON object";
-/// Recorded when the flock's image is untagged or built for another board than this pigeon's.
-pub const REFUSED_BOARD: &str = "the flock's firmware is not built for this pigeon's board";
 /// Recorded when a Nidd pigeon's merged config would not fit one `SHADOW` frame.
 pub const REFUSED_NIDD_CAP: &str = "the merged config is too large for one NIDD downlink frame";
 
-/// Decides one apply. A pigeon layer that names its own `firmware`, or opts out with `null`, is
-/// not checked against the flock image's board: its own write ran the per-pigeon check.
+/// Decides one apply. An image for another board than this pigeon's is left out of the layer it
+/// stores, and said to be, also while its own `firmware` overrides it: dropping that key later
+/// does not bring the image in. An image already in its target is not checked again.
 pub fn decide_apply(input: ApplyInput<'_>) -> ApplyDecision {
   if is_field_pigeon(input.pigeon_id) {
     return ApplyDecision::Drop("field");
@@ -257,21 +258,34 @@ pub fn decide_apply(input: ApplyInput<'_>) -> ApplyDecision {
   for key in input.adopt {
     pigeon_layer.remove(key);
   }
-  if firmware_from_flock(input.flock_layer, &pigeon_layer)
-    && (input.firmware_board.is_none() || input.pigeon_board != input.firmware_board)
+  let mut flock_layer = input.flock_layer.clone();
+  let mut skipped = None;
+  if !flock_firmware_fits(input.firmware_board, input.pigeon_board)
+    && !targets_flock_image(input.current_target, input.flock_layer)
   {
-    return ApplyDecision::Refuse(REFUSED_BOARD);
+    skipped = flock_layer
+      .remove("firmware")
+      .filter(|image| !image.is_null())
+      .map(|_| FLOCK_FIRMWARE_SKIPPED);
   }
-  let effective = effective_text(input.flock_layer, &pigeon_layer);
+  let effective = effective_text(&flock_layer, &pigeon_layer);
   let changed = effective != input.current_target;
   if changed && input.nidd_cap.is_some_and(|cap| effective.len() > cap) {
     return ApplyDecision::Refuse(REFUSED_NIDD_CAP);
   }
   ApplyDecision::Apply {
+    flock_layer,
+    skipped,
     pigeon_layer,
     effective,
     changed,
   }
+}
+
+/// Whether `current_target` already names the image `flock_layer` does, or neither names one.
+pub fn targets_flock_image(current_target: &str, flock_layer: &Map<String, Value>) -> bool {
+  parse_layer(current_target)
+    .is_some_and(|target| target.get("firmware") == flock_layer.get("firmware"))
 }
 
 /// Set once this isolate has found the flock-config columns.
@@ -351,6 +365,7 @@ pub async fn read_flock_config(client: &Client, flock_id: &Uuid) -> Result<Optio
     members: row.get("members"),
     members_on_version: row.get("members_on_version"),
     queued: None,
+    other_board: None,
   }))
 }
 
@@ -724,7 +739,7 @@ mod tests {
   }
 
   #[test]
-  fn flock_firmware_needs_every_member_on_the_image_board() {
+  fn flock_firmware_needs_a_tagged_image_and_no_board_of_its_members() {
     let same = [
       member("p1", Some(BOARD), "Https"),
       member("p2", Some(BOARD), "Coap"),
@@ -742,11 +757,9 @@ mod tests {
       member("p1", Some(BOARD), "Https"),
       member("p2", None, "Https"),
     ];
-    assert_eq!(
-      check_flock_write(&mixed, 10, Some(Some(BOARD)), false)
-        .unwrap_err()
-        .0,
-      400
+    assert!(
+      check_flock_write(&mixed, 10, Some(Some(BOARD)), false).is_ok(),
+      "a member that cannot take the image skips it"
     );
     assert!(
       check_flock_write(&mixed, 10, None, false).is_ok(),
@@ -927,20 +940,80 @@ mod tests {
 
   #[test]
   fn flock_firmware_is_checked_against_this_pigeons_board() {
-    let flock = map(json!({"firmware": {"version": "1", "size": 1, "sha256": "a"}}));
+    let flock = map(json!({"a": 1, "firmware": {"version": "1", "size": 1, "sha256": "a"}}));
+    let without = || ApplyDecision::Apply {
+      flock_layer: map(json!({"a": 1})),
+      skipped: Some("skipped the flock's firmware, which is not built for this pigeon's board"),
+      pigeon_layer: Map::new(),
+      effective: r#"{"a":1}"#.to_string(),
+      changed: true,
+    };
     let mut other = input(&flock, json!({}), "{}");
     other.pigeon_board = Some("esp32c6_devkitc");
-    assert_eq!(decide_apply(other), ApplyDecision::Refuse(REFUSED_BOARD));
+    assert_eq!(decide_apply(other), without());
 
     let mut untagged = input(&flock, json!({}), "{}");
     untagged.pigeon_board = None;
     untagged.firmware_board = None;
-    assert_eq!(decide_apply(untagged), ApplyDecision::Refuse(REFUSED_BOARD));
+    assert_eq!(decide_apply(untagged), without());
 
-    assert!(matches!(
+    assert_eq!(
       decide_apply(input(&flock, json!({}), "{}")),
-      ApplyDecision::Apply { changed: true, .. }
-    ));
+      ApplyDecision::Apply {
+        flock_layer: flock.clone(),
+        skipped: None,
+        pigeon_layer: Map::new(),
+        effective: r#"{"a":1,"firmware":{"sha256":"a","size":1,"version":"1"}}"#.to_string(),
+        changed: true,
+      }
+    );
+  }
+
+  #[test]
+  fn an_image_already_targeted_is_not_checked_against_the_board_again() {
+    let flock = map(json!({"a": 1, "firmware": {"version": "1", "size": 1, "sha256": "a"}}));
+    let held = r#"{"firmware":{"sha256":"a","size":1,"version":"1"}}"#;
+    let mut retagged = input(&flock, json!({}), held);
+    retagged.pigeon_board = Some("esp32c6_devkitc");
+    let ApplyDecision::Apply {
+      flock_layer,
+      skipped,
+      ..
+    } = decide_apply(retagged)
+    else {
+      panic!("not applied");
+    };
+    assert_eq!(flock_layer, flock);
+    assert_eq!(skipped, None);
+
+    let bare = map(json!({"a": 1}));
+    let mut none = input(&bare, json!({}), "{}");
+    none.pigeon_board = None;
+    let ApplyDecision::Apply { skipped, .. } = decide_apply(none) else {
+      panic!("not applied");
+    };
+    assert_eq!(skipped, None, "no image to skip");
+  }
+
+  #[test]
+  fn an_overridden_image_for_another_board_is_said_to_be_left_out() {
+    let flock = map(json!({"firmware": {"version": "1", "size": 1, "sha256": "a"}}));
+    let own = json!({"firmware": {"version": "0", "size": 1, "sha256": "b"}});
+    let mut other = input(&flock, own, "{}");
+    other.pigeon_board = Some("esp32c6_devkitc");
+    let ApplyDecision::Apply {
+      flock_layer,
+      skipped,
+      ..
+    } = decide_apply(other)
+    else {
+      panic!("not applied");
+    };
+    assert_eq!(flock_layer, Map::new());
+    assert_eq!(
+      skipped,
+      Some("skipped the flock's firmware, which is not built for this pigeon's board")
+    );
   }
 
   #[test]

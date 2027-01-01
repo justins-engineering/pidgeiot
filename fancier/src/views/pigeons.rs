@@ -312,7 +312,7 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
                             flock_id,
                             pigeon_id: id.clone(),
                         },
-                        class: "btn btn-ghost btn-xs text-base-content/50",
+                        class: "btn btn-ghost btn-xs text-base-content/50 whitespace-nowrap",
                         "View →"
                       }
                     }

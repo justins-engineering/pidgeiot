@@ -168,7 +168,8 @@ fn a_friend_does_not_take_a_pigeon_into_their_own_flock(
   gone.expect_status(200);
 }
 
-/// The new flock hands out an image built for another board, which could stop this device.
+/// The new flock hands out an image built for another board, which could stop this device, so the
+/// pigeon moves without it.
 #[rstest]
 #[case::another_board(Some("garden_light/esp32c6"))]
 #[case::no_board(None)]
@@ -185,7 +186,18 @@ fn a_pigeon_does_not_move_under_an_image_for_another_board(
   team.owner.configure_flock(&to, 0, &config);
   let pigeon = new_pigeon_for(&team.owner, &from, "Porch light", board);
 
-  refuses(&team.owner, (&team.owner, &pigeon), &to, 409);
+  let reply = move_to(&team.owner, &pigeon, &to);
+
+  assert_eq!(reply.status, 200);
+  let pigeons =
+    |flock: &str| team.owner.listed(flock).expect("the flock is listed")["pigeon_ids"].clone();
+  assert_eq!(pigeons(&to), json!([pigeon.id]));
+  assert_eq!(pigeons(&from), json!([]));
+  assert_eq!(pigeon.target(), json!({}));
+  assert_eq!(pigeon.download().0, 404);
+  let shadow = team.owner.shadow_of(&pigeon);
+  assert_eq!(inside(&shadow["flock_config"]), json!({}));
+  assert!(shadow["flock_apply_error"].is_string());
 
   let fits = new_pigeon_for(&team.owner, &from, "Garden light", Some(BOARD));
   move_to(&team.owner, &fits, &to).expect_status(200);

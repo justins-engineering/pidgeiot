@@ -1477,8 +1477,9 @@ and it needs no reboot or re-provisioning. What changes is which flock lists it,
 which flock-scoped alerts and [config layer](#flock-config) apply to it. An organization's flocks
 share one firmware catalog, so only a move between personal flocks changes that too. The
 destination's layer is installed in the same step, so the device sees at most one new
-`target_version`; a layer that cannot apply to this pigeon (its firmware is for another board, or
-a `Nidd` pigeon's merged config is over one frame) refuses the move with `409`, nothing written.
+`target_version`. A `firmware` image for another board is left out, as it is
+[on any flock write](#flock-config). A layer that cannot apply to this pigeon (a `Nidd` pigeon's
+merged config is over one frame) refuses the move with `409`, nothing written.
 The Durable Object is written first and the Postgres mirror synced best-effort after, per the
 usual convention.
 
@@ -1753,9 +1754,9 @@ device-side Zephyr firmware, where a minimal wire size matters.)
 
 `target_config` is the effective config the device is sent. Beside it, `capsules::PigeonShadowView`
 adds the two [config layers](#flock-config) it is merged from: `pigeon_config`, this pigeon's own
-layer with its `null` removals kept, `flock_config`, the flock layer this pigeon last took,
-`flock_version`, that layer's version, and `flock_apply_error`, present only while the newest flock
-layer could not apply here. The device routes answer the bare shadow without them.
+layer with its `null` removals kept, `flock_config`, the flock layer this pigeon last took (less a
+`firmware` image it cannot take), `flock_version`, that layer's version, and `flock_apply_error`,
+present only while the newest flock layer could not apply here, or applied without its image. The device routes answer the bare shadow without them.
 
 #### `PUT /pigeons/:pigeon_id/shadow`
 
@@ -1875,7 +1876,9 @@ the commit, which a deploy does to every object: the write answers `500`, and th
 the image until the pigeon's next mirror write. `500` when this pigeon has no shadow row in
 Postgres: nothing is assigned, since a delete could not see the target. `503` "this image is
 being changed; try again" when another write of the image, such as a bind putting its bytes
-again, held its catalog lock past a two-second wait: nothing is assigned.
+again, held its catalog lock past a two-second wait: nothing is assigned. A write that drops this
+pigeon's own `firmware` key and so goes back to the flock's image takes the same lock and answers
+the same `500` and `503`; where the image would be a `400` or `409`, it is skipped instead.
 
 #### `GET /flocks/:flock_id/shadow/versions`
 
@@ -2165,8 +2168,23 @@ A flock write reaches its members through a queue, one message per pigeon, retri
 Each pigeon's Durable Object takes a message only when it names the pigeon's current flock and a
 newer `config_version` than the one it holds, so retries and out-of-order delivery are harmless.
 A member that cannot take the layer keeps the one it had and records why in `flock_apply_error`:
-its own config is not a JSON object, the flock's `firmware` is not built for its board, or (a
-`Nidd` pigeon) the merged config is over what one downlink frame carries. Writing the same layer
+its own config is not a JSON object, or (a `Nidd` pigeon) the merged config is over what one
+downlink frame carries.
+
+A flock's `firmware` applies only to the pigeons tagged with the image's board. Any other member
+takes the rest of the layer, leaves the image out of its `flock_config`, and says so in
+`flock_apply_error`; what it runs does not change. The board is checked when the image a pigeon
+targets changes:
+
+- A pigeon that already targets the image keeps it if it is tagged with another board later, even
+  when it then drops an own `firmware` key that names the same image.
+- A pigeon that took the flock's image, then set another image or `null` of its own, goes back to
+  the flock's when it drops that key, if it is tagged with the image's board then. Otherwise it
+  skips it.
+- A pigeon that skipped the image takes it with the flock's next write or resync once it is tagged
+  with the image's board. Dropping an own `firmware` key before that does not bring it.
+
+Writing the same layer
 again is a **resync**: it moves `config_version` and re-sends to every member, and members already
 on it compute the same text and see no new `target_version`.
 
@@ -2217,7 +2235,8 @@ Replaces the flock layer and sends it to every member. Body: `capsules::FlockCon
 layer. `adopt` names keys of the new layer to delete from every member's pigeon layer in the same
 apply, so those members take the flock's value. `config_version` is the version the layer was
 edited from, as the `GET` or the last write answered it. Answers `capsules::FlockConfig` with
-`queued`, the messages sent, and `members_on_version` at `0`: build the dashboard's state from this
+`queued`, the messages sent, `other_board`, the members not tagged with the board of the layer's
+`firmware` (absent when it names none), and `members_on_version` at `0`: build the dashboard's state from this
 answer, not from a re-read, which can answer the previous layer for about a minute.
 
 ```sh
@@ -2239,9 +2258,8 @@ Refused with nothing written:
   including one that pins its own `firmware` or opts out with `"firmware": null`: each such
   member's FOTA attempt budget reopens on its own image, and each `Nidd` member gets a downlink.
 - `400` for a `firmware` key unless the image is in this flock's catalog (an image deleted a
-  moment ago is not) and it and **every** member are tagged with one board, the same fail-closed
-  rule as a pigeon's own assignment. A flock that mixes boards assigns firmware
-  per pigeon. A pigeon opts out of the flock's image with `"firmware": null` in its layer, or pins
+  moment ago is not) and tagged with a board. Members tagged with another board, or none, skip the
+  image. A pigeon opts out of the flock's image with `"firmware": null` in its layer, or pins
   another with its own `firmware` key, which is how to canary a rollout.
 - `409` when the flock holds a production sign's pigeon.
 - `409` for a `firmware` key naming an image bound to one pigeon. Give it to that pigeon in its

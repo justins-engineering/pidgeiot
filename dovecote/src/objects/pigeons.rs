@@ -1,7 +1,7 @@
 use crate::helpers::ValuesFormat;
 use crate::helpers::flock_config::{
   ApplyDecision, ApplyInput, FlockApplyAnswer, FlockConfigApply, FlockMoveAnswer, decide_apply,
-  is_field_pigeon,
+  is_field_pigeon, targets_flock_image,
 };
 use crate::helpers::nidd::{
   NIDD_CLAIM_KEY_BYTES, NIDD_FOTA_CHUNK_BYTES, NIDD_FOTA_READ_LIMIT, NIDD_FOTA_SHA_CHARS,
@@ -20,13 +20,13 @@ use crate::objects::{device_token, mint_device_credential, mint_device_psk, veri
 use crate::queue::TelemetryMessage;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsules::{
-  CoapConfig, Connector, FirmwareTarget, HttpsConfig, MAX_FIRMWARE_BYTES, MAX_LOG_CHUNK_BYTES,
-  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, OrgAccess,
-  OrgRole, Pigeon, PigeonAcl, PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail,
-  PigeonHolder, PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow,
+  CoapConfig, Connector, FLOCK_FIRMWARE_SKIPPED, FirmwareTarget, HttpsConfig, MAX_FIRMWARE_BYTES,
+  MAX_LOG_CHUNK_BYTES, MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES,
+  NiddConfig, OrgAccess, OrgRole, Pigeon, PigeonAcl, PigeonAclUpdateRequest, PigeonCreateRequest,
+  PigeonDetail, PigeonHolder, PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow,
   PigeonShadowReportRequest, PigeonShadowRow, PigeonShadowUpdateRequest, PigeonShadowView,
   PigeonShadowViewRow, PigeonSuspensionRequest, PigeonUpdateRequest, TelemetryEndpoint,
-  parse_layer, unwrap_or_return_response,
+  firmware_from_flock, parse_layer, unwrap_or_return_response,
 };
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -3166,11 +3166,17 @@ struct PigeonBoardFlockRow {
 /// returned transaction, with the image already in the Postgres mirror a
 /// delete or bind reads (`helpers::hold_assignment`): the caller writes the
 /// target and commits, or drops the transaction to undo the mirror write.
+///
+/// The inner `Err` is the image refused, as `(status, message)`; the outer one
+/// answers a check that could not run.
 async fn check_firmware_board_compat<'c>(
   pigeons: &Pigeons,
   client: &'c mut tokio_postgres::Client,
   firmware_value: &serde_json::Value,
-) -> Result<tokio_postgres::Transaction<'c>, Result<Response, worker::Error>> {
+) -> Result<
+  std::result::Result<tokio_postgres::Transaction<'c>, (u16, &'static str)>,
+  Result<Response, worker::Error>,
+> {
   let target = match serde_json::from_value::<FirmwareTarget>(firmware_value.clone()) {
     Ok(t) => t,
     Err(e) => {
@@ -3210,7 +3216,7 @@ async fn check_firmware_board_compat<'c>(
   )
   .await
   {
-    Ok(Ok(tx)) => Ok(tx),
+    Ok(Ok(tx)) => Ok(Ok(tx)),
     Ok(Err((status, message))) => {
       console_error!(
         "Shadow UPDATE: REJECTED firmware assignment for pigeon {pigeon_id} -- pigeon \
@@ -3218,7 +3224,7 @@ async fn check_firmware_board_compat<'c>(
         pigeon_row.board,
         target.sha256
       );
-      Err(Response::error(message, status))
+      Ok(Err((status, message)))
     }
     Err(e) => {
       console_error!("Shadow UPDATE: firmware catalog check failed: {e}");
@@ -3258,13 +3264,21 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
     return Response::error(capsules::NUL_REFUSED, 400);
   }
 
-  // Only when this pigeon's own layer names an image: a `null` opts out of the flock's, and a
-  // flock's image was checked against every member when the flock wrote it. The image's catalog
-  // lock is held from the check to the commit after this pigeon's own write, so a delete or bind
-  // of the image cannot land between them.
-  let firmware_value = pigeon_layer.get("firmware").filter(|v| !v.is_null());
+  // Only when the write brings in an image: this pigeon's own, or the flock's once nothing of its
+  // own overrides it, since the pigeon can have changed boards after it took that layer. The
+  // image's catalog lock is held from the check to the commit after this pigeon's own write, so a
+  // delete or bind of the image cannot land between them.
+  let own_image = pigeon_layer.get("firmware").filter(|v| !v.is_null());
+  let flock_image = match returning_flock_image(pigeons, pigeon_layer) {
+    Ok(image) => image,
+    Err(e) => {
+      console_error!("Shadow UPDATE: layers READ error: {e}");
+      return Response::error("Internal Server Error", 500);
+    }
+  };
+  let image = own_image.or(flock_image.as_ref());
   let mut client = None;
-  if firmware_value.is_some() {
+  if image.is_some() {
     match crate::helpers::get_db_client(&pigeons.env).await {
       Ok(opened) => client = Some(opened),
       Err(e) => {
@@ -3273,10 +3287,18 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
       }
     }
   }
-  let held = match (client.as_mut(), firmware_value) {
-    (Some(client), Some(firmware_value)) => Some(unwrap_or_return_response!(
-      check_firmware_board_compat(pigeons, client, firmware_value).await
-    )),
+  let mut unfit = None;
+  let held = match (client.as_mut(), image) {
+    (Some(client), Some(image)) => {
+      match unwrap_or_return_response!(check_firmware_board_compat(pigeons, client, image).await) {
+        Ok(held) => Some(held),
+        Err((status, _)) if own_image.is_none() && status < 500 => {
+          unfit = Some(image);
+          None
+        }
+        Err((status, message)) => return Response::error(message, status),
+      }
+    }
     _ => None,
   };
 
@@ -3288,6 +3310,7 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
     pigeons,
     &body.target_config,
     pigeon_layer,
+    unfit,
     may_send_firmware,
   ) {
     Ok(nidd) => nidd,
@@ -3337,13 +3360,32 @@ fn changes_firmware(
     .any(|key| stored.get(*key) != written.get(*key))
 }
 
+/// The flock's image, when writing `pigeon_layer` would put it in the target and it is not there
+/// now: the write drops the pigeon's own image or its opt-out.
+fn returning_flock_image(
+  pigeons: &Pigeons,
+  pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<serde_json::Value>> {
+  let mut flock_layer = read_layers(&pigeons.sql)?.flock_layer();
+  if !firmware_from_flock(&flock_layer, pigeon_layer) {
+    return Ok(None);
+  }
+  let target = read_shadow(pigeons)?.target_config.to_string();
+  if targets_flock_image(&target, &flock_layer) {
+    return Ok(None);
+  }
+  Ok(flock_layer.remove("firmware"))
+}
+
 /// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and
-/// answers the pigeon's NIDD identity for the push. `Err` is the response for a write refused or
-/// failed before the target changed.
+/// answers the pigeon's NIDD identity for the push. `unfit` is a flock image this pigeon cannot
+/// take, which leaves its stored flock layer. `Err` is the response for a write refused or failed
+/// before the target changed.
 fn write_own_layer(
   pigeons: &Pigeons,
   target_config: &serde_json::Value,
   pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+  unfit: Option<&serde_json::Value>,
   may_send_firmware: bool,
 ) -> std::result::Result<Option<NiddIdentity>, Result<Response>> {
   let layers = match read_layers(&pigeons.sql) {
@@ -3360,7 +3402,13 @@ fn write_own_layer(
       403,
     ));
   }
-  let effective = capsules::effective_text(&layers.flock_layer(), pigeon_layer);
+  let mut flock_layer = layers.flock_layer();
+  // A flock write that landed during the check brought another image, checked on its own.
+  let skips = unfit.is_some() && flock_layer.get("firmware") == unfit;
+  if skips {
+    flock_layer.remove("firmware");
+  }
+  let effective = capsules::effective_text(&flock_layer, pigeon_layer);
 
   // One downlink frame carries the whole target, so a config the device could never receive
   // must not become its target.
@@ -3384,7 +3432,16 @@ fn write_own_layer(
     }
   }
 
-  if let Err(e) = write_pigeon_layer(&pigeons.sql, &target_config.to_string()) {
+  let pigeon_text = target_config.to_string();
+  let written = if skips {
+    let flock_text = serde_json::Value::Object(flock_layer).to_string();
+    let version = layers.flock_version.unwrap_or(0);
+    write_taken_layers(&pigeons.sql, &pigeon_text, &flock_text, version)
+      .and_then(|()| write_apply_error(&pigeons.sql, FLOCK_FIRMWARE_SKIPPED))
+  } else {
+    write_pigeon_layer(&pigeons.sql, &pigeon_text)
+  };
+  if let Err(e) = written {
     console_error!("Shadow UPDATE: pigeon layer WRITE error: {e}");
     return Err(Response::error("Internal Server Error", 500));
   }
@@ -3549,7 +3606,7 @@ fn apply_flock_layer(
     current_target: &current,
   });
 
-  let (pigeon_layer, effective, changed) = match decision {
+  let (taken_layer, skipped, pigeon_layer, effective, changed) = match decision {
     ApplyDecision::Drop(outcome) => return Ok(FlockApplied::Dropped(outcome)),
     ApplyDecision::Refuse(reason) => {
       // A refused move writes nothing at all; the route answers the reason instead.
@@ -3559,10 +3616,12 @@ fn apply_flock_layer(
       return Ok(FlockApplied::Refused(reason));
     }
     ApplyDecision::Apply {
+      flock_layer,
+      skipped,
       pigeon_layer,
       effective,
       changed,
-    } => (pigeon_layer, effective, changed),
+    } => (flock_layer, skipped, pigeon_layer, effective, changed),
   };
 
   // The version taken is recorded last: a failure before it leaves the message newer than the
@@ -3582,9 +3641,12 @@ fn apply_flock_layer(
   write_taken_layers(
     &pigeons.sql,
     &serde_json::Value::Object(pigeon_layer).to_string(),
-    &apply.config_json,
+    &serde_json::Value::Object(taken_layer).to_string(),
     apply.flock_version,
   )?;
+  if let Some(reason) = skipped {
+    write_apply_error(&pigeons.sql, reason)?;
+  }
 
   let view = read_shadow_view(pigeons)?;
   if changed {
