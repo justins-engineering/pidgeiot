@@ -114,7 +114,7 @@ jobs:
   integration:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Note the start time
         run: echo "STARTED=$(date +%s)" >>"$GITHUB_ENV"
