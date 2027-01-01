@@ -242,6 +242,7 @@ pub use turnstile::TurnstileVerdict;
 pub use turnstile::verify_turnstile;
 
 mod feedback;
+pub use feedback::feedback_full;
 pub use feedback::send_feedback_email;
 
 mod errors;

@@ -34,6 +34,12 @@ pub async fn send(req: &FeedbackRequest) -> Result<(), String> {
         // The limit is per address, so another person on the same network can use it up.
         429 => "A lot of feedback just came from your network. Please wait a minute and try again."
           .to_string(),
+        // The hour's cap across every sender.
+        503 => {
+          "We can't take more feedback right now. Please try again in an hour, or write to us \
+                on the contact page."
+            .to_string()
+        }
         _ => format!(
           "Something went wrong on our end (HTTP {status}). Please try again in a few minutes."
         ),
