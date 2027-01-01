@@ -77,3 +77,22 @@ pub fn activity_label(action: &str) -> Option<&'static str> {
     _ => return None,
   })
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_deletion_reads_differently_from_an_edit() {
+    for (deleted, edited) in [
+      ("pigeon_deleted", "pigeon_updated"),
+      ("alert_deleted", "alert_updated"),
+      ("flock_deleted", "flock_config"),
+      ("dashboard_deleted", "dashboard_updated"),
+      ("organization_deleted", "organization_updated"),
+      ("member_removed", "member_role"),
+    ] {
+      assert_ne!(activity_label(deleted), activity_label(edited), "{deleted}");
+    }
+  }
+}
