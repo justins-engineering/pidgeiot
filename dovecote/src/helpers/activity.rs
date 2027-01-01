@@ -186,12 +186,22 @@ fn change_of<'a>(method: &Method, path: &'a str) -> Option<Change<'a>> {
   })
 }
 
-/// Whether the entry reads the request's body: not where it is an image or a build's strings.
+/// Whether the entry takes anything from the request's body, which can be a whole image.
 fn reads_body(method: &Method, action: &str) -> bool {
   *method != Method::Delete
     && !matches!(
       action,
-      "firmware_uploaded" | "log_dictionary" | "pigeon_credentials"
+      "alert_updated"
+        | "billing_details"
+        | "dashboard_updated"
+        | "firmware_bound"
+        | "firmware_uploaded"
+        | "log_dictionary"
+        | "organization_updated"
+        | "pigeon_credentials"
+        | "rule_deployed"
+        | "rule_saved"
+        | "rule_updated"
     )
 }
 
@@ -963,6 +973,25 @@ mod tests {
     assert!(!reads_body(&Method::Delete, "pigeon_deleted"));
     assert!(!reads_body(&Method::Post, "firmware_uploaded"));
     assert!(!reads_body(&Method::Put, "log_dictionary"));
+  }
+
+  #[test]
+  fn a_body_the_entry_takes_nothing_from_is_not_read() {
+    for action in [
+      "alert_updated",
+      "billing_details",
+      "dashboard_updated",
+      "firmware_bound",
+      "organization_updated",
+      "rule_deployed",
+      "rule_saved",
+      "rule_updated",
+    ] {
+      assert!(!reads_body(&Method::Put, action), "{action}");
+    }
+    for action in ["dashboard_created", "flock_transferred", "invite_accepted"] {
+      assert!(reads_body(&Method::Post, action), "{action}");
+    }
   }
 
   #[test]
