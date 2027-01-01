@@ -249,7 +249,7 @@ its time and its three slowest tests.
 |---|---|
 | The commit hook on warm code | 30 seconds |
 | `scripts/test unit` | 2 minutes |
-| `scripts/test integration` | 10 minutes |
+| `scripts/test integration` | 15 minutes |
 | `scripts/test system` | 20 minutes |
 | `scripts/deploy-check` | 5 minutes |
 | The whole CI run | 20 minutes |
