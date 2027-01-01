@@ -7,15 +7,14 @@ memberships, invitations, consent rows, saved dashboard state, error
 reports and usage rows -- and, worse, every one of that account's pigeons
 keeps a live Durable Object that no route can ever reach again, because
 `DELETE /pigeons/:id` is the only thing that empties one and it needs a
-session for an identity on that pigeon's own access list. An organization's
-activity record keeps its entries, and the account's id in them, but not
-the account's address.
+session for an identity on that pigeon's own access list.
 
 So the order is forced and this script exists to hold it: inventory first,
 then delete through the product's own routes as the account, then sweep
 what no route reaches, then prove by direct psql that nothing is left, and
 only then the identity -- proving it afterwards would report the problem
-one step too late to fix.
+one step too late to fix. The sweep leaves an organization's activity
+entries and the account's id in them, without its address.
 
   scripts/purge-identities.py --env dev --identities ids.txt
   scripts/purge-identities.py --env both --candidates-from identities.json
@@ -33,10 +32,10 @@ argv. Recovery links reach the remote shell in a file it writes itself, so
 no token lands in either machine's argv. No connection string, cookie or
 token is printed or logged.
 
-Every table it reads must exist, except the rule tables and
-organization_activity, which are passed over where their migration has not
-run: apply infra/migrations/2026-11-07-dashboards.sql to a database before
-the first run against it.
+Every table it reads must exist: apply
+infra/migrations/2026-11-07-dashboards.sql to a database before the first
+run against it. The rule tables and organization_activity are passed over
+where their migration has not run.
 
 Docs: docs/infra/account-deletion.md is the procedure this implements and
 the DPA's Annex II G.3 refers to.
