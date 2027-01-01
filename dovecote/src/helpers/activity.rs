@@ -506,21 +506,7 @@ pub async fn open_activity(
     return Err(Response::error("Unauthorized", 401).unwrap());
   };
 
-  let body = if reads_body(&method, change.action) {
-    read_copy(req).await
-  } else {
-    Value::Null
-  };
-  let opened = open_entry(
-    req,
-    env,
-    change,
-    &auth.user_id,
-    auth.email.as_deref(),
-    &body,
-  )
-  .await;
-  match opened {
+  match open_entry(req, env, change, &auth.user_id, auth.email.as_deref()).await {
     Ok(Opened::Entry(id)) => Ok(Some(id)),
     Ok(Opened::Outsider) if change.sensitive => {
       Err(Response::error("Forbidden: You do not belong to this organization", 403).unwrap())
@@ -545,11 +531,9 @@ pub async fn open_activity(
 
 /// The body as JSON, off a copy that leaves the route its own. Null when it is not JSON, which
 /// the route answers.
-async fn read_copy(req: &Request) -> Value {
-  let Ok(mut copy) = req.clone() else {
-    return Value::Null;
-  };
-  copy.json().await.unwrap_or_default()
+async fn read_copy(req: &Request) -> Result<Value> {
+  let mut copy = req.clone()?;
+  Ok(copy.json().await.unwrap_or_default())
 }
 
 enum Opened {
@@ -564,19 +548,23 @@ async fn open_entry(
   change: Change<'_>,
   user_id: &str,
   email: Option<&str>,
-  body: &Value,
 ) -> Result<Opened> {
+  let body = if reads_body(&req.method(), change.action) {
+    read_copy(req).await?
+  } else {
+    Value::Null
+  };
   let user = Uuid::parse_str(user_id).map_err(|e| Error::RustError(e.to_string()))?;
   let client = get_db_client(env).await?;
   ensure_activity_table(&client).await?;
-  let Some(found) = find(&client, &user, change.target, body).await? else {
+  let Some(found) = find(&client, &user, change.target, &body).await? else {
     return Ok(Opened::NoOrganization);
   };
   if !found.belongs {
     return Ok(Opened::Outsider);
   }
 
-  let made = made_subject(change.action, body, &req.url()?);
+  let made = made_subject(change.action, &body, &req.url()?);
   let subject_id = match change.target {
     _ if made.is_some() => None,
     Target::Pigeon(id)
@@ -604,7 +592,7 @@ async fn open_entry(
         detail_of(action, &json!({ "target_config": after }), Some(&before))
       })
     }
-    _ => detail_of(change.action, body, found.before.as_deref()),
+    _ => detail_of(change.action, &body, found.before.as_deref()),
   };
   let detail = capped(detail);
   let row = client
