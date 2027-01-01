@@ -456,7 +456,7 @@ CREATE TABLE IF NOT EXISTS contact_submissions (
 CREATE TABLE IF NOT EXISTS organization_members (
   org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
   user_id UUID NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
   -- Denormalized at join time (same convention as flocks.owner_email) so
   -- the dashboard can show who a member is without a Kratos admin-API call
   -- from the edge.
@@ -476,7 +476,7 @@ CREATE TABLE IF NOT EXISTS organization_invites (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
   token_hash TEXT NOT NULL UNIQUE,
   expires_at TIMESTAMPTZ NOT NULL,
   created_by UUID NOT NULL,

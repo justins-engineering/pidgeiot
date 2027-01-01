@@ -206,7 +206,7 @@ fn numeric_keys_from_history(points: &[TelemetryHistoryPoint]) -> Vec<String> {
 }
 
 #[component]
-pub fn PigeonAlerts(pigeon_id: String) -> Element {
+pub fn PigeonAlerts(pigeon_id: String, can_change: bool) -> Element {
   let mut available_keys: Signal<Vec<String>> = use_signal(Vec::new);
 
   {
@@ -226,12 +226,13 @@ pub fn PigeonAlerts(pigeon_id: String) -> Element {
     AlertsSection {
       scope: AlertScope::Pigeon(pigeon_id),
       available_keys: available_keys(),
+      can_change,
     }
   }
 }
 
 #[component]
-pub fn FlockAlerts(flock_id: Uuid) -> Element {
+pub fn FlockAlerts(flock_id: Uuid, can_change: bool) -> Element {
   let mut available_keys: Signal<Vec<String>> = use_signal(Vec::new);
 
   use_resource(move || async move {
@@ -247,12 +248,13 @@ pub fn FlockAlerts(flock_id: Uuid) -> Element {
     AlertsSection {
       scope: AlertScope::Flock(flock_id),
       available_keys: available_keys(),
+      can_change,
     }
   }
 }
 
 #[component]
-fn AlertsSection(scope: AlertScope, available_keys: Vec<String>) -> Element {
+fn AlertsSection(scope: AlertScope, available_keys: Vec<String>, can_change: bool) -> Element {
   let local = use_context::<LocalSession>();
   let mut show_add = use_signal(|| false);
   let mut editing: Signal<Option<AlertDefinition>> = use_signal(|| None);
@@ -276,17 +278,23 @@ fn AlertsSection(scope: AlertScope, available_keys: Vec<String>) -> Element {
           Icon { width: 22, height: 22, icon: LdBellRing }
           h2 { class: "text-3xl font-bold", "Alerts" }
         }
-        button {
-          class: "btn btn-secondary",
-          onclick: move |_| show_add.set(true),
-          Icon { width: 16, height: 16, icon: LdPlus }
-          "Add Alert"
+        if can_change {
+          button {
+            class: "btn btn-secondary",
+            onclick: move |_| show_add.set(true),
+            Icon { width: 16, height: 16, icon: LdPlus }
+            "Add Alert"
+          }
         }
       }
 
       if alerts.is_empty() {
         p { class: "text-sm text-base-content/50 italic md:px-4",
-          "No alerts yet. Add one to get notified on telemetry thresholds or device state."
+          if can_change {
+            "No alerts yet. Add one to get notified on telemetry thresholds or device state."
+          } else {
+            "No alerts yet."
+          }
         }
       } else {
         div { class: "overflow-x-auto rounded-box border border-base-content/10",
@@ -297,7 +305,9 @@ fn AlertsSection(scope: AlertScope, available_keys: Vec<String>) -> Element {
                 th { "Condition" }
                 th { "Severity" }
                 th { "Enabled" }
-                th { class: "text-right", "Actions" }
+                if can_change {
+                  th { class: "text-right", "Actions" }
+                }
               }
             }
             tbody { class: "max-sm:block max-sm:divide-y max-sm:divide-base-content/10",
@@ -305,6 +315,7 @@ fn AlertsSection(scope: AlertScope, available_keys: Vec<String>) -> Element {
                 AlertRow {
                   key: "{alert.id}",
                   alert: alert.clone(),
+                  can_change,
                   on_edit: move |a| editing.set(Some(a)),
                   on_delete: move |a| deleting.set(Some(a)),
                 }
@@ -348,6 +359,7 @@ fn AlertsSection(scope: AlertScope, available_keys: Vec<String>) -> Element {
 #[component]
 fn AlertRow(
   alert: AlertDefinition,
+  can_change: bool,
   on_edit: EventHandler<AlertDefinition>,
   on_delete: EventHandler<AlertDefinition>,
 ) -> Element {
@@ -366,8 +378,11 @@ fn AlertRow(
       td {
         class: "font-mono text-xs text-base-content/80 max-sm:basis-full max-sm:order-1 max-sm:border-b-0 max-sm:p-0",
         div { "{condition_summary(&alert.condition)}" }
-        div { class: "font-sans text-base-content/60",
-          "notifies {recipient_summary(&alert.channel)}"
+        // A viewer is not told whom an alert mails, and an empty list would read as nobody.
+        if can_change {
+          div { class: "font-sans text-base-content/60",
+            "notifies {recipient_summary(&alert.channel)}"
+          }
         }
         if let Some(notes) = alert.notes.as_deref() {
           div { class: "font-sans text-base-content/70 mt-1 whitespace-pre-line", "{notes}" }
@@ -384,7 +399,7 @@ fn AlertRow(
           r#type: "checkbox",
           class: "toggle toggle-sm toggle-success",
           checked: enabled,
-          disabled: is_toggling(),
+          disabled: is_toggling() || !can_change,
           onchange: move |evt: Event<FormData>| {
               let checked = evt.checked();
               async move {
@@ -399,25 +414,27 @@ fn AlertRow(
           },
         }
       }
-      td { class: "text-right max-sm:basis-full max-sm:order-2 max-sm:border-b-0 max-sm:p-0",
-        div { class: "flex justify-end gap-1",
-          button {
-            class: "btn btn-ghost btn-xs",
-            title: "Edit",
-            onclick: {
-                let alert = alert.clone();
-                move |_| on_edit.call(alert.clone())
-            },
-            Icon { width: 14, height: 14, icon: LdPencil }
-          }
-          button {
-            class: "btn btn-ghost btn-xs text-error",
-            title: "Delete",
-            onclick: {
-                let alert = alert.clone();
-                move |_| on_delete.call(alert.clone())
-            },
-            Icon { width: 14, height: 14, icon: LdTrash }
+      if can_change {
+        td { class: "text-right max-sm:basis-full max-sm:order-2 max-sm:border-b-0 max-sm:p-0",
+          div { class: "flex justify-end gap-1",
+            button {
+              class: "btn btn-ghost btn-xs",
+              title: "Edit",
+              onclick: {
+                  let alert = alert.clone();
+                  move |_| on_edit.call(alert.clone())
+              },
+              Icon { width: 14, height: 14, icon: LdPencil }
+            }
+            button {
+              class: "btn btn-ghost btn-xs text-error",
+              title: "Delete",
+              onclick: {
+                  let alert = alert.clone();
+                  move |_| on_delete.call(alert.clone())
+              },
+              Icon { width: 14, height: 14, icon: LdTrash }
+            }
           }
         }
       }

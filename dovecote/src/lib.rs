@@ -30,19 +30,19 @@ use crate::helpers::{
   OrgBillingState, PigeonAccess, Principal, SEEN_HEADER, STRIPE_WEBHOOK_SECRET,
   StripeCheckoutSessionRow, StripeInvoiceFailureRow, StripeWebhookEvent, TelemetryHistoryPage,
   TurnstileVerdict, WebhookAction, WebhookClaim, accept_invite, allowed_alert_recipients,
-  apply_subscription, attach_stripe_customer, authenticate_browser, backfill_owner_email,
-  bill_values_poll, build_invite_url, canonical_timezone, change_member_role, check_device_cap,
-  check_flock_alert_cap, check_ingest_fuse, check_org_cap, check_pigeon_alert_cap,
-  check_pigeon_authz, check_seat_cap, claim_webhook_event, constant_time_eq, copy_name,
-  count_billable_messages, create_checkout_session, create_customer, create_dashboard,
-  create_flock_alert, create_invite, create_organization, create_pigeon_alert,
+  apply_subscription, attach_stripe_customer, authenticate_browser, authorize_alert,
+  backfill_owner_email, bill_values_poll, build_invite_url, canonical_timezone, change_member_role,
+  check_device_cap, check_flock_alert_cap, check_ingest_fuse, check_org_cap,
+  check_pigeon_alert_cap, check_pigeon_authz, check_seat_cap, claim_webhook_event,
+  constant_time_eq, copy_name, count_billable_messages, create_checkout_session, create_customer,
+  create_dashboard, create_flock_alert, create_invite, create_organization, create_pigeon_alert,
   create_portal_session, create_user_flock, dashboard_access, delete_alert_definition,
   delete_dashboard, delete_dashboard_state, delete_flock_if_empty, delete_log_dictionary,
   delete_org_guarded, delete_pigeon_pg_db, device_surface_limit, ensure_billing_tables,
   ensure_billing_usage_tables, ensure_business_details_columns, erase_user_error_reports,
   fan_out_to_pigeons, fetch_subscription, flock_shadow_versions, get_db_client,
   get_flock_with_pigeons, get_hyperdrive_conn, get_organization, get_user_flocks,
-  grant_org_acl_via_do, ingest_error_report, insert_pigeon_pg_db, is_alert_owner,
+  grant_org_acl_via_do, hide_alert_recipients, ingest_error_report, insert_pigeon_pg_db,
   is_allowed_coap_service_ip, is_allowed_thingspace_ip, is_demo_pigeon, is_local_dev,
   list_dashboards, list_demo_pigeon_alerts, list_flock_alert_state, list_flock_alerts,
   list_flock_firmware, list_org_invites, list_org_members, list_pigeon_alert_state,
@@ -75,11 +75,12 @@ use capsules::{
   MAX_TELEMETRY_BATCH_PIGEONS, NUL_REFUSED, OrgAccess, OrgRole, OrganizationBusinessDetailsRequest,
   OrganizationCreateRequest, OrganizationDetail, OrganizationInviteAcceptRequest,
   OrganizationInviteCreateRequest, OrganizationInviteCreated, OrganizationMemberRoleUpdateRequest,
-  OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail, PigeonFlockUpdateRequest,
-  PigeonLatestTelemetry, PigeonShadow, PigeonShadowView, PigeonSuspensionRequest,
-  PigeonTelemetryBatchRequest, TELEMETRY_HISTORY_TRUNCATED_HEADER, TERMS_VERSION,
-  TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery, TelemetryReportBody, holds_nul,
-  json_holds_nul, normalize_dashboard_name, tax_id_log_label, valid_scope_key,
+  OrganizationNotice, OrganizationUpdateRequest, Pigeon, PigeonAcl, PigeonDetail,
+  PigeonFlockUpdateRequest, PigeonLatestTelemetry, PigeonShadow, PigeonShadowView,
+  PigeonSuspensionRequest, PigeonTelemetryBatchRequest, TELEMETRY_HISTORY_TRUNCATED_HEADER,
+  TERMS_VERSION, TelemetryEndpoint, TelemetryHistoryBucket, TelemetryHistoryQuery,
+  TelemetryReportBody, holds_nul, json_holds_nul, normalize_dashboard_name, tax_id_log_label,
+  valid_scope_key,
 };
 use capsules::{
   RuleCreateRequest, RuleDeployRequest, RuleTestRequest, RuleUpdateRequest,
@@ -430,7 +431,7 @@ async fn rule_flock_access(
     return Err(Response::error("Flock ID cannot be empty or invalid", 400).unwrap());
   }
   let refusal = match action {
-    FlockAction::View => "Forbidden: You do not have access to this flock",
+    FlockAction::View | FlockAction::Alert => "Forbidden: You do not have access to this flock",
     FlockAction::Manage => "Forbidden: Only flock managers can change its rules",
   };
   let access = match authorize_flock(client, flock_id, principal, action).await {
@@ -3187,7 +3188,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       // reachable split is a DO row that says suspended while Postgres
       // still evaluates: a hold the dashboard shows and alert mail
       // contradicts, which is what prompts the retry that converges it.
-      // A resume therefore clears Postgres first, behind the DO's owner
+      // A resume therefore clears Postgres first, behind the DO's access
       // check since the ACL lives only there; a suspend stamps the DO
       // first and mirrors after.
       if !payload.suspended {
@@ -3196,16 +3197,22 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        let probe = proxy_to_pigeon_do(
+        let access = match check_pigeon_authz(
           probe_req,
           &principal.user_id,
           principal.org_roles_header(),
           &obj_id,
-          "/authz/owner",
+          &pigeon_id,
         )
-        .await?;
-        if probe.status_code() >= 400 {
-          return probe.with_cors(&cors);
+        .await?
+        {
+          Ok(access) => access,
+          Err(resp) => return resp.with_cors(&cors),
+        };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
         }
         if let Err(e) = update_pigeon_suspension_pg_db(&client, &pigeon_id, None).await {
           console_error!("Alert hold not released for pigeon {pigeon_id}: {e}");
@@ -4299,6 +4306,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(bytes) = req.bytes().await else {
           return Response::error("Bad Request: Failed to read body", 400)
@@ -4457,6 +4469,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(bucket) = ctx.env.bucket("FIRMWARE_BUCKET") else {
           console_error!("Failed to bind FIRMWARE_BUCKET");
@@ -4484,9 +4501,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
     // vs. flock) is implied by which of the two create/list route pairs
     // was hit, never trusted from the request body -- see
     // capsules::AlertDefinitionCreateRequest's doc comment. Update/delete
-    // are flat `/alerts/:alert_id` routes gated by `is_alert_owner` (a
-    // direct `alert_definitions.user_id` check), since an alert's owner is
-    // unambiguous regardless of its scope.
+    // are flat `/alerts/:alert_id` routes gated by `authorize_alert`, which
+    // reads the scope off the stored alert.
     .post_async(
       "/pigeons/:pigeon_id/alerts",
       |mut req, ctx: RouteContext<()>| async move {
@@ -4521,6 +4537,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(access) => access,
           Err(resp) => return resp.with_cors(&cors),
         };
+        if !access.may_change() {
+          return Response::error("Forbidden: You can only view this Pigeon", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
 
         let Ok(mut payload) = req.json::<AlertDefinitionCreateRequest>().await else {
           return Response::error("Bad Request: Invalid JSON payload", 400)
@@ -4598,11 +4619,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(alerts) = list_pigeon_alerts(&client, &access).await else {
+        let Ok(mut alerts) = list_pigeon_alerts(&client, &access).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
+        if !access.may_change() {
+          hide_alert_recipients(&mut alerts);
+        }
 
         Response::from_json(&alerts)?.with_cors(&cors)
       },
@@ -4680,7 +4704,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           &client,
           &flock_id,
           &principal,
-          crate::helpers::FlockAction::Manage,
+          crate::helpers::FlockAction::Alert,
         )
         .await
         else {
@@ -4690,7 +4714,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
 
         let Some(flock_access) = owner else {
-          return Response::error("Forbidden: Only flock managers can create alerts", 403)
+          return Response::error("Forbidden: You do not have access to this flock", 403)
             .unwrap()
             .with_cors(&cors);
         };
@@ -4778,11 +4802,16 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .with_cors(&cors);
         };
 
-        let Ok(alerts) = list_flock_alerts(&client, &flock_access).await else {
+        let Ok(mut alerts) = list_flock_alerts(&client, &flock_access).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
+        if flock_access
+          .org_id()
+          .is_some_and(|org| principal.org_role(&org) == Some(OrgRole::Viewer)) {
+          hide_alert_recipients(&mut alerts);
+        }
 
         Response::from_json(&alerts)?.with_cors(&cors)
       },
@@ -4841,13 +4870,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       "/alerts/:alert_id",
       |mut req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
-        // Full session for verified-address channel validation.
-        let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
           return Response::error("Unauthorized", 401)
             .unwrap()
             .with_cors(&cors);
         };
-        let user_id = auth.user_id.clone();
 
         let Some(alert_id) = ctx.param("alert_id").cloned() else {
           return Response::error("Alert ID cannot be empty or invalid", 400)
@@ -4863,14 +4890,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(owner) = is_alert_owner(&client, &alert_id, &user_id).await else {
+        let Ok(access) = authorize_alert(&client, &alert_id, &principal).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
 
-        let Some(alert_access) = owner else {
-          return Response::error("Forbidden: Only the alert owner can update it", 403)
+        let Some(alert_access) = access else {
+          return Response::error("Forbidden: You cannot update this alert", 403)
             .unwrap()
             .with_cors(&cors);
         };
@@ -4878,7 +4905,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         // The allowlist is the definition's own scope, so an alert moved
         // between organizations is checked against where it lives now.
         let Ok(allowed) =
-          allowed_alert_recipients(&client, alert_access.scope(), &auth.verified_emails).await
+          allowed_alert_recipients(&client, alert_access.scope(), &principal.verified_emails).await
         else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -4920,9 +4947,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       "/alerts/:alert_id",
       |req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
-        // Alert ownership is a direct user-id check (is_alert_owner) --
-        // no org involvement, so the plain session id suffices here.
-        let Ok(user_id) = require_auth(&req, &ctx.env).await else {
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
           return Response::error("Unauthorized", 401)
             .unwrap()
             .with_cors(&cors);
@@ -4936,14 +4961,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        let Ok(owner) = is_alert_owner(&client, &alert_id, &user_id).await else {
+        let Ok(access) = authorize_alert(&client, &alert_id, &principal).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
 
-        let Some(alert_access) = owner else {
-          return Response::error("Forbidden: Only the alert owner can delete it", 403)
+        let Some(alert_access) = access else {
+          return Response::error("Forbidden: You cannot delete this alert", 403)
             .unwrap()
             .with_cors(&cors);
         };
@@ -6323,12 +6348,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
       let owner = match payload.org_id {
         None => DashboardOwner::Personal(caller),
         Some(org) => {
-          if !principal.org_role(&org).is_some_and(|role| role.is_manager()) {
+          let role = principal.org_role(&org);
+          if dashboard_access(None, Some(org), &caller, role) != DashboardAccess::Edit {
             // Roles come through Hyperdrive's cache, so a role or org made in the last minute
             // can still be refused here.
             return Response::error(
-              "Forbidden: only an organization's owners and admins create its dashboards. A \
-               role or organization made in the last minute can take that long to count.",
+              "Forbidden: only an organization's owners, admins and members create its \
+               dashboards. A role or organization made in the last minute can take that long to count.",
               403,
             )
             .unwrap()
@@ -6820,11 +6846,14 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         return Response::error("Not Found", 404).unwrap().with_cors(&cors);
       };
 
-      let Ok(members) = list_org_members(&client, &org_id).await else {
+      let Ok(mut members) = list_org_members(&client, &org_id).await else {
         return Response::error("Internal Server Error", 500)
           .unwrap()
           .with_cors(&cors);
       };
+      if caller_role == OrgRole::Viewer {
+        members.retain(|member| member.user_id.to_string() == auth.user_id);
+      }
 
       // Pending invites are management-level information (they carry
       // invited addresses) -- plain members see an empty list.
@@ -7023,21 +7052,21 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
 
         get_db!(ctx.env, client, &cors);
 
-        // Role changes are owner-only -- the narrowest gate that's still
-        // usable, matching this codebase's high-blast-radius convention
-        // (an admin altering roles could otherwise promote themselves).
+        // An admin's reach stops at owners, both ways: `change_member_role`
+        // refuses one who changes an owner's role or makes someone an owner.
         let Ok(caller_role) = org_role_of(&client, &org_id, &auth.user_id).await else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors);
         };
-        if caller_role != Some(OrgRole::Owner) {
-          return Response::error("Forbidden: only an owner can change member roles", 403)
+        let Some(caller_role) = caller_role.filter(OrgRole::is_manager) else {
+          return Response::error("Forbidden: only owners/admins can change member roles", 403)
             .unwrap()
             .with_cors(&cors);
-        }
+        };
 
-        let Ok(outcome) = change_member_role(client, &org_id, &target_user, payload.role).await
+        let Ok(outcome) =
+          change_member_role(client, &org_id, &target_user, payload.role, caller_role).await
         else {
           return Response::error("Internal Server Error", 500)
             .unwrap()
@@ -7048,6 +7077,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Ok(member) => Response::from_json(&member)?.with_cors(&cors),
           Err(msg) if msg.starts_with("Not Found") => {
             Response::error(msg, 404).unwrap().with_cors(&cors)
+          }
+          Err(msg) if msg.starts_with("Forbidden") => {
+            Response::error(msg, 403).unwrap().with_cors(&cors)
           }
           Err(msg) => Response::error(msg, 409).unwrap().with_cors(&cors),
         }
@@ -7436,8 +7468,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if caller_role.is_none() {
-          return Response::error("Forbidden: not a member of this organization", 403)
+        if !caller_role.is_some_and(|r| r.is_manager()) {
+          return Response::error("Forbidden: only owners/admins can view the plan", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7463,15 +7495,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         }
       },
     )
-    // --- Business details / tax identity ---
-    // The org is the billing entity, so its tax registration lives here
-    // rather than on the Kratos identity: one person can belong to two orgs
-    // with two different registrations, and an identity trait could not
-    // express that. Reading is member-visible (a VAT number is public
-    // information, and a member who spots a typo should be able to say so);
-    // writing is manager-only, same split as the rest of the org surface.
     .get_async(
-      "/orgs/:org_id/business-details",
+      "/orgs/:org_id/notice",
       |req, ctx: RouteContext<()>| async move {
         let cors = build_cors(&ctx.env, &req);
         let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
@@ -7498,6 +7523,65 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
         };
         if caller_role.is_none() {
           return Response::error("Forbidden: not a member of this organization", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        if ensure_billing_tables(&client).await.is_err()
+          || ensure_billing_usage_tables(&client).await.is_err()
+        {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        match load_org_billing_overview(&client, &org_id).await {
+          Ok(Some(overview)) => Response::from_json(&OrganizationNotice {
+            notice: overview.notice(),
+          })?
+          .with_cors(&cors),
+          Ok(None) => Response::error("Not Found: no such organization", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Err(_) => Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors),
+        }
+      },
+    )
+    // --- Business details / tax identity ---
+    // The org is the billing entity, so its tax registration lives here
+    // rather than on the Kratos identity: one person can belong to two orgs
+    // with two different registrations, and an identity trait could not
+    // express that. Owners alone read and change it, as the rest of billing.
+    .get_async(
+      "/orgs/:org_id/business-details",
+      |req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(auth) = require_auth_session(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        let Some(org_id) = ctx
+          .param("org_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Bad Request: invalid organization id", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+
+        let Ok(caller_role) = org_role_of(&client, &org_id, &auth.user_id).await else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can view billing details", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7551,9 +7635,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
+        if caller_role != Some(OrgRole::Owner) {
           return Response::error(
-            "Forbidden: only owners/admins can change billing details",
+            "Forbidden: only an owner can change billing details",
             403,
           )
           .unwrap()
@@ -7627,8 +7711,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7864,8 +7948,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }
@@ -7968,8 +8052,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
             .unwrap()
             .with_cors(&cors);
         };
-        if !caller_role.is_some_and(|r| r.is_manager()) {
-          return Response::error("Forbidden: only owners/admins can manage billing", 403)
+        if caller_role != Some(OrgRole::Owner) {
+          return Response::error("Forbidden: only an owner can manage billing", 403)
             .unwrap()
             .with_cors(&cors);
         }

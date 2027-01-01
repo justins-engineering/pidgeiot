@@ -179,7 +179,11 @@ pub fn format_invite_email(invite: &InviteEmail<'_>, clock: Clock<'_>) -> EmailM
     (None, Some(email)) => Some(email),
     (None, None) => None,
   };
-  let role = invite.role.as_str();
+  let role = invite.role.label();
+  let standing = match invite.role {
+    OrgRole::Viewer => "with view-only access".to_string(),
+    _ => format!("as {} {role}", article(role)),
+  };
   let expires = clock.minutes(invite.expires_at);
 
   let who = match &inviter {
@@ -193,23 +197,17 @@ pub fn format_invite_email(invite: &InviteEmail<'_>, clock: Clock<'_>) -> EmailM
 
   let doc = Document {
     subject: format!("[PidgeIoT] Invitation to join {org}"),
-    preheader: format!(
-      "{who} invited you to join {org} as {} {role}.",
-      article(role)
-    ),
+    preheader: format!("{who} invited you to join {org} {standing}."),
     chip: Some(Chip {
       label: "Invitation",
       tone: Tone::Brand,
     }),
     title: format!("Join {org} on PidgeIoT"),
     lead: vec![
+      format!("{who} has invited you to join the organization {org} {standing}."),
       format!(
-        "{who} has invited you to join the organization {org} as {} {role}.",
-        article(role)
-      ),
-      format!(
-        "As {} {role} you can {}.",
-        article(role),
+        "{} you can {}.",
+        capitalize(&standing),
         role_powers(&invite.role)
       ),
     ],
@@ -383,10 +381,13 @@ fn role_powers(role: &OrgRole) -> &'static str {
        devices and alerts"
     }
     OrgRole::Admin => {
-      "manage the organization's flocks, devices and alerts, invite and remove members, and \
-       manage billing"
+      "manage the organization's flocks, devices and alerts, and invite and remove members"
     }
-    OrgRole::Member => "view the organization's flocks, devices, telemetry and alerts",
+    OrgRole::Member => {
+      "view the organization's flocks, devices and telemetry, change device settings other than \
+       firmware, and set up alerts"
+    }
+    OrgRole::Viewer => "view the organization's flocks, devices, telemetry and dashboards",
   }
 }
 
@@ -1181,6 +1182,27 @@ mod tests {
   }
 
   #[test]
+  fn a_view_only_invite_says_so() {
+    let message = format_invite_email(
+      &InviteEmail {
+        role: OrgRole::Viewer,
+        ..invite(Some("Ana Ruiz"), None, "Acme Sensors")
+      },
+      Clock::utc(),
+    );
+    for part in [&message.text, &message.html] {
+      for line in [
+        "Ana Ruiz has invited you to join the organization Acme Sensors with view-only access.",
+        "With view-only access you can view the organization",
+        "View-only",
+      ] {
+        assert!(part.contains(line), "{part}");
+      }
+      assert!(!part.to_lowercase().contains("viewer"), "{part}");
+    }
+  }
+
+  #[test]
   fn inviter_is_named_by_whatever_the_identity_carries() {
     let text = format_invite_email(
       &invite(None, Some("ana@example.com"), "Acme Sensors"),
@@ -1320,6 +1342,26 @@ mod tests {
     let message = format_invite_email(&member, Clock::utc());
     assert!(message.text.contains("as a member."));
     assert!(message.text.contains("As a member you can view"));
+  }
+
+  // The roles table in docs/api.md gives "Manage billing" and the "business details" rows to
+  // the owner alone.
+  #[test]
+  fn an_invited_admin_is_not_promised_the_billing_an_owner_manages() {
+    let mut email = invite(Some("Ana Ruiz"), Some("ana@example.com"), "Acme Sensors");
+    email.role = OrgRole::Admin;
+    let admin = format_invite_email(&email, Clock::utc());
+    for part in [&admin.subject, &admin.text, &admin.html] {
+      let part = part.to_lowercase();
+      assert!(!part.contains("billing"), "{part}");
+      assert!(!part.contains("business details"), "{part}");
+    }
+
+    email.role = OrgRole::Owner;
+    let owner = format_invite_email(&email, Clock::utc());
+    for part in [&owner.text, &owner.html] {
+      assert!(part.to_lowercase().contains("billing"), "{part}");
+    }
   }
 
   #[test]

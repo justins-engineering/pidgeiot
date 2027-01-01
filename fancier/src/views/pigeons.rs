@@ -328,7 +328,10 @@ pub fn Pigeons(flock_id: uuid::Uuid) -> Element {
         }
 
         section { id: "flockAlerts", class: "mt-10",
-          FlockAlerts { flock_id }
+          FlockAlerts {
+            flock_id,
+            can_change: crate::helpers::can_change_flock(&binding, flock_id),
+          }
         }
 
         section { id: "flock-config", class: "mt-10",

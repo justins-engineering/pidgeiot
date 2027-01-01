@@ -122,9 +122,8 @@ pub async fn list_flock(flock_id: Uuid) -> Option<Vec<AlertDefinition>> {
   Some(alerts)
 }
 
-/// `PUT /alerts/:alert_id` -- owner-gated regardless of scope (an alert's
-/// `user_id` is unambiguous whether it's pigeon- or flock-scoped, see
-/// dovecote's `is_alert_owner`). Used both for full edits and for the
+/// `PUT /alerts/:alert_id` -- open to whoever could create the alert (see
+/// dovecote's `authorize_alert`). Used both for full edits and for the
 /// list view's inline enabled/disabled toggle (only `enabled` set, the
 /// rest left `None` to keep their current values per the request's own
 /// partial-update convention).

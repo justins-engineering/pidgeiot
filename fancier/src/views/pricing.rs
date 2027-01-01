@@ -5,7 +5,7 @@ use crate::helpers::pricing_cards::{
   CardButton, CardState, NamingSubmit, Viewer, naming_submit, pricing_cards,
 };
 use crate::{Route, Session, UpgradeIntent, api};
-use capsules::{BillingPlan, OrganizationCreateRequest, TaxIdType};
+use capsules::{BillingPlan, OrgRole, OrganizationCreateRequest, TaxIdType};
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
 use dioxus_free_icons::icons::ld_icons::{LdCheck, LdPlay};
@@ -114,16 +114,16 @@ async fn read_viewer(
   if api::orgs::list().await.is_none() {
     return (Viewer::Unread, false);
   }
-  let (managed, member) = {
+  let (owned, member) = {
     let orgs = orgs.peek();
-    let managed: Vec<Uuid> = orgs
+    let owned: Vec<Uuid> = orgs
       .values()
-      .filter(|m| m.role.is_manager())
+      .filter(|m| m.role == OrgRole::Owner)
       .map(|m| m.organization.id)
       .collect();
-    (managed, !orgs.is_empty())
+    (owned, !orgs.is_empty())
   };
-  match managed.as_slice() {
+  match owned.as_slice() {
     [] if member => (Viewer::MemberOnly, false),
     [] => (Viewer::NoOrg, false),
     [org_id] => {
@@ -142,12 +142,12 @@ async fn read_viewer(
 /// disabled "Free in beta" chip, and for signed-out visitors after that a
 /// link to sign up, since every account starts on the free tier. Checkout
 /// is only offered to a signed-in visitor, and even then
-/// only resolves for someone who manages exactly one org with no live
+/// only resolves for someone who owns exactly one org with no live
 /// subscription (an entitled org changes plan from its own page instead,
 /// since a second Checkout would create a second subscription). The
 /// organizations are read again at the press, so a tab left open across a
 /// purchase elsewhere decides from what is true now. Someone with nothing
-/// to bill yet names an organization right here; someone managing several
+/// to bill yet names an organization right here; someone owning several
 /// is sent to the Organizations page carrying the picked tier, since which
 /// one goes on the plan is a choice only they can make.
 #[component]
@@ -190,14 +190,14 @@ fn TierUpgradeCta(plan: BillingPlan) -> Element {
               busy.set(false);
               return;
           }
-          let managed: Vec<_> = local_session
+          let owned: Vec<_> = local_session
               .orgs
               .peek()
               .values()
-              .filter(|m| m.role.is_manager())
+              .filter(|m| m.role == OrgRole::Owner)
               .cloned()
               .collect();
-          match managed.as_slice() {
+          match owned.as_slice() {
               // Checkout's only missing input is the org to bill, so ask
               // for it here rather than sending them off to find it.
               [] => naming_org.set(true),
@@ -339,14 +339,14 @@ fn UpgradeOrgCreate(plan: BillingPlan, on_close: EventHandler<()>) -> Element {
                     busy.set(false);
                     return;
                 }
-                let managed: Vec<Uuid> = local_session
+                let owned: Vec<Uuid> = local_session
                     .orgs
                     .peek()
                     .values()
-                    .filter(|m| m.role.is_manager())
+                    .filter(|m| m.role == OrgRole::Owner)
                     .map(|m| m.organization.id)
                     .collect();
-                match naming_submit(&managed) {
+                match naming_submit(&owned) {
                     NamingSubmit::Create => {}
                     NamingSubmit::OpenOrg(org_id) => {
                         nav.push(Route::OrgView { org_id });

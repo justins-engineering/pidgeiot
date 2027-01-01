@@ -49,12 +49,12 @@ pub fn DashboardList() -> Element {
   let mut error = use_signal(|| None::<String>);
   let mut busy = use_signal(|| false);
 
-  let managed_orgs: Vec<(Uuid, String)> = {
+  let shared_with: Vec<(Uuid, String)> = {
     let mut orgs: Vec<(Uuid, String)> = local
       .orgs
       .read()
       .values()
-      .filter(|m| matches!(m.role, OrgRole::Owner | OrgRole::Admin))
+      .filter(|m| m.role != OrgRole::Viewer)
       .map(|m| (m.organization.id, m.organization.name.clone()))
       .collect();
     orgs.sort_by(|a, b| a.1.cmp(&b.1));
@@ -121,7 +121,7 @@ pub fn DashboardList() -> Element {
               value: "{owner}",
               onchange: move |e| owner.set(e.value()),
               option { value: "", "Me (personal)" }
-              for (id , org_name) in managed_orgs.iter() {
+              for (id , org_name) in shared_with.iter() {
                 option { value: "{id}", "{org_name} (shared with its members)" }
               }
             }
@@ -452,7 +452,7 @@ pub fn DashboardView(dashboard_id: Uuid) -> Element {
             if saved.can_edit {
               "Choose Edit, then Add widget, to put charts, readings and notes on this page."
             } else {
-              "An owner or admin of this organization can add widgets."
+              "An owner, admin, or member of this organization can add widgets."
             }
           }
         }

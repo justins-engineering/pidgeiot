@@ -16,8 +16,9 @@ use crate::models::AlertVariant;
 use crate::{Route, api};
 use capsules::{
   Connector, KeySource, MQTT_TLS_PORT, MQTT_TOPIC_TELEMETRY, NIDD_APN,
-  NIDD_MAX_TARGET_CONFIG_BYTES, Pigeon, PigeonAcl, PigeonDetail, PigeonShadowUpdateRequest,
-  PigeonShadowView, PigeonUpdateRequest, TelemetryEndpoint, TelemetryLatest,
+  NIDD_MAX_TARGET_CONFIG_BYTES, OrgRole, Pigeon, PigeonAcl, PigeonDetail,
+  PigeonShadowUpdateRequest, PigeonShadowView, PigeonUpdateRequest, TelemetryEndpoint,
+  TelemetryLatest,
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
@@ -66,6 +67,10 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
   rsx! {
     match pigeon_detail() {
         Some(pd) => {
+            // The caller's own level, as dovecote answers it. Hiding a control only spares them
+            // a refusal: dovecote checks every write itself.
+            let is_owner = pd.acl.role == "owner";
+            let can_change = pd.acl.role != "viewer";
             // A shadow row's own updated_at bumps on creation and on every
             // dashboard-initiated write, not just a device report-back (see
             // this module's top-level doc comment on that general
@@ -136,11 +141,13 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                   h1 { class: "text-4xl font-bold ", "{pd.pigeon.name.as_deref().unwrap_or(\"--\")}" }
                   ConnectionBadge { state: conn_state, last_seen }
                 }
-                div { class: "flex flex-row items-center gap-2",
-                  button {
-                    class: "btn btn-outline btn-primary sm:px-6",
-                    onclick: move |_| show_firmware_modal.set(true),
-                    "Upload Firmware"
+                if is_owner {
+                  div { class: "flex flex-row items-center gap-2",
+                    button {
+                      class: "btn btn-outline btn-primary sm:px-6",
+                      onclick: move |_| show_firmware_modal.set(true),
+                      "Upload Firmware"
+                    }
                   }
                 }
               }
@@ -170,18 +177,21 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                   }
                 }
                 section { id: "pigeonInfo",
-                  PigeonInfo { pigeon: pd.pigeon.clone() }
+                  PigeonInfo { pigeon: pd.pigeon.clone(), can_change }
                 }
-                section { id: "pigeon-move-flock",
-                  MoveFlockControl {
-                    pigeon_id: pigeon_id.clone(),
-                    current_flock: pd.pigeon.flock_id,
+                if is_owner {
+                  section { id: "pigeon-move-flock",
+                    MoveFlockControl {
+                      pigeon_id: pigeon_id.clone(),
+                      current_flock: pd.pigeon.flock_id,
+                    }
                   }
                 }
                 section { id: "pigeon-suspension",
                   SuspendControl {
                     pigeon_id: pigeon_id.clone(),
                     suspended_at: pd.pigeon.suspended_at,
+                    can_change,
                     on_changed: move |pigeon: Pigeon| {
                         if let Some(detail) = pigeon_detail.write().as_mut() {
                             detail.pigeon = pigeon;
@@ -194,12 +204,14 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                     pigeon_id: pigeon_id.clone(),
                     connector: pd.pigeon.connector.clone(),
                     token_expires_at: pd.pigeon.token_expires_at,
+                    can_refresh: is_owner,
                   }
                 }
                 section { id: "telemetryEndpointInfo",
                   TelemetryEndpointInfo {
                     telemetry_endpoint: pd.pigeon.telemetry_endpoint.clone(),
                     show_modal: show_telemetry_endpoint_modal,
+                    can_edit: is_owner,
                   }
                 }
                 section { id: "telemetryLatest",
@@ -224,12 +236,14 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                   }
                 }
                 section { id: "pigeonAlerts",
-                  PigeonAlerts { pigeon_id: pigeon_id.clone() }
+                  PigeonAlerts { pigeon_id: pigeon_id.clone(), can_change }
                 }
                 section { id: "shadowInfo",
                   ShadowInfo {
                     pigeon_id: pigeon_id.clone(),
                     shadow: pd.shadow.clone(),
+                    can_change,
+                    can_send_firmware: is_owner,
                     on_saved: move |new_shadow: PigeonShadowView| {
                         if let Some(detail) = pigeon_detail.write().as_mut() {
                             detail.shadow = new_shadow;
@@ -240,19 +254,12 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                 section { id: "logViewer",
                   LogViewer {
                     pigeon_id: pigeon_id.clone(),
+                    can_change,
                     interval_secs,
                     on_latest_received: move |t| latest_log_received.set(t),
                   }
                 }
-                // Owner-gated: mirrors dovecote's own
-                // `is_owner` gate on `POST /pigeons/:id/shell` -- `pd.acl`
-                // is the *requesting user's own* ACL row for this pigeon
-                // (see `AclInfo`'s "You" badge below), so this check is the
-                // same "is this user this pigeon's owner" question the
-                // server itself answers. The UI gate is a courtesy (avoid
-                // showing a control that would just 403); the real
-                // enforcement is server-side, already done in dovecote.
-                if pd.acl.role == "owner" {
+                if is_owner {
                   section { id: "diagnosticShell",
                     DiagnosticShell { pigeon_id: pigeon_id.clone() }
                   }
@@ -260,15 +267,17 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
                 section { id: "aclInfo",
                   AclInfo { acl: pd.acl }
                 }
-                DangerZone { id: "pigeon-danger-zone",
-                  DangerAction {
-                    title: "Delete this pigeon",
-                    description: "Removes the pigeon and revokes its device credentials for good.",
-                    label: "Delete Pigeon",
-                    onclick: move |_| show_delete_modal.set(true),
+                if is_owner {
+                  DangerZone { id: "pigeon-danger-zone",
+                    DangerAction {
+                      title: "Delete this pigeon",
+                      description: "Removes the pigeon and revokes its device credentials for good.",
+                      label: "Delete Pigeon",
+                      onclick: move |_| show_delete_modal.set(true),
+                    }
                   }
                 }
-                UpdatePigeonModal { pigeon: pd.pigeon.clone() }
+                UpdatePigeonModal { pigeon: pd.pigeon.clone(), can_tag_board: is_owner }
                 EditShadowModal { pigeon_id: pigeon_id.clone(), pigeon_detail }
                 if show_firmware_modal() {
                   FirmwareModal {
@@ -318,7 +327,7 @@ pub fn PigeonView(flock_id: Uuid, pigeon_id: String) -> Element {
 }
 
 #[component]
-fn PigeonInfo(pigeon: Pigeon) -> Element {
+fn PigeonInfo(pigeon: Pigeon, can_change: bool) -> Element {
   let time_format = time::macros::format_description!(
     "[month repr:short] [day padding:none], [year] at [hour]:[minute]:[second] UTC"
   );
@@ -338,12 +347,14 @@ fn PigeonInfo(pigeon: Pigeon) -> Element {
       // "Info" and one button fit a 320px line, so this header keeps the row it had.
       div { class: "flex flex-row gap-4 items-center justify-between md:px-4",
         h2 { class: "text-3xl font-bold", "Info" }
-        button {
-          class: "btn btn-secondary",
-          onclick: move |_| {
-              document::eval(r#"document.getElementById("update_pigeon_modal").showModal();"#);
-          },
-          "Edit"
+        if can_change {
+          button {
+            class: "btn btn-secondary",
+            onclick: move |_| {
+                document::eval(r#"document.getElementById("update_pigeon_modal").showModal();"#);
+            },
+            "Edit"
+          }
         }
       }
 
@@ -507,6 +518,7 @@ fn ConnectorInfo(
   pigeon_id: String,
   connector: Connector,
   token_expires_at: time::OffsetDateTime,
+  can_refresh: bool,
 ) -> Element {
   let time_format = time::macros::format_description!(
     "[month repr:short] [day padding:none], [year] at [hour]:[minute]:[second] UTC"
@@ -825,7 +837,10 @@ fn ConnectorInfo(
                   // The token is never returned after it is minted, so there
                   // is no reveal to hint at; a refresh is the way to a new one.
                   span { class: "text-base-content/50 italic text-sm",
-                    "Shown only once, when minted. Refresh Token mints a new one."
+                    "Shown only once, when minted."
+                    if can_refresh {
+                      " Refresh Token mints a new one."
+                    }
                   }
                 }
               }
@@ -841,9 +856,9 @@ fn ConnectorInfo(
                     },
                     "Copy"
                   }
-                } else {
+                } else if can_refresh {
                   button {
-                    class: "btn btn-warning btn-sm",
+                    class: "btn btn-warning btn-sm whitespace-nowrap",
                     disabled: is_refreshing(),
                     onclick: move |_| confirm_refresh.set(true),
                     if is_refreshing() {
@@ -1085,6 +1100,7 @@ fn MoveFlockControl(pigeon_id: String, current_flock: Uuid) -> Element {
 fn SuspendControl(
   pigeon_id: String,
   suspended_at: Option<time::OffsetDateTime>,
+  can_change: bool,
   on_changed: EventHandler<Pigeon>,
 ) -> Element {
   let mut confirming = use_signal(|| false);
@@ -1108,13 +1124,15 @@ fn SuspendControl(
     div { class: "w-full flex flex-col gap-4 bg-base-100 p-6 rounded-box border border-base-content/10 shadow-sm",
       div { class: "flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between md:px-4",
         h2 { class: "text-3xl font-bold", "Suspension" }
-        button {
-          class: "btn btn-secondary md:min-w-36",
-          onclick: move |_| confirming.set(true),
-          if suspended {
-            "Resume"
-          } else {
-            "Suspend"
+        if can_change {
+          button {
+            class: "btn btn-secondary md:min-w-36",
+            onclick: move |_| confirming.set(true),
+            if suspended {
+              "Resume"
+            } else {
+              "Suspend"
+            }
           }
         }
       }
@@ -1165,18 +1183,21 @@ fn SuspendControl(
 fn TelemetryEndpointInfo(
   telemetry_endpoint: Option<TelemetryEndpoint>,
   mut show_modal: Signal<bool>,
+  can_edit: bool,
 ) -> Element {
   rsx! {
     div { class: "w-full flex flex-col justify-between gap-4 bg-base-100 p-6 rounded-box border border-base-content/10 shadow-sm",
       div { class: "flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between md:px-4",
         h2 { class: "text-3xl font-bold", "Telemetry Endpoint" }
-        button {
-          class: "btn btn-secondary",
-          onclick: move |_| show_modal.set(true),
-          if telemetry_endpoint.is_some() {
-            "Edit"
-          } else {
-            "Configure"
+        if can_edit {
+          button {
+            class: "btn btn-secondary",
+            onclick: move |_| show_modal.set(true),
+            if telemetry_endpoint.is_some() {
+              "Edit"
+            } else {
+              "Configure"
+            }
           }
         }
       }
@@ -1230,9 +1251,11 @@ fn TelemetryEndpointInfo(
 fn ShadowInfo(
   pigeon_id: String,
   shadow: PigeonShadowView,
+  can_change: bool,
+  can_send_firmware: bool,
   on_saved: EventHandler<PigeonShadowView>,
 ) -> Element {
-  let can_repush = firmware_repush::has_firmware_target(&shadow.target_config);
+  let can_repush = can_send_firmware && firmware_repush::has_firmware_target(&shadow.target_config);
   let effective = shadow.target_config.clone();
   let pigeon_layer = shadow.pigeon_config.clone();
   let rows: Vec<(config_layers::LayerRow, &'static str)> =
@@ -1298,12 +1321,14 @@ fn ShadowInfo(
                 }
               }
             }
-            button {
-              class: "btn btn-secondary",
-              onclick: move |_| {
-                  document::eval(r#"document.getElementById('edit_shadow_modal').showModal()"#);
-              },
-              "Edit"
+            if can_change {
+              button {
+                class: "btn btn-secondary",
+                onclick: move |_| {
+                    document::eval(r#"document.getElementById('edit_shadow_modal').showModal()"#);
+                },
+                "Edit"
+              }
             }
           }
           if can_repush {
@@ -1364,7 +1389,10 @@ fn ShadowInfo(
                     }
                   }
                   td { class: "text-right",
-                    if matches!(row.source, KeySource::Override | KeySource::Removed) {
+                    if can_change
+                        && (can_send_firmware || !firmware_repush::is_firmware_key(&row.key))
+                        && matches!(row.source, KeySource::Override | KeySource::Removed)
+                    {
                       // Height not fixed: a narrow table squeezes this column and the label
                       // wraps, and it must stay inside the outline.
                       button {
@@ -1532,6 +1560,17 @@ fn DiagnosticShell(pigeon_id: String) -> Element {
 
 #[component]
 fn AclInfo(acl: PigeonAcl) -> Element {
+  let role = match acl.role.parse::<OrgRole>() {
+    Ok(role) => role.label().to_string(),
+    Err(_) => acl.role.clone(),
+  };
+  // An organization's pigeon answers with the organization's row, not the reader's own.
+  let orgs = use_context::<crate::LocalSession>().orgs;
+  let holder = if orgs.read().contains_key(&acl.entity_id) {
+    "Your organization"
+  } else {
+    "You"
+  };
   rsx! {
     div { class: "flex flex-col justify-between items-stretch gap-4 bg-base-100 p-6 rounded-box border border-base-content/10 shadow-sm",
       div { class: "flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between md:px-4",
@@ -1552,14 +1591,14 @@ fn AclInfo(acl: PigeonAcl) -> Element {
               // Gecko ignores the id's hyphens when it sizes this column, which
               // pushes the role badge out of the card; above sm there is room.
               td { class: "wrap-anywhere sm:break-normal",
-                span { class: "mr-1 badge badge-outline badge-sm", "You" }
+                span { class: "mr-1 badge badge-outline badge-sm", "{holder}" }
                 "{acl.entity_id}"
               }
               td {
                 span {
-                  class: "badge badge-outline",
+                  class: "badge badge-outline whitespace-nowrap",
                   class: if acl.role == "owner" { "badge-primary" },
-                  "{acl.role}"
+                  "{role}"
                 }
               }
             }
@@ -1938,7 +1977,7 @@ fn DeletePigeonModal(
 }
 
 #[component]
-fn UpdatePigeonModal(pigeon: Pigeon) -> Element {
+fn UpdatePigeonModal(pigeon: Pigeon, can_tag_board: bool) -> Element {
   let mut is_saving = use_signal(|| false);
   let mut submit_error = use_signal(|| Option::<String>::None);
 
@@ -2043,10 +2082,15 @@ fn UpdatePigeonModal(pigeon: Pigeon) -> Element {
                 placeholder: "e.g., circuitdojo_feather/nrf9160/ns",
                 r#type: "text",
                 autocomplete: "off",
+                disabled: !can_tag_board,
                 value: pigeon.board.as_deref().unwrap_or(""),
               }
               p { class: "text-xs text-base-content/60 mt-1",
-                "Required to assign firmware; it must match the image's own board exactly. Clearing this field won't unset an already-tagged board."
+                if can_tag_board {
+                  "Required to assign firmware; it must match the image's own board exactly. Clearing this field won't unset an already-tagged board."
+                } else {
+                  "Only an owner or admin changes the board."
+                }
               }
             }
           }

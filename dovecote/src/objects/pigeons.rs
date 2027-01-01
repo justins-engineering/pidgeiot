@@ -21,12 +21,12 @@ use crate::queue::TelemetryMessage;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsules::{
   CoapConfig, Connector, FirmwareTarget, HttpsConfig, MAX_FIRMWARE_BYTES, MAX_LOG_CHUNK_BYTES,
-  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, OrgAccess, Pigeon,
-  PigeonAcl, PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail, PigeonHolder,
-  PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow, PigeonShadowReportRequest,
-  PigeonShadowRow, PigeonShadowUpdateRequest, PigeonShadowView, PigeonShadowViewRow,
-  PigeonSuspensionRequest, PigeonUpdateRequest, TelemetryEndpoint, parse_layer,
-  unwrap_or_return_response,
+  MQTT_TLS_PORT, MqttConfig, NIDD_APN, NIDD_MAX_TARGET_CONFIG_BYTES, NiddConfig, OrgAccess,
+  OrgRole, Pigeon, PigeonAcl, PigeonAclUpdateRequest, PigeonCreateRequest, PigeonDetail,
+  PigeonHolder, PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow,
+  PigeonShadowReportRequest, PigeonShadowRow, PigeonShadowUpdateRequest, PigeonShadowView,
+  PigeonShadowViewRow, PigeonSuspensionRequest, PigeonUpdateRequest, TelemetryEndpoint,
+  parse_layer, unwrap_or_return_response,
 };
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -596,7 +596,6 @@ impl DurableObject for Pigeons {
       "/pigeon/demo/telemetry" => get_telemetry_latest_demo(self, req).await,
       "/pigeon/telemetry-endpoint/update" => update_telemetry_endpoint(self, req).await,
       "/pigeon/authz/check" => check_authorized(self, req).await,
-      "/pigeon/authz/owner" => check_owner(self, req).await,
       "/pigeon/device/logs" => report_logs_device(self, req).await,
       "/pigeon/logs/get" => get_logs(self, req).await,
       "/pigeon/shadow/update" => update_shadow(self, req).await,
@@ -783,14 +782,18 @@ fn close_device_sockets(pigeons: &Pigeons, code: u16, reason: &str) {
   }
 }
 
-/// The two access levels a dashboard-facing DO route can require -- the
-/// literal role string `"owner"` on a matching `pigeon_acl` row is the
-/// only special-cased value.
+/// The access levels a dashboard-facing DO route can require -- the literal
+/// role strings `"owner"` and [`VIEWER`] on a matching `pigeon_acl` row are
+/// the only special-cased values.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AclLevel {
+  View,
   Member,
   Owner,
 }
+
+/// The role of a row that lets the caller see the pigeon and change nothing.
+const VIEWER: &str = "viewer";
 
 /// Every dashboard-facing check in this DO funnels through here (the
 /// gateway-side counterpart is `helpers/orgs.rs::authorize_flock`), so a
@@ -823,14 +826,19 @@ fn authorize_dashboard(
   let allowed = !rows.is_empty()
     && caller_rows(&rows, user_uuid, &org_access(req))
       .iter()
-      .any(|(_, manages)| *manages || level == AclLevel::Member);
+      .any(|(row, manages)| match level {
+        AclLevel::View => true,
+        AclLevel::Member => row.role != VIEWER,
+        AclLevel::Owner => *manages,
+      });
 
   if allowed {
     Ok(())
   } else {
     Err(match level {
-      AclLevel::Member => Response::error("Forbidden: You do not have access to this Pigeon", 403),
-      AclLevel::Owner => Response::error("Forbidden: Only owners can modify ACL", 403),
+      AclLevel::View => Response::error("Forbidden: You do not have access to this Pigeon", 403),
+      AclLevel::Member => Response::error("Forbidden: You cannot change this Pigeon", 403),
+      AclLevel::Owner => Response::error("Forbidden: Only an owner or admin can do this", 403),
     })
   }
 }
@@ -853,13 +861,22 @@ fn org_row(org_id: uuid::Uuid) -> PigeonAcl {
   }
 }
 
+/// An organization's row as someone with `role` there holds it.
+fn seen_as(mut row: PigeonAcl, role: OrgRole) -> PigeonAcl {
+  if role == OrgRole::Viewer {
+    row.role = VIEWER.to_string();
+  }
+  row
+}
+
 /// The rows the caller reaches this pigeon through, their own first, each with whether it
 /// reaches owner level.
 ///
 /// An organization's pigeon counts only the caller's role in that organization: the row of the
 /// person who registered it, or of a guest, stays stored and opens nothing. A person's pigeon
 /// counts every row. With the holder unknown a personal row counts only when it is alone, because
-/// an organization's pigeon normally carries the organization's row beside it.
+/// an organization's pigeon normally carries the organization's row beside it. A row reached
+/// through an organization that the caller only views says so in its role.
 fn caller_rows(
   rows: &[PigeonAcl],
   user: Option<uuid::Uuid>,
@@ -872,7 +889,7 @@ fn caller_rows(
   if let Some(PigeonHolder::Org(org_id)) = access.holder {
     let role = role_in(org_id);
     return role
-      .map(|role| (org_row(org_id), role.is_manager()))
+      .map(|role| (seen_as(org_row(org_id), role), role.is_manager()))
       .into_iter()
       .collect();
   }
@@ -883,12 +900,17 @@ fn caller_rows(
     .map(|row| (row.clone(), row.role == "owner"));
   let through_org = rows.iter().filter_map(|row| {
     let role = role_in(row.entity_id)?;
-    Some((row.clone(), row.role == "owner" && role.is_manager()))
+    let manages = row.role == "owner" && role.is_manager();
+    Some((seen_as(row.clone(), role), manages))
   });
   own.chain(through_org).collect()
 }
 
 /// Thin wrappers -- all real logic lives in `authorize_dashboard`.
+fn may_view(pigeons: &Pigeons, req: &Request) -> Result<(), Result<Response, worker::Error>> {
+  authorize_dashboard(pigeons, req, AclLevel::View)
+}
+
 fn is_authorized(pigeons: &Pigeons, req: &Request) -> Result<(), Result<Response, worker::Error>> {
   authorize_dashboard(pigeons, req, AclLevel::Member)
 }
@@ -910,7 +932,7 @@ fn strip_secrets(pigeon: &mut Pigeon) {
 }
 
 async fn get(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   match pigeons.sql.exec(
     &format!("SELECT {PIGEON_COLUMNS}, {CONTACT_COLUMNS} FROM pigeons LIMIT 1;"),
@@ -935,7 +957,7 @@ async fn get(pigeons: &Pigeons, req: Request) -> Result<Response> {
 }
 
 async fn get_detail(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   let mut pigeon = match pigeons.sql.exec(
     &format!("SELECT {PIGEON_COLUMNS}, {CONTACT_COLUMNS} FROM pigeons LIMIT 1;"),
@@ -990,12 +1012,17 @@ async fn get_detail(pigeons: &Pigeons, req: Request) -> Result<Response> {
     .into_iter()
     .next();
 
-  let Some((acl, _)) = own else {
+  let Some((mut acl, manages)) = own else {
     // Unreachable in practice: is_authorized above already matched one of
     // these same rows for this same principal set.
     console_error!("PigeonAcl lookup found no row for an authorized caller");
     return Response::error("Internal Server Error", 500);
   };
+
+  // The dashboard offers its controls by this role, so it says what the caller may do.
+  if !manages && acl.role == "owner" {
+    acl.role = "member".to_string();
+  }
 
   Response::from_json(&PigeonDetail {
     pigeon,
@@ -1503,6 +1530,25 @@ async fn update(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
     }
   };
 
+  // The board decides which images the pigeon takes, so changing it goes with firmware.
+  if let Some(board) = &row.board
+    && is_owner(pigeons, &req).is_err()
+  {
+    let stored = match read_pigeon_stripped(pigeons) {
+      Ok(pigeon) => pigeon.board,
+      Err(e) => {
+        console_error!("Pigeon UPDATE: board READ error: {e}");
+        return Response::error("Internal Server Error", 500);
+      }
+    };
+    if stored.as_ref() != Some(board) {
+      return Response::error(
+        "Forbidden: Only an owner or admin can change this pigeon's board",
+        403,
+      );
+    }
+  }
+
   if capsules::holds_nul(&row) {
     return Response::error(capsules::NUL_REFUSED, 400);
   }
@@ -1609,7 +1655,7 @@ fn answer_flock_move(pigeons: &Pigeons) -> Result<Response> {
 /// sees changes: it keeps reporting and is billed as usual. A repeated
 /// suspend keeps the first stamp, so the toggle is a safe retry.
 async fn update_suspension(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_owner(pigeons, &req));
+  unwrap_or_return_response!(is_authorized(pigeons, &req));
 
   let body = match req.json::<PigeonSuspensionRequest>().await {
     Ok(data) => data,
@@ -1663,7 +1709,7 @@ fn read_pigeon_stripped(pigeons: &Pigeons) -> Result<Pigeon> {
 }
 
 async fn get_acl(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   let Ok(Some(requesting_user)) = req.headers().get("X-User-Id") else {
     return Response::error("Request missing 'X-User-Id'", 400);
@@ -1788,7 +1834,7 @@ async fn list_acl(pigeons: &Pigeons, req: Request) -> Result<Response> {
 
 /// The dashboard's shadow read: the device shadow with both config layers beside it.
 async fn get_shadow(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   match read_shadow_view(pigeons) {
     Ok(view) => Response::from_json(&view),
@@ -2911,8 +2957,12 @@ struct CreatedAtRow {
 /// `created_at` in `PIGEON_CREATED_AT_HEADER`, so a route can refuse what
 /// an earlier pigeon under a repeated id left behind.
 async fn check_authorized(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
   let mut response = Response::ok("authorized")?;
+  if is_authorized(pigeons, &req).is_ok() {
+    let headers = response.headers_mut();
+    headers.set(crate::helpers::PIGEON_MAY_CHANGE_HEADER, "true")?;
+  }
   let created_at = pigeons
     .sql
     .exec("SELECT created_at FROM pigeons LIMIT 1;", None)
@@ -2926,19 +2976,12 @@ async fn check_authorized(pigeons: &Pigeons, req: Request) -> Result<Response> {
   Ok(response)
 }
 
-/// Owner-level sibling of `check_authorized`, for a gateway write that has
-/// to land in Postgres before this DO is asked for the matching change.
-async fn check_owner(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_owner(pigeons, &req));
-  Response::ok("authorized")
-}
-
 /// ACL-gated latest-value read for the dashboard (`GET
 /// /pigeons/:id/telemetry` in `lib.rs`) -- every key currently in this DO's
 /// own latest-value store, unlike the history routes which read
 /// `pigeon_telemetry_history` from Postgres.
 async fn get_telemetry_latest(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   match read_telemetry_blob(&pigeons.sql) {
     Ok(blob) => Response::from_json(&crate::helpers::to_latest(&blob)),
@@ -2964,12 +3007,11 @@ async fn get_telemetry_latest_demo(pigeons: &Pigeons, _req: Request) -> Result<R
 }
 
 /// Dashboard-facing setter for the per-pigeon telemetry forwarding
-/// target. `is_authorized`, not `is_owner` -- any ACL entry may configure
-/// it. A `None` body clears the endpoint: a direct `SET`, not `COALESCE`,
+/// target. A `None` body clears the endpoint: a direct `SET`, not `COALESCE`,
 /// so `None` truly means NULL -- there is no "leave unchanged" for this
 /// single-field route.
 async fn update_telemetry_endpoint(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(is_owner(pigeons, &req));
 
   let body = match req
     .json::<capsules::PigeonTelemetryEndpointUpdateRequest>()
@@ -3074,7 +3116,7 @@ fn store_log_chunk(sql: &SqlStorage, bytes: &[u8]) -> Result<()> {
 /// Zephyr's dictionary-log tooling decodes against the firmware's own
 /// ELF, which the backend has no access to.
 async fn get_logs(pigeons: &Pigeons, req: Request) -> Result<Response> {
-  unwrap_or_return_response!(is_authorized(pigeons, &req));
+  unwrap_or_return_response!(may_view(pigeons, &req));
 
   match pigeons.sql.exec(
     "SELECT id, data, received_at FROM pigeon_log_chunks ORDER BY id ASC;",
@@ -3189,7 +3231,7 @@ async fn check_firmware_board_compat<'c>(
 /// values kept, since a `null` is how a pigeon removes a flock key; the shadow takes its merge
 /// with the stored flock layer. For a Nidd pigeon it also refuses a merged config one downlink
 /// frame cannot carry, and may push the new target (`plan_nidd_push`) without waiting on
-/// ThingSpace or failing because of it.
+/// ThingSpace or failing because of it. A member may write every key but the firmware ones.
 async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> {
   unwrap_or_return_response!(is_authorized(pigeons, &req));
 
@@ -3241,7 +3283,13 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   // No await from here to the write: a flock apply that ran during the board check's await is
   // in the layer read below, and none can land between that read and the write. A refusal
   // rolls the hold's mirror write back.
-  let nidd = match write_own_layer(pigeons, &body.target_config, pigeon_layer) {
+  let may_send_firmware = is_owner(pigeons, &req).is_ok();
+  let nidd = match write_own_layer(
+    pigeons,
+    &body.target_config,
+    pigeon_layer,
+    may_send_firmware,
+  ) {
     Ok(nidd) => nidd,
     Err(refused) => {
       if let Some(held) = held {
@@ -3277,6 +3325,18 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   }
 }
 
+/// Whether a pigeon layer write reflashes the device: a new image, a `null` or a removed key that
+/// swaps this pigeon's image for the flock's, or a re-push. A layer written back with these keys
+/// as stored does not.
+fn changes_firmware(
+  stored: &serde_json::Map<String, serde_json::Value>,
+  written: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+  ["firmware", "firmware_repush"]
+    .iter()
+    .any(|key| stored.get(*key) != written.get(*key))
+}
+
 /// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and
 /// answers the pigeon's NIDD identity for the push. `Err` is the response for a write refused or
 /// failed before the target changed.
@@ -3284,6 +3344,7 @@ fn write_own_layer(
   pigeons: &Pigeons,
   target_config: &serde_json::Value,
   pigeon_layer: &serde_json::Map<String, serde_json::Value>,
+  may_send_firmware: bool,
 ) -> std::result::Result<Option<NiddIdentity>, Result<Response>> {
   let layers = match read_layers(&pigeons.sql) {
     Ok(layers) => layers,
@@ -3292,6 +3353,13 @@ fn write_own_layer(
       return Err(Response::error("Internal Server Error", 500));
     }
   };
+  let stored = layers.pigeon_config.as_deref().and_then(parse_layer);
+  if !may_send_firmware && changes_firmware(&stored.unwrap_or_default(), pigeon_layer) {
+    return Err(Response::error(
+      "Forbidden: Only an owner or admin can change this pigeon's firmware",
+      403,
+    ));
+  }
   let effective = capsules::effective_text(&layers.flock_layer(), pigeon_layer);
 
   // One downlink frame carries the whole target, so a config the device could never receive
@@ -4494,8 +4562,8 @@ fn log_downlink(
 #[cfg(test)]
 mod tests {
   use super::{
-    awaiting, build_nidd_endpoint, caller_rows, counts_as_contact, host_without_port,
-    is_device_contact_path, nidd_is_contact,
+    awaiting, build_nidd_endpoint, caller_rows, changes_firmware, counts_as_contact,
+    host_without_port, is_device_contact_path, nidd_is_contact,
   };
   use capsules::{OrgAccess, OrgRole, OrgRoleEntry, PigeonAcl, PigeonHolder, PigeonShadow};
   use uuid::Uuid;
@@ -4587,6 +4655,48 @@ mod tests {
       ),
       [(acl(PERSON, "owner"), true), (acl(ORG, "owner"), true)]
     );
+  }
+
+  #[test]
+  fn a_viewer_reaches_a_pigeon_by_a_row_that_only_views() {
+    let viewer = [(ORG, OrgRole::Viewer)];
+    let held = access(Some(PigeonHolder::Org(ORG)), &viewer);
+    assert_eq!(
+      caller_rows(&[], Some(GUEST), &held),
+      [(acl(ORG, "viewer"), false)]
+    );
+    let lent = access(Some(PigeonHolder::Person), &viewer);
+    assert_eq!(
+      caller_rows(&[acl(ORG, "owner")], Some(GUEST), &lent),
+      [(acl(ORG, "viewer"), false)]
+    );
+  }
+
+  #[test]
+  fn only_the_firmware_keys_count_as_sending_firmware() {
+    let changes = |stored: &str, written: &str| {
+      changes_firmware(
+        &serde_json::from_str(stored).unwrap(),
+        &serde_json::from_str(written).unwrap(),
+      )
+    };
+    let image = r#"{"firmware":{"version":"1","sha256":"aa"},"log":"info"}"#;
+    assert!(!changes(
+      image,
+      r#"{"log":"debug","firmware":{"sha256":"aa","version":"1"}}"#
+    ));
+    assert!(!changes("{}", r#"{"telemetry_interval":60}"#));
+    assert!(changes(
+      image,
+      r#"{"firmware":{"version":"2","sha256":"bb"},"log":"info"}"#
+    ));
+    assert!(changes("{}", image));
+    assert!(changes(image, r#"{"log":"info"}"#), "back to the flock's");
+    assert!(changes("{}", r#"{"firmware":null}"#), "out of the flock's");
+    assert!(changes(
+      r#"{"firmware_repush":1}"#,
+      r#"{"firmware_repush":2}"#
+    ));
   }
 
   #[test]

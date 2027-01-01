@@ -95,7 +95,7 @@ pub fn DocumentationPage() -> Element {
           div {
             h3 { class: "text-xl font-bold mb-2", "Organizations, roles and invites" }
             p { class: "text-base-content/70 leading-relaxed mb-4",
-              "An organization is a team of dashboard accounts that share flocks and one plan. Each person in it is an owner, an admin or a member. Owners and admins invite people, register and manage the organization's devices, set up alerts and firmware, and handle billing. Only an owner changes someone's role or deletes the organization, and an organization always keeps at least one owner. Members see everything the organization owns, edit shadows, and read telemetry, logs and alerts, but cannot register, delete or re-key a device."
+              "An organization is a team of dashboard accounts that share flocks and one plan. Each person in it is an owner, an admin, a member, or view-only. Owners handle billing, and only an owner adds, changes, or removes another owner or deletes the organization, which always keeps at least one. Admins invite people and change their roles, register and manage the organization's devices, and send them firmware. Members change a device's settings, set up alerts, and edit shared dashboards, but can't send firmware, or register, delete, or re-key a device. Someone view-only sees the devices, their readings, and the shared dashboards, and changes nothing."
             }
             p { class: "text-base-content/70 leading-relaxed",
               "An invitation is a link emailed to one address at one role. It works once and expires after seven days. Removing someone from the organization removes their access to everything it owns within about 75 seconds. Seats are counted per organization: one on the free tier, three on Builder, unlimited from Growth up, and a pending invitation holds a seat."
@@ -151,7 +151,7 @@ pub fn DocumentationPage() -> Element {
           div {
             h3 { class: "text-xl font-bold mb-2", "Custom dashboards" }
             p { class: "text-base-content/70 leading-relaxed mb-4",
-              "A custom dashboard is a page of widgets you arrange: graphs, latest values, a value against its range, a flock's status table, a config key, a flock's alerts, and notes. A personal dashboard is yours alone. An organization's is read by every member and edited by its owners and admins. There is no branded page to hand a customer: your customer signs in to the same dashboard you use and sees the flocks and pigeons of their organization. Besides dashboards:"
+              "A custom dashboard is a page of widgets you arrange: graphs, latest values, a value against its range, a flock's status table, a config key, a flock's alerts, and notes. A personal dashboard is yours alone. An organization's is read by everyone in it and edited by its owners, admins, and members. There is no branded page to hand a customer: your customer signs in to the same dashboard you use and sees the flocks and pigeons of their organization. Besides dashboards:"
             }
             ul { class: "space-y-2 text-base-content/70 leading-relaxed list-disc ml-5",
               li {

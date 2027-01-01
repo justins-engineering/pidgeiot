@@ -17,6 +17,11 @@ use serde_json::Value;
 /// degrading, so anything this dashboard adds unasked has to be tiny.
 pub const REPUSH_KEY: &str = "firmware_repush";
 
+/// Whether a config key sends firmware, which an organization keeps to its owners and admins.
+pub fn is_firmware_key(key: &str) -> bool {
+  key == "firmware" || key == REPUSH_KEY
+}
+
 /// Whether this `target_config` names a firmware image, which is the only
 /// case where a re-push has anything to reopen.
 pub fn has_firmware_target(config: &JsonString) -> bool {
