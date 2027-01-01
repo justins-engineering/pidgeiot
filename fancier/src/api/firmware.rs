@@ -1,6 +1,6 @@
 // Dovecote's firmware routes (docs/api.md's "Firmware" section). Firmware
-// images are catalogued per-flock, not per-pigeon (see capsules::FirmwareImage's
-// doc comment), and a pigeon's page reads only the images that pigeon may take
+// images are in a catalog the organization's flocks share (see
+// capsules::FirmwareImage's doc comment), and a pigeon's page reads only the images that pigeon may take
 // (`list_for_pigeon`) and may bind one of them to itself (`bind`) -- assigning one
 // is a separate concern handled through the existing `api::pigeons::update_shadow`,
 // not here.

@@ -213,7 +213,7 @@ pub use firmware::sha256_hex;
 pub use firmware::{
   IMAGE_BUSY, NOT_SERVED, abandon, begin_catalog, bind_firmware, catalog_lock_key, delete_firmware,
   end_catalog, finish_assignment, hold_assignment, list_pigeon_firmware, lock_catalog_image,
-  serves, upload_firmware,
+  release_firmware, serves, upload_firmware,
 };
 
 mod ops_probe;
@@ -289,7 +289,7 @@ pub use orgs::org_role_of;
 pub use orgs::remove_member;
 pub use orgs::revoke_invite;
 pub use orgs::send_invite_email;
-pub use orgs::set_flock_org;
+pub use orgs::transfer_flock;
 pub use orgs::update_organization;
 
 mod timezone;

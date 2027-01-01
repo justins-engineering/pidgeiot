@@ -100,10 +100,10 @@ fn bind_confirm_text(version: &str, short_sha: &str) -> String {
   text
 }
 
-/// The inline confirm for deleting an image from the flock's catalog.
+/// The inline confirm for deleting an image from the catalog.
 fn delete_confirm_text(version: &str, short_sha: &str) -> String {
   const HEAD: &str = "Delete ";
-  const TAIL: &str = ") from the flock's catalog?";
+  const TAIL: &str = ") from the catalog?";
   let mut text =
     String::with_capacity(HEAD.len() + version.len() + 2 + short_sha.len() + TAIL.len());
   text.push_str(HEAD);
@@ -146,16 +146,16 @@ fn delete_blocked(
 /// open/cancel/reopen cycle.
 ///
 /// Upload targets the flock (`api::firmware::upload`, `POST
-/// /flocks/:flock_id/firmware`) since firmware images are catalogued
-/// per-flock, not per-pigeon (`capsules::FirmwareImage`'s doc comment) --
+/// /flocks/:flock_id/firmware`) since firmware images are in a
+/// catalog its flocks share, not per-pigeon (`capsules::FirmwareImage`'s doc comment) --
 /// this pigeon's own "Upload Firmware" button is just a convenient place to
-/// reach the flock's catalog from. An upload is bound to this pigeon by
+/// reach the catalog from. An upload is bound to this pigeon by
 /// default, since an image built with its token belongs to it alone. The list
-/// is this pigeon's own (`api::firmware::list_for_pigeon`): the flock's
+/// is this pigeon's own (`api::firmware::list_for_pigeon`): the catalog's
 /// unbound images and those bound to it, never another pigeon's. An unbound
 /// row of this pigeon's board offers "Bind to this pigeon" (`api::firmware::bind`)
 /// after a confirm and takes the bound row from the response. Delete removes a
-/// row from the flock's catalog after a confirm and drops it from the local
+/// row from the catalog after a confirm and drops it from the local
 /// list. Each confirm, and the error that may follow it, is a row under the
 /// image's. The list is never read again to confirm a write (Hyperdrive's
 /// cache could answer the old one). Assignment goes through the existing
@@ -534,7 +534,7 @@ pub fn FirmwareModal(
                             current_target.as_ref(),
                         );
                         let delete_title = blocked
-                            .unwrap_or("Delete this image from the flock's catalog");
+                            .unwrap_or("Delete this image from the catalog");
                         let bind_question = (confirming_bind() == Some(image_id))
                             .then(|| bind_confirm_text(&image.version, &short_sha));
                         let delete_question = (confirming_delete() == Some(image_id))
@@ -901,6 +901,7 @@ mod tests {
       sha256: "aaaa".to_string(),
       board: None,
       bound_pigeon_id: bound.map(str::to_string),
+      released: false,
       uploaded_at: time::OffsetDateTime::UNIX_EPOCH,
     }
   }
@@ -942,10 +943,7 @@ mod tests {
   #[test]
   fn the_delete_confirm_names_the_image() {
     let text = delete_confirm_text("0.13.12", "56af496f0d2c");
-    assert_eq!(
-      text,
-      "Delete 0.13.12 (56af496f0d2c) from the flock's catalog?"
-    );
+    assert_eq!(text, "Delete 0.13.12 (56af496f0d2c) from the catalog?");
     assert_eq!(text.len(), text.capacity());
   }
 

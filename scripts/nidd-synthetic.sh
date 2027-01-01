@@ -1494,8 +1494,8 @@ note_log "$m"
 
 m=$(mark)
 gone=$(head -c 32 /dev/urandom | xxd -p -c 64)
-sql "INSERT INTO flock_firmware (flock_id, version, size, sha256, board)
-  VALUES ('$flock_a', 'nidd-synthetic-gone-$(date +%s)', 1280, '$gone', '$board');" >/dev/null
+sql "INSERT INTO flock_firmware (org_id, version, size, sha256, board)
+  VALUES ('$org_a', 'nidd-synthetic-gone-$(date +%s)', 1280, '$gone', '$board');" >/dev/null
 firmware="{\"version\":\"gone\",\"size\":1280,\"sha256\":\"$gone\"}"
 api a PUT "/pigeons/$pigeon/shadow" "{\"target_config\":{\"firmware\":$firmware}}"
 expect "a catalogued target R2 holds no object for is assigned" 200 "$status"

@@ -2730,7 +2730,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           }
         }
 
-        let Ok(marked) = crate::helpers::set_flock_org(&client, &flock_id, &payload.org_id).await
+        let mut client = client;
+        let Ok(marked) =
+          crate::helpers::transfer_flock(&mut client, &flock_id, &payload.org_id).await
         else {
           return Response::error(
             "Internal Server Error: org access granted but flock not yet marked -- retry is safe",
@@ -2739,9 +2741,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           .unwrap()
           .with_cors(&cors);
         };
-        // Deleted since the ownership check; a retry would only answer 403.
         let Some(transferred) = marked else {
-          return Response::error("Not Found: the flock no longer exists", 404)
+          return Response::error("Conflict: the flock was just transferred or deleted", 409)
             .unwrap()
             .with_cors(&cors);
         };
@@ -4161,6 +4162,72 @@ async fn main(req: Request, env: Env, ctx: Context) -> worker::Result<Response> 
           Err(_) => Response::error("Internal Server Error", 500)
             .unwrap()
             .with_cors(&cors),
+        }
+      },
+    )
+    .put_async(
+      "/flocks/:flock_id/firmware/:firmware_id/release",
+      |mut req, ctx: RouteContext<()>| async move {
+        let cors = build_cors(&ctx.env, &req);
+        let Ok(principal) = require_principal(&req, &ctx.env).await else {
+          return Response::error("Unauthorized", 401)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(flock_id) = ctx
+          .param("flock_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Flock ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Some(firmware_id) = ctx
+          .param("firmware_id")
+          .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+          return Response::error("Firmware ID cannot be empty or invalid", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        let Ok(body) = req.json::<capsules::FirmwareReleaseRequest>().await else {
+          return Response::error("Bad Request: Invalid JSON", 400)
+            .unwrap()
+            .with_cors(&cors);
+        };
+
+        get_db!(ctx.env, client, &cors);
+        let Ok(access) = crate::helpers::authorize_flock(
+          &client,
+          &flock_id.to_string(),
+          &principal,
+          crate::helpers::FlockAction::Manage,
+        )
+        .await
+        else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        if access.is_none() {
+          return Response::error("Forbidden: Only flock managers can release firmware", 403)
+            .unwrap()
+            .with_cors(&cors);
+        }
+
+        let Ok(outcome) =
+          crate::helpers::release_firmware(&client, &flock_id, &firmware_id, body.released).await
+        else {
+          return Response::error("Internal Server Error", 500)
+            .unwrap()
+            .with_cors(&cors);
+        };
+        match outcome {
+          Ok(Some(image)) => Response::from_json(&image)?.with_cors(&cors),
+          Ok(None) => Response::error("Not Found: no such image in this flock's catalog", 404)
+            .unwrap()
+            .with_cors(&cors),
+          Err((status, message)) => Response::error(message, status).unwrap().with_cors(&cors),
         }
       },
     )

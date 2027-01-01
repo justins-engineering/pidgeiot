@@ -564,9 +564,21 @@ pub async fn organization_owns_flocks(tx: &Transaction<'_>, org_id: &Uuid) -> Re
   Ok(row.get::<_, i64>("flock_count") > 0)
 }
 
-/// Deletes the org row inside `tx`; membership and invite rows cascade. The caller has checked
-/// [`organization_owns_flocks`] and the org's billing (`billing_guard::delete_org_guarded`).
+/// Deletes the org row inside `tx`; its membership and invite rows and firmware catalog cascade.
+/// A pigeon it made that another organization holds takes that organization as its maker. The
+/// caller has checked [`organization_owns_flocks`] and the org's billing
+/// (`billing_guard::delete_org_guarded`).
 pub async fn delete_organization(tx: &Transaction<'_>, org_id: &Uuid) -> Result<()> {
+  tx.execute_typed(
+    "UPDATE pigeons SET maker_org_id = flocks.org_id
+     FROM flocks WHERE flocks.id = pigeons.flock_id AND pigeons.maker_org_id = $1;",
+    &[(org_id, Type::UUID)],
+  )
+  .await
+  .map_err(|e| {
+    console_error!("Org delete maker error: {e}");
+    Error::RustError("Internal Server Error".into())
+  })?;
   tx.execute_typed(
     "DELETE FROM organizations WHERE id = $1;",
     &[(org_id, Type::UUID)],
@@ -1119,6 +1131,41 @@ fn flock_from_row(row: &Row) -> Flock {
   }
 }
 
+/// Moves a personal flock into an organization, in one transaction: the flock
+/// ([`set_flock_org`]), its firmware catalog, and the organization as the maker of its pigeons
+/// that record none. `None` when no personal flock has the id.
+pub async fn transfer_flock(
+  client: &mut Client,
+  flock_id: &Uuid,
+  org_id: &Uuid,
+) -> Result<Option<Flock>> {
+  let db_error = |e| {
+    console_error!("Flock org transfer error: {e}");
+    Error::RustError("Internal Server Error".into())
+  };
+  let tx = super::rule_store::begin(client).await.map_err(db_error)?;
+  let moved = async {
+    // The flock's row first: an upload or a registration in it waits here, or is seen below.
+    let Some(flock) = set_flock_org(tx.client(), flock_id, org_id).await? else {
+      return Ok(None);
+    };
+    // The same bytes in both catalogs carry the same binding, so the organization's row stands.
+    for sql in [
+      "DELETE FROM flock_firmware own USING flock_firmware kept
+       WHERE own.flock_id = $1 AND kept.org_id = $2 AND kept.sha256 = own.sha256;",
+      "UPDATE flock_firmware SET flock_id = NULL, org_id = $2 WHERE flock_id = $1;",
+      "UPDATE pigeons SET maker_org_id = $2 WHERE flock_id = $1 AND maker_org_id IS NULL;",
+    ] {
+      tx.execute_typed(sql, &[(flock_id, Type::UUID), (org_id, Type::UUID)])
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(Some(flock))
+  }
+  .await;
+  super::rule_store::end(tx, moved, db_error).await
+}
+
 /// Marks a flock org-owned -- called by the transfer route AFTER every
 /// pigeon DO has durably received the org ACL row (the DO write is the
 /// authoritative one and is NOT best-effort; this Postgres flip is the
@@ -1126,7 +1173,8 @@ fn flock_from_row(row: &Row) -> Flock {
 /// some harmlessly-early org ACL rows, and the transfer can simply be
 /// retried -- the DO grant is an idempotent upsert).
 ///
-/// Returns the row as this write left it, `None` when no flock has the id. The route answers
+/// Returns the row as this write left it, `None` when no personal flock has the id: another
+/// transfer may have finished since the route looked. The route answers
 /// with it rather than re-reading: Hyperdrive would serve that read from the cache the route's
 /// own pre-write lookup seeded, still showing the flock personal.
 pub async fn set_flock_org(
@@ -1136,7 +1184,7 @@ pub async fn set_flock_org(
 ) -> Result<Option<Flock>> {
   let rows = client
     .query_typed(
-      "UPDATE flocks SET org_id = $2 WHERE id = $1
+      "UPDATE flocks SET org_id = $2 WHERE id = $1 AND org_id IS NULL
        RETURNING id, user_id, org_id, name, service_plan, created_at, updated_at,
          ARRAY(SELECT pigeons.id FROM pigeons WHERE pigeons.flock_id = flocks.id) AS pigeon_ids;",
       &[(flock_id, Type::UUID), (org_id, Type::UUID)],

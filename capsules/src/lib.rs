@@ -1609,15 +1609,13 @@ pub struct FirmwareTarget {
   pub sha256: String,
 }
 
-/// One uploaded firmware image, catalogued per-flock in Postgres. Firmware
-/// images are shared across every pigeon in a flock (same hardware fleet),
-/// unlike per-pigeon state (connector, telemetry_endpoint, etc.) which lives
-/// in that pigeon's own Durable Object -- flocks have no DO of their own
-/// (see `Flock` above), so this catalog lives purely in Postgres, with no
-/// `*Row` variant needed since Postgres hands back a native `OffsetDateTime`
-/// directly (same as `Flock`). The actual binary lives in R2,
+/// One uploaded firmware image, in the Postgres catalog its organization's
+/// flocks share (a personal flock has its own), unlike per-pigeon state
+/// (connector, telemetry_endpoint, etc.) which lives in that pigeon's own
+/// Durable Object. No `*Row` variant is needed since Postgres hands back a
+/// native `OffsetDateTime` directly (same as `Flock`). The actual binary lives in R2,
 /// content-addressed by `sha256` (key `firmware/<sha256>.bin`) --
-/// re-uploading identical bytes to the same flock (even under a new
+/// re-uploading identical bytes to the same catalog (even under a new
 /// `version` label) updates this row in place rather than duplicating the
 /// R2 object. A pigeon's *assigned* firmware is a separate, per-pigeon
 /// concern living in that pigeon's own shadow (see `FirmwareTarget` above),
@@ -1625,6 +1623,7 @@ pub struct FirmwareTarget {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FirmwareImage {
   pub id: Uuid,
+  /// The flock the catalog was read through.
   pub flock_id: Uuid,
   pub version: String,
   pub size: i64,
@@ -1638,9 +1637,12 @@ pub struct FirmwareImage {
   // `objects/pigeons.rs::check_firmware_board_compat` in `dovecote`.
   pub board: Option<String>,
   /// The one pigeon this image is built for, when its endpoint and token are in the bytes;
-  /// `None` for an image any pigeon of the flock may take. dovecote assigns and serves a bound
+  /// `None` for an image any pigeon of the catalog may take. dovecote assigns and serves a bound
   /// image to that pigeon only.
   pub bound_pigeon_id: Option<String>,
+  /// Whether its maker offers this image to the organizations that hold pigeons it made.
+  #[serde(default)]
+  pub released: bool,
   #[serde(with = "time::serde::rfc3339")]
   pub uploaded_at: OffsetDateTime,
 }
@@ -1666,6 +1668,12 @@ pub struct FirmwareUploadQuery {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FirmwareBindingRequest {
   pub pigeon_id: String,
+}
+
+/// Body of `PUT /flocks/:flock_id/firmware/:firmware_id/release`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct FirmwareReleaseRequest {
+  pub released: bool,
 }
 
 #[cfg(test)]

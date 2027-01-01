@@ -146,12 +146,13 @@ CREATE TABLE IF NOT EXISTS pigeon_telemetry_history (
 );
 
 -- FLOCK FIRMWARE Table
--- Firmware images are shared across every pigeon in a flock (same hardware
--- fleet) rather than duplicated per-pigeon, so this catalog lives here
+-- Firmware images are shared across every flock of an organization (a
+-- personal flock has its own catalog, see org_id below) rather than
+-- duplicated per-pigeon, so this catalog lives here
 -- rather than in each pigeon's own DO (which also can't hold MB-sized
 -- blobs -- see dovecote's CLAUDE.md). The actual binary lives in R2,
 -- content-addressed by sha256 (key `firmware/<sha256>.bin`); this table is
--- metadata + per-flock visibility only, and a row may be bound to one pigeon
+-- metadata + per-catalog visibility only, and a row may be bound to one pigeon
 -- (bound_pigeon_id below). A pigeon's *assigned* firmware is a
 -- separate, per-pigeon concern living in that pigeon's own shadow
 -- (pigeon_shadow.target_config.firmware), not here.
@@ -168,7 +169,7 @@ CREATE TABLE IF NOT EXISTS flock_firmware (
   -- firmware assignment is accepted; see capsules::FirmwareImage::board.
   board TEXT,
   -- The one pigeon this image is built for (its endpoint and token are in
-  -- the bytes); NULL for an image any pigeon of the flock may take. Every
+  -- the bytes); NULL for an image any pigeon of the catalog may take. Every
   -- row holding one sha256, and the R2 object's `bound_pigeon_id` metadata,
   -- agree on it. See infra/migrations/2026-11-25-firmware-binding.sql.
   bound_pigeon_id TEXT REFERENCES pigeons(id) ON DELETE CASCADE,
@@ -487,6 +488,28 @@ CREATE TABLE IF NOT EXISTS organization_invites (
 -- Org-owned flock marker. ON DELETE SET NULL is a safety net only -- org
 -- deletion is refused while any org-owned flock exists.
 ALTER TABLE flocks ADD COLUMN IF NOT EXISTS org_id UUID REFERENCES organizations(id) ON DELETE SET NULL;
+
+-- An organization's firmware catalog belongs to it, and only a personal flock's to the flock:
+-- one of the two ids is set. `released` marks an image its maker offers to the organizations
+-- that hold pigeons it made; one built for a single pigeon never is. See
+-- infra/migrations/2026-12-30-org-firmware.sql.
+ALTER TABLE flock_firmware ALTER COLUMN flock_id DROP NOT NULL;
+ALTER TABLE flock_firmware
+  ADD COLUMN IF NOT EXISTS org_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS released BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE flock_firmware DROP CONSTRAINT IF EXISTS flock_firmware_one_owner;
+ALTER TABLE flock_firmware ADD CONSTRAINT flock_firmware_one_owner
+  CHECK ((flock_id IS NULL) <> (org_id IS NULL));
+ALTER TABLE flock_firmware DROP CONSTRAINT IF EXISTS flock_firmware_released_unbound;
+ALTER TABLE flock_firmware ADD CONSTRAINT flock_firmware_released_unbound
+  CHECK (NOT released OR bound_pigeon_id IS NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_flock_firmware_catalog
+  ON flock_firmware (COALESCE(org_id, flock_id), sha256);
+
+-- The organization a pigeon was registered in, which a change of holder does not touch. NULL for
+-- a pigeon registered in a personal flock no organization has taken over.
+ALTER TABLE pigeons
+  ADD COLUMN IF NOT EXISTS maker_org_id UUID REFERENCES organizations(id) ON DELETE SET NULL;
 
 -- Denormalized flock-owner email -- needed to resolve an alert
 -- notification's recipient without a Kratos admin-API call from the edge

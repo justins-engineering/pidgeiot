@@ -428,9 +428,12 @@ where
                'variant', (SELECT k FROM jsonb_object_keys(p.connector) AS k LIMIT 1)
              )), '[]')::text
             FROM pigeons p WHERE p.flock_id = $1) AS members,
-           (SELECT board FROM flock_firmware WHERE flock_id = $1 AND sha256 = $3) AS image_board,
-           (SELECT bound_pigeon_id IS NOT NULL FROM flock_firmware
-            WHERE flock_id = $1 AND sha256 = $3) AS image_bound;",
+           (SELECT ff.board FROM flock_firmware ff WHERE ff.sha256 = $3
+              AND COALESCE(ff.org_id, ff.flock_id) = COALESCE(flocks.org_id, flocks.id))
+             AS image_board,
+           (SELECT ff.bound_pigeon_id IS NOT NULL FROM flock_firmware ff WHERE ff.sha256 = $3
+              AND COALESCE(ff.org_id, ff.flock_id) = COALESCE(flocks.org_id, flocks.id))
+             AS image_bound;",
         &[
           (flock_id, Type::UUID),
           (&config_json, Type::TEXT),
@@ -503,7 +506,8 @@ pub async fn read_flock_layer(client: &Client, flock_id: &Uuid) -> Result<Option
     .query_typed(
       "SELECT f.target_config::text AS flock_config, f.config_version,
          (SELECT ff.board FROM flock_firmware ff
-          WHERE ff.flock_id = f.id AND ff.sha256 = f.target_config #>> '{firmware,sha256}')
+          WHERE COALESCE(ff.org_id, ff.flock_id) = COALESCE(f.org_id, f.id)
+            AND ff.sha256 = f.target_config #>> '{firmware,sha256}')
            AS firmware_board
        FROM flocks f WHERE f.id = $1;",
       &[(flock_id, Type::UUID)],
@@ -552,7 +556,9 @@ pub async fn hold_flock_apply<'c>(
     let rows = tx
       .query_typed(
         "SELECT bound_pigeon_id, now() AS read_at
-         FROM flock_firmware WHERE flock_id = $1 AND sha256 = $2;",
+         FROM flock_firmware
+         WHERE sha256 = $2 AND COALESCE(org_id, flock_id) =
+           (SELECT COALESCE(f.org_id, f.id) FROM flocks f WHERE f.id = $1);",
         &[(flock_id, Type::UUID), (&sha256, Type::TEXT)],
       )
       .await
@@ -606,7 +612,8 @@ pub async fn mirror_flock_apply_pg_db(
        RETURNING
          (SELECT target_config::text FROM flocks WHERE id = $8) AS flock_config,
          (SELECT config_version FROM flocks WHERE id = $8) AS config_version,
-         (SELECT ff.board FROM flocks f JOIN flock_firmware ff ON ff.flock_id = f.id
+         (SELECT ff.board FROM flocks f
+            JOIN flock_firmware ff ON COALESCE(ff.org_id, ff.flock_id) = COALESCE(f.org_id, f.id)
           WHERE f.id = $8 AND ff.sha256 = f.target_config #>> '{firmware,sha256}')
            AS firmware_board;",
       &[
