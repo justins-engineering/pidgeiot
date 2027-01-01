@@ -1876,7 +1876,9 @@ the commit, which a deploy does to every object: the write answers `500`, and th
 the image until the pigeon's next mirror write. `500` when this pigeon has no shadow row in
 Postgres: nothing is assigned, since a delete could not see the target. `503` "this image is
 being changed; try again" when another write of the image, such as a bind putting its bytes
-again, held its catalog lock past a two-second wait: nothing is assigned.
+again, held its catalog lock past a two-second wait: nothing is assigned. A write that drops this
+pigeon's own `firmware` key and so goes back to the flock's image takes the same lock and answers
+the same `500` and `503`; where the image would be a `400` or `409`, it is skipped instead.
 
 #### `GET /flocks/:flock_id/shadow/versions`
 
@@ -2171,11 +2173,16 @@ downlink frame carries.
 
 A flock's `firmware` applies only to the pigeons tagged with the image's board. Any other member
 takes the rest of the layer, leaves the image out of its `flock_config`, and says so in
-`flock_apply_error`; what it runs does not change. The board is checked when the image changes, so
-a pigeon that already targets the image keeps it if it is tagged with another board later, and
-a pigeon that drops its own `firmware` key goes back to the flock's image only if it is tagged with
-that image's board then. A pigeon tagged with the image's board after skipping it takes it with the
-flock's next write or resync.
+`flock_apply_error`; what it runs does not change. The board is checked when the image a pigeon
+targets changes:
+
+- A pigeon that already targets the image keeps it if it is tagged with another board later, even
+  when it then drops an own `firmware` key that names the same image.
+- A pigeon that took the flock's image, then set another image or `null` of its own, goes back to
+  the flock's when it drops that key, if it is tagged with the image's board then. Otherwise it
+  skips it.
+- A pigeon that skipped the image takes it with the flock's next write or resync once it is tagged
+  with the image's board. Dropping an own `firmware` key before that does not bring it.
 
 Writing the same layer
 again is a **resync**: it moves `config_version` and re-sends to every member, and members already
