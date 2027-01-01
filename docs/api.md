@@ -1072,7 +1072,7 @@ says whether any follow the last. `400` for a `before` that is not a UUID, `403`
 | `id`, `at` | The entry's id, and when the change was asked for |
 | `user_id`, `email` | Who asked, and their address at the time. `email` is `null` once their account is deleted |
 | `action` | What was done, such as `pigeon_deleted`. `capsules::activity_label` lists them all |
-| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made, and `subject` is for an invited address older than 7 days or the address of a deleted account |
+| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made and for an accepted invitation, and `subject` is for an invited address older than 7 days or the address of a deleted account |
 | `detail` | A few words more, or `null`: the config keys whose value changes on the pigeon or flock, a firmware version, the old and new role |
 | `went_through` | `true` once the change was made, `false` when it was refused, `null` while it runs or when the answer was a `5xx`, which cannot say |
 
@@ -1083,9 +1083,9 @@ address is kept as its host, a shell command as its first word and a config as i
 
 **Recorded first.** These answer `503` and do nothing when the entry cannot be saved: registering,
 deleting, moving, or sharing a pigeon, its credentials, remote shell, forwarding address, and
-config, a flock's config, transfer, and deletion, every firmware route, and members and invites. They also
-answer `403` to someone outside the organization before the route itself looks. Any other change
-goes on, and the loss is logged.
+config, a flock's config, transfer, and deletion, every firmware route, members and invites, and
+deleting the organization. They also answer `403` to someone outside the organization before the
+route itself looks. Any other change goes on, and the loss is logged.
 
 #### `GET /orgs/:org_id/billing`
 
@@ -2211,10 +2211,11 @@ takes the rest of the layer, leaves the image out of its `flock_config`, and say
 targets changes:
 
 - A pigeon that already targets the image keeps it if it is tagged with another board later, even
-  when it then drops an own `firmware` key that names the same image.
+  when it then drops an own `firmware` key that names the same image. A key with another
+  `version` names another image, even for the same bytes.
 - A pigeon that took the flock's image, then set another image or `null` of its own, goes back to
   the flock's when it drops that key, if it is tagged with the image's board then. Otherwise it
-  skips it.
+  skips it, and the next point applies.
 - A pigeon that skipped the image takes it with the flock's next write or resync once it is tagged
   with the image's board. Dropping an own `firmware` key before that does not bring it.
 

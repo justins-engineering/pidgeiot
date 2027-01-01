@@ -15,7 +15,8 @@ pub struct ActivityEntry {
   pub email: Option<String>,
   /// What was done, as [`activity_label`] knows it.
   pub action: String,
-  /// The id of what it was done to; `None` for a thing the change itself made.
+  /// The id of what it was done to; `None` for a thing the change itself made, and for an
+  /// accepted invitation.
   pub subject_id: Option<String>,
   /// Its name at the time.
   pub subject: Option<String>,
