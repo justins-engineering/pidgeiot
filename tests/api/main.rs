@@ -36,6 +36,7 @@ mod flock_firmware_own_image;
 mod flock_firmware_owner_view;
 mod flock_firmware_returns;
 mod flock_firmware_skip;
+mod flock_firmware_skipped_since;
 mod flock_firmware_write;
 mod flock_fuzz;
 mod flock_image_boards;
