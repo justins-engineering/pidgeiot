@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::{
   FLOCK_FIRMWARE_SKIPPED, FirmwareTarget, FlockConfig, JsonString, NIDD_MAX_TARGET_CONFIG_BYTES,
-  PigeonShadow, effective_text, flock_firmware_fits, parse_layer,
+  PigeonShadow, effective_text, firmware_from_flock, flock_firmware_fits, parse_layer,
 };
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, types::Type};
@@ -286,6 +286,22 @@ pub fn decide_apply(input: ApplyInput<'_>) -> ApplyDecision {
 pub fn targets_flock_image(current_target: &str, flock_layer: &Map<String, Value>) -> bool {
   parse_layer(current_target)
     .is_some_and(|target| target.get("firmware") == flock_layer.get("firmware"))
+}
+
+/// The flock's image, when writing `pigeon_layer` would put it in the target and it is not there
+/// now: the write drops the pigeon's own image or its opt-out. Only then is it checked against
+/// the pigeon again.
+pub fn returning_flock_image<'a>(
+  current_target: &str,
+  flock_layer: &'a Map<String, Value>,
+  pigeon_layer: &Map<String, Value>,
+) -> Option<&'a Value> {
+  if !firmware_from_flock(flock_layer, pigeon_layer)
+    || targets_flock_image(current_target, flock_layer)
+  {
+    return None;
+  }
+  flock_layer.get("firmware")
 }
 
 /// Set once this isolate has found the flock-config columns.

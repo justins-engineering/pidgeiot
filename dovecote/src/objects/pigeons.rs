@@ -1,7 +1,7 @@
 use crate::helpers::ValuesFormat;
 use crate::helpers::flock_config::{
   ApplyDecision, ApplyInput, FlockApplyAnswer, FlockConfigApply, FlockMoveAnswer, decide_apply,
-  is_field_pigeon, targets_flock_image,
+  is_field_pigeon, returning_flock_image,
 };
 use crate::helpers::nidd::{
   NIDD_CLAIM_KEY_BYTES, NIDD_FOTA_CHUNK_BYTES, NIDD_FOTA_READ_LIMIT, NIDD_FOTA_SHA_CHARS,
@@ -26,7 +26,7 @@ use capsules::{
   PigeonDetail, PigeonHolder, PigeonLogChunk, PigeonLogChunkRow, PigeonRow, PigeonShadow,
   PigeonShadowReportRequest, PigeonShadowRow, PigeonShadowUpdateRequest, PigeonShadowView,
   PigeonShadowViewRow, PigeonSuspensionRequest, PigeonUpdateRequest, TelemetryEndpoint,
-  firmware_from_flock, parse_layer, unwrap_or_return_response,
+  parse_layer, unwrap_or_return_response,
 };
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -3284,14 +3284,14 @@ async fn update_shadow(pigeons: &Pigeons, mut req: Request) -> Result<Response> 
   // image's catalog lock is held from the check to the commit after this pigeon's own write, so a
   // delete or bind of the image cannot land between them.
   let own_image = pigeon_layer.get("firmware").filter(|v| !v.is_null());
-  let flock_image = match returning_flock_image(pigeons, pigeon_layer) {
-    Ok(image) => image,
-    Err(e) => {
+  let (flock_layer, target) = match (read_layers(&pigeons.sql), read_shadow(pigeons)) {
+    (Ok(layers), Ok(shadow)) => (layers.flock_layer(), shadow.target_config.to_string()),
+    (Err(e), _) | (_, Err(e)) => {
       console_error!("Shadow UPDATE: layers READ error: {e}");
       return Response::error("Internal Server Error", 500);
     }
   };
-  let image = own_image.or(flock_image.as_ref());
+  let image = own_image.or(returning_flock_image(&target, &flock_layer, pigeon_layer));
   let mut client = None;
   if image.is_some() {
     match crate::helpers::get_db_client(&pigeons.env).await {
@@ -3373,23 +3373,6 @@ fn changes_firmware(
   ["firmware", "firmware_repush"]
     .iter()
     .any(|key| stored.get(*key) != written.get(*key))
-}
-
-/// The flock's image, when writing `pigeon_layer` would put it in the target and it is not there
-/// now: the write drops the pigeon's own image or its opt-out.
-fn returning_flock_image(
-  pigeons: &Pigeons,
-  pigeon_layer: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Option<serde_json::Value>> {
-  let mut flock_layer = read_layers(&pigeons.sql)?.flock_layer();
-  if !firmware_from_flock(&flock_layer, pigeon_layer) {
-    return Ok(None);
-  }
-  let target = read_shadow(pigeons)?.target_config.to_string();
-  if targets_flock_image(&target, &flock_layer) {
-    return Ok(None);
-  }
-  Ok(flock_layer.remove("firmware"))
 }
 
 /// Writes the shadow PUT's pigeon layer and the target merged from it, synchronously, and

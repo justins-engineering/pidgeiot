@@ -13,8 +13,9 @@ use tokio_postgres::{Client, types::Type};
 use uuid::Uuid;
 use worker::{Context, Env, Error, Method, Request, Response, Result, Url, console_error};
 
+use crate::helpers::flock_config::returning_flock_image;
 use crate::helpers::schema::missing_schema_objects;
-use crate::helpers::{get_db_client, sha256_hex};
+use crate::helpers::{get_db_client, may_take_image, sha256_hex};
 use crate::require_auth_session;
 
 /// Entries on one page of the record.
@@ -445,10 +446,12 @@ fn capped(text: Option<String>) -> Option<String> {
 }
 
 /// The config a pigeon runs, as text, and the one it will run once `own` is its own layer. The
-/// layers alone would name keys the flock supplies as added or removed. `None` for a deleted
-/// pigeon the database still lists.
+/// layers alone would name keys the flock supplies as added or removed. A flock's image the write
+/// would bring back is left out where the route will skip it. `None` for a deleted pigeon the
+/// database still lists.
 async fn running_configs(
   env: &Env,
+  client: &Client,
   pigeon_id: &str,
   own: &Value,
 ) -> Result<Option<(String, Value)>> {
@@ -460,10 +463,19 @@ async fn running_configs(
   let Some(view) = answer.json::<Option<PigeonShadowView>>().await? else {
     return Ok(None);
   };
-  let flock = parse_layer(&view.flock_config.to_string()).unwrap_or_default();
+  let before = view.shadow.target_config.to_string();
   // The route refuses anything but an object.
-  let after = own.as_object().map(|own| effective_config(&flock, own));
-  Ok(Some((view.shadow.target_config.to_string(), json!(after))))
+  let Some(own) = own.as_object() else {
+    return Ok(Some((before, Value::Null)));
+  };
+  let mut flock = parse_layer(&view.flock_config.to_string()).unwrap_or_default();
+  if let Some(image) = returning_flock_image(&before, &flock, own) {
+    let sha256 = image["sha256"].as_str().unwrap_or_default();
+    if !may_take_image(client, &pigeon_id.to_ascii_lowercase(), sha256).await? {
+      flock.remove("firmware");
+    }
+  }
+  Ok(Some((before, json!(effective_config(&flock, own)))))
 }
 
 /// Records a change before the router sees it, and gives the entry to close once it is answered.
@@ -577,7 +589,7 @@ async fn open_entry(
       target: Target::Pigeon(id),
       ..
     } => {
-      let configs = running_configs(env, id, &body["target_config"]).await?;
+      let configs = running_configs(env, &client, id, &body["target_config"]).await?;
       configs.and_then(|(before, after)| {
         detail_of(action, &json!({ "target_config": after }), Some(&before))
       })

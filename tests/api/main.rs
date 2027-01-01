@@ -70,6 +70,7 @@ mod org_activity_people;
 mod org_activity_read;
 mod org_activity_refusals;
 mod org_activity_secrets;
+mod org_activity_skipped_image;
 mod org_alert_mail;
 mod org_firmware_catalog;
 mod org_firmware_changes;
