@@ -290,6 +290,35 @@ async fn check_assignment(
   Ok(Ok(()))
 }
 
+/// Whether [`assign_check`] gives `pigeon_id` the image of this sha256, by the board and flock in
+/// the Postgres mirror, without the lock and the mirror write of [`hold_assignment`]: for the
+/// activity record, which only says what a write will do. `now()` keeps a fresh board tag from
+/// being hidden by Hyperdrive's cache.
+pub async fn may_take_image(client: &Client, pigeon_id: &str, sha256: &str) -> Result<bool> {
+  ensure_flock_firmware_table(client).await?;
+  let rows = client
+    .query_typed(
+      "SELECT p.board AS pigeon_board, ff.board, ff.bound_pigeon_id, now() AS read_at
+       FROM pigeons p JOIN flocks f ON f.id = p.flock_id
+         JOIN flock_firmware ff ON COALESCE(ff.org_id, ff.flock_id) = COALESCE(f.org_id, f.id)
+       WHERE p.id = $1 AND ff.sha256 = $2;",
+      &[(&pigeon_id, Type::TEXT), (&sha256, Type::TEXT)],
+    )
+    .await
+    .map_err(|e| {
+      console_error!("Firmware catalog entry lookup error: {e}");
+      Error::RustError("Internal Server Error".into())
+    })?;
+  let Some(row) = rows.first() else {
+    return Ok(false);
+  };
+  let entry = CatalogEntry {
+    board: row.get("board"),
+    bound_pigeon_id: row.get("bound_pigeon_id"),
+  };
+  Ok(assign_check(Some(&entry), row.get("pigeon_board"), pigeon_id).is_ok())
+}
+
 /// Ends a [`hold_assignment`] after the pigeon's object wrote its target: mirrors the object's
 /// `shadow` when it could be read, then commits. The version matters as much as the config: a
 /// mirror write from a view read before this one carries an older `target_version`, which

@@ -108,7 +108,7 @@ test("a maker sets up a customer's devices and leaves", async ({ page }) => {
       .getByRole('button', { name: 'Remove' }).click();
     await page.getByRole('button', { name: 'Remove Member' }).click();
     await expect(main.getByRole('heading', { name: 'Members (1)' })).toBeVisible();
-    await expect(main.getByText(maker.email)).toHaveCount(0);
+    await expect(main.getByRole('row').filter({ hasText: maker.email })).toHaveCount(0);
     await signOut(page);
   });
 

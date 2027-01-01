@@ -40,7 +40,7 @@ unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
 # The level that is running, empty between levels.
 LEVEL=
 LEVEL_BEGAN=0
-declare -A CEILINGS=([unit]=120 [integration]=600 [system]=1200)
+declare -A CEILINGS=([unit]=120 [integration]=900 [system]=1200)
 
 now_ms() {
   echo $((${EPOCHREALTIME/[^0-9]/} / 1000))

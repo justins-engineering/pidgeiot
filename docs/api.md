@@ -45,6 +45,7 @@ dashboard route's marker names the role it needs on top of a valid session, and
 | [`GET /orgs/:org_id/business-details`](#get-orgsorg_idbusiness-details) | owner | Read the invoicing name and tax registration |
 | [`PUT /orgs/:org_id/business-details`](#put-orgsorg_idbusiness-details) | owner | Replace the invoicing name and tax registration |
 | [`GET /orgs/:org_id/notice`](#get-orgsorg_idnotice) | any member | Read whether the org is paused or at a limit |
+| [`GET /orgs/:org_id/activity`](#get-orgsorg_idactivity) | owner/admin | Read the record of what people changed |
 | [`GET /orgs/:org_id/billing`](#get-orgsorg_idbilling) | owner/admin | Read plan, entitlement and usage against allowance |
 | [`POST /orgs/:org_id/billing/checkout`](#post-orgsorg_idbillingcheckout) | owner | Mint a Stripe Checkout URL for a paid tier |
 | [`POST /orgs/:org_id/billing/portal`](#post-orgsorg_idbillingportal) | owner | Mint a Stripe billing portal URL |
@@ -374,6 +375,8 @@ limits that do exist are:
 | New-signature ops emails | 5 / hour, global; overflow folded into the next allowed email as a suppressed count | `helpers/errors.rs` |
 | Stored error events per signature | newest 200 kept (each group's oldest 5 and all manual reports exempt) | `helpers/errors.rs` retention sweep on the 5-minute cron |
 | Stored error events age | 90 days, keyed on server-side `received_at` | `helpers/errors.rs` retention sweep |
+| Activity record age | 12 months | `helpers/activity.rs`. Older entries are never answered, and the 5-minute cron deletes them |
+| Invited address in the activity record | 7 days | `helpers/activity.rs`. The entry stays without its `subject`, and the 5-minute cron deletes the address |
 
 Three notes on the device limiters:
 
@@ -547,6 +550,7 @@ the dashboard calls `viewer` "View-only":
 | Invite members (`POST /orgs/:id/invites`), view/revoke invites | yes | yes (but cannot invite an `owner`) | no | no |
 | Change member roles (`PUT /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`'s, and never to `owner`) | no | no |
 | Read whether the org is paused or at a limit (`GET /orgs/:id/notice`) | yes | yes | yes | yes |
+| Read the activity record (`GET /orgs/:id/activity`) | yes | yes | no | no |
 | Remove members (`DELETE /orgs/:id/members/:user_id`) | yes | yes (but never an `owner`) | self-removal (leave) only | self-removal (leave) only |
 | Org-owned flocks: view (list, pigeons list, telemetry history, firmware list, alerts list/state) | yes | yes | yes | yes |
 | Org-owned flocks: manage (create pigeons, upload, bind, release, and delete firmware, be a transfer target) | yes | yes | no | no |
@@ -679,7 +683,8 @@ has.
 
 Deletes the org **only when it owns no flocks** (`409` otherwise — transfer or delete them
 first). Membership and invite rows and the firmware catalog cascade, and a pigeon it made that
-another organization holds takes that organization as its maker. Returns `200` with an empty body.
+another organization holds takes that organization as its maker. Its
+[activity record](#get-orgsorg_idactivity) is deleted with it. Returns `200` with an empty body.
 
 An org with a Stripe customer is deleted only when Stripe holds no subscription for it that has
 not ended: the route takes the same billing lock as
@@ -738,6 +743,8 @@ seat** — the count is members plus unaccepted, unexpired invites, the same set
 its way past it and discover the problem when a colleague accepts, which is the worst place to
 find out. `POST /invites/accept` is therefore not gated: the seat was already spent when the
 invite was sent.
+
+`400` for an address without an `@` or with a control character in it.
 
 #### `GET /orgs/:org_id/invites`
 
@@ -1052,6 +1059,34 @@ Returns `capsules::OrganizationNotice` (`{ notice }`): `"paused"` once the month
 spent and devices' reports are refused, `"at_limit"` once the org holds as many devices as its plan
 allows, or `null`. An org at both limits reads `"paused"`. Always `null` on a plan that bills what
 goes over. `403` for non-members, `404` for an unknown org.
+
+#### `GET /orgs/:org_id/activity`
+
+**Auth:** owner/admin
+
+Returns `capsules::ActivityPage` (`{ entries, more }`): up to 50 entries of the organization's
+activity record, newest first. `?before=<entry id>` answers the entries after that one, and `more`
+says whether any follow the last. `400` for a `before` that is not a UUID, `403` for anyone else.
+
+| Field | Holds |
+|---|---|
+| `id`, `at` | The entry's id, and when the change was asked for |
+| `user_id`, `email` | Who asked, and their address at the time. `email` is `null` once their account is deleted |
+| `action` | What was done, such as `pigeon_deleted`. `capsules::activity_label` lists them all |
+| `subject_id`, `subject` | What it was done to, and its name at the time. `subject_id` is `null` for a thing the change itself made and for an accepted invitation, and `subject` is for an invited address older than 7 days or the address of a deleted account |
+| `detail` | A few words more, or `null`: the config keys whose value changes on the pigeon or flock, a firmware version, the old and new role |
+| `went_through` | `true` once the change was made, `false` when it was refused, `null` while it runs or when the answer was a `5xx`, which cannot say |
+
+**What is recorded.** Every change a person makes to the organization, its people, flocks, pigeons,
+firmware, alerts, rules, and shared dashboards. Reads are not, nor is a personal flock's change,
+which has no organization, nor what a device or Stripe does. A secret never is: a forwarding
+address is kept as its host, a shell command as its first word and a config as its keys.
+
+**Recorded first.** These answer `503` and do nothing when the entry cannot be saved: registering,
+deleting, moving, or sharing a pigeon, its credentials, remote shell, forwarding address, and
+config, a flock's config, transfer, and deletion, every firmware route, members and invites, and
+deleting the organization. They also answer `403` to someone outside the organization before the
+route itself looks. Any other change goes on, and the loss is logged.
 
 #### `GET /orgs/:org_id/billing`
 
@@ -2177,10 +2212,11 @@ takes the rest of the layer, leaves the image out of its `flock_config`, and say
 targets changes:
 
 - A pigeon that already targets the image keeps it if it is tagged with another board later, even
-  when it then drops an own `firmware` key that names the same image.
+  when it then drops an own `firmware` key that names the same image. A key with another
+  `version` names another image, even for the same bytes.
 - A pigeon that took the flock's image, then set another image or `null` of its own, goes back to
   the flock's when it drops that key, if it is tagged with the image's board then. Otherwise it
-  skips it.
+  skips it, and the next point applies.
 - A pigeon that skipped the image takes it with the flock's next write or resync once it is tagged
   with the image's board. Dropping an own `firmware` key before that does not bring it.
 

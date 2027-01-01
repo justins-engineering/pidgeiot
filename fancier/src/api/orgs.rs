@@ -16,11 +16,11 @@
 
 use crate::api::{fetch_json, fetch_json_any_status};
 use capsules::{
-  Flock, FlockTransferRequest, OrgNotice, OrgRole, Organization, OrganizationBusinessDetails,
-  OrganizationBusinessDetailsRequest, OrganizationCreateRequest, OrganizationDetail,
-  OrganizationInviteAcceptRequest, OrganizationInviteCreateRequest, OrganizationInviteCreated,
-  OrganizationMember, OrganizationMemberRoleUpdateRequest, OrganizationMembership,
-  OrganizationNotice, OrganizationUpdateRequest,
+  ActivityPage, Flock, FlockTransferRequest, OrgNotice, OrgRole, Organization,
+  OrganizationBusinessDetails, OrganizationBusinessDetailsRequest, OrganizationCreateRequest,
+  OrganizationDetail, OrganizationInviteAcceptRequest, OrganizationInviteCreateRequest,
+  OrganizationInviteCreated, OrganizationMember, OrganizationMemberRoleUpdateRequest,
+  OrganizationMembership, OrganizationNotice, OrganizationUpdateRequest,
 };
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -119,6 +119,21 @@ pub async fn detail(org_id: Uuid) -> Option<OrganizationDetail> {
 pub async fn notice(org_id: Uuid) -> Option<OrgNotice> {
   let response = fetch_json("GET", &format!("/orgs/{org_id}/notice"), None).await?;
   parse::<OrganizationNotice>(response).await?.notice
+}
+
+/// One page of the activity record: the newest, or the one after the entry `before`.
+pub async fn activity(org_id: Uuid, before: Option<Uuid>) -> Option<ActivityPage> {
+  let mut id = Uuid::encode_buffer();
+  // "/orgs/" + "/activity" + "?before=", and two hyphenated ids.
+  let mut path = String::with_capacity(23 + 2 * uuid::fmt::Hyphenated::LENGTH);
+  path.push_str("/orgs/");
+  path.push_str(org_id.hyphenated().encode_lower(&mut id));
+  path.push_str("/activity");
+  if let Some(before) = before {
+    path.push_str("?before=");
+    path.push_str(before.hyphenated().encode_lower(&mut id));
+  }
+  parse(fetch_json("GET", &path, None).await?).await
 }
 
 pub async fn rename(org_id: Uuid, name: &str) -> Option<Organization> {

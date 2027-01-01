@@ -13,7 +13,8 @@ So the order is forced and this script exists to hold it: inventory first,
 then delete through the product's own routes as the account, then sweep
 what no route reaches, then prove by direct psql that nothing is left, and
 only then the identity -- proving it afterwards would report the problem
-one step too late to fix.
+one step too late to fix. The sweep leaves an organization's activity
+entries and the account's id in them, without its address.
 
   scripts/purge-identities.py --env dev --identities ids.txt
   scripts/purge-identities.py --env both --candidates-from identities.json
@@ -31,8 +32,10 @@ argv. Recovery links reach the remote shell in a file it writes itself, so
 no token lands in either machine's argv. No connection string, cookie or
 token is printed or logged.
 
-Every table it reads must exist: apply infra/migrations/2026-11-07-dashboards.sql
-to a database before the first run against it.
+Every table it reads must exist: apply
+infra/migrations/2026-11-07-dashboards.sql to a database before the first
+run against it. The rule tables and organization_activity are passed over
+where their migration has not run.
 
 Docs: docs/infra/account-deletion.md is the procedure this implements and
 the DPA's Annex II G.3 refers to.
@@ -570,6 +573,18 @@ RULE_INVENTORY_QUERIES = {
                   " WHERE f.user_id = :'id'::uuid AND b.uploaded_at IS NOT NULL ORDER BY 1",
 }
 
+# The entries of organization_activity that hold an address of the account, as who made the
+# change and as what was changed. The sweep and the count share these, so they cannot disagree.
+# By id as well as by address: the account may have had another one before.
+ACTIVITY_EMAIL = ("(user_id = :'id'::uuid AND email IS NOT NULL)"
+                  " OR lower(email) = lower(:'email')")
+# An invited address is recorded as it was typed, so the space around it is not compared.
+ACTIVITY_SUBJECT = ("subject IS NOT NULL AND (subject_id = :'id'::uuid::text"
+                    " OR lower(btrim(subject, E' \\t\\r\\n')) = lower(:'email')"
+                    " OR (user_id = :'id'::uuid AND action = 'invite_accepted'))")
+ACTIVITY_COUNT = ("SELECT count(*) FROM organization_activity"
+                  f" WHERE ({ACTIVITY_EMAIL}) OR ({ACTIVITY_SUBJECT})")
+
 # The same columns, as one count each -- the post-apply proof.
 VERIFY_QUERIES = {
   "flocks.user_id": "SELECT count(*) FROM flocks WHERE user_id = :'id'::uuid",
@@ -626,6 +641,12 @@ RULE_VERIFY_QUERIES = {
 }
 
 
+def has_activity(db):
+  """A database has no organization_activity until its migration runs."""
+  rows = db.rows("SELECT count(*) WHERE to_regclass('organization_activity') IS NOT NULL")
+  return int(rows[0][0]) != 0
+
+
 def inventory(db, identity):
   """Capture everything before a single delete: pigeon ids are DO addresses."""
   out = {"env": db.name}
@@ -634,15 +655,20 @@ def inventory(db, identity):
     queries.update(RULE_INVENTORY_QUERIES)
   else:
     out.update({key: 0 if key == "rule_usage" else [] for key in RULE_INVENTORY_QUERIES})
+  if has_activity(db):
+    queries["activity"] = ACTIVITY_COUNT
+  else:
+    out["activity"] = 0
   for key, sql in queries.items():
     rows = db.rows(sql, id=identity["id"], email=identity["email"] or NO_EMAIL)
     out[key] = int(rows[0][0]) if key in ("signups", "errors", "contact", "usage",
-                                          "owner_email", "org_identity", "rule_usage") else rows
+                                          "owner_email", "org_identity", "rule_usage",
+                                          "activity") else rows
   return out
 
 
 def is_empty(inv):
-  return not any(inv.get(k) for k in (*INVENTORY_QUERIES, *RULE_INVENTORY_QUERIES))
+  return not any(inv.get(k) for k in (*INVENTORY_QUERIES, *RULE_INVENTORY_QUERIES, "activity"))
 
 
 # --- planning ----------------------------------------------------------
@@ -719,6 +745,9 @@ def plan_identity(identity, inventories, options):
     if inv["owner_email"]:
       notes.append(f"{env}: {inv['owner_email']} flock(s) owned by others carry this address "
                    "as owner_email; the sweep blanks it")
+    if inv.get("activity"):
+      notes.append(f"{env}: {inv['activity']} activity record entry(ies) hold an address of this "
+                   "account now")
     if inv["errors"]:
       steps.append({"env": env, "kind": "errors", "target": ""})
     for (scope_key,) in inv["dashboard_state"]:
@@ -777,9 +806,9 @@ def plan_orgs(env, inv, options, identity_id, org_flocks):
   return steps, holds, notes, gone
 
 
-def sweep_sql(mode, rules=False):
+def sweep_sql(mode, rules=False, activity=False):
   """What no route in the product reaches. One transaction per database; `rules` where the
-  rule tables exist."""
+  rule tables exist, `activity` where organization_activity does."""
   consent = "DELETE FROM consent_events WHERE identity_id = :'id'::uuid"
   if mode == "erasure":
     # Article 17(3)(e): the acceptance record is the evidence of the
@@ -822,7 +851,13 @@ def sweep_sql(mode, rules=False):
     # never an id, so the platform's totals stay.
     ("rule_usage", "DELETE FROM rule_usage"
                    " WHERE scope = :'id' OR scope = ANY(:'orgs'::text[])"),
-  ] if rules else [])
+  ] if rules else []) + ([
+    # The record belongs to the organization, so its entries stay without the address.
+    ("organization_activity.email", "UPDATE organization_activity SET email = NULL"
+                                    f" WHERE {ACTIVITY_EMAIL}"),
+    ("organization_activity.subject", "UPDATE organization_activity SET subject = NULL"
+                                      f" WHERE {ACTIVITY_SUBJECT}"),
+  ] if activity else [])
 
 
 # --- the product's own routes ------------------------------------------
@@ -936,6 +971,20 @@ def confirm(expected):
     die("count did not match; nothing was changed")
 
 
+def sweep_database(db, identity, plan, mode):
+  """Sweep one database for one account, in one transaction. Returns the status for the
+  run's log."""
+  if db.name in plan["empty_envs"]:
+    # The inventory covers every column the sweep touches, so an empty
+    # one means there is nothing to write.
+    return "nothing-to-sweep"
+  orgs = "{" + ",".join(plan["deleted_orgs"].get(db.name, [])) + "}"
+  statements = "\n".join(sql + ";" for _label, sql in
+                         sweep_sql(mode, db.has_rule_tables(), has_activity(db)))
+  db.script(statements, id=identity["id"], email=identity["email"] or NO_EMAIL, orgs=orgs)
+  return "applied"
+
+
 def purge_one(plan, identity, databases, kratos, run, options):
   """Objects through the product, then SQL, then the row check, then the identity.
 
@@ -981,17 +1030,8 @@ def purge_one(plan, identity, databases, kratos, run, options):
     key = f"{env}:sweep"
     if run.done(identity["id"], key):
       continue
-    if env in plan["empty_envs"]:
-      # The inventory covers every column the sweep touches, so an empty
-      # one means there is nothing to write.
-      run.log(identity=identity["id"], env=env, step="sweep", status="nothing-to-sweep")
-      run.mark(identity["id"], key)
-      continue
-    orgs = "{" + ",".join(plan["deleted_orgs"].get(env, [])) + "}"
-    statements = "\n".join(sql + ";" for _label, sql
-                           in sweep_sql(options["mode"], db.has_rule_tables()))
-    db.script(statements, id=identity["id"], email=identity["email"] or NO_EMAIL, orgs=orgs)
-    run.log(identity=identity["id"], env=env, step="sweep", status="applied")
+    status = sweep_database(db, identity, plan, options["mode"])
+    run.log(identity=identity["id"], env=env, step="sweep", status=status)
     run.mark(identity["id"], key)
 
   left = verify_rows(identity, plan, databases)
@@ -1053,6 +1093,8 @@ def verify_rows(identity, plan, databases):
     queries = dict(VERIFY_QUERIES)
     if db.has_rule_tables():
       queries.update(RULE_VERIFY_QUERIES)
+    if has_activity(db):
+      queries["organization_activity"] = ACTIVITY_COUNT
     for label, sql in queries.items():
       left = db.count(sql, id=identity["id"], email=identity["email"] or NO_EMAIL,
                       orgs=orgs, pigeons=pigeons, flocks=flocks)

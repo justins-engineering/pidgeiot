@@ -213,7 +213,7 @@ pub use firmware::sha256_hex;
 pub use firmware::{
   IMAGE_BUSY, NOT_SERVED, abandon, begin_catalog, bind_firmware, catalog_lock_key, delete_firmware,
   end_catalog, finish_assignment, hold_assignment, list_pigeon_firmware, lock_catalog_image,
-  release_firmware, serves, upload_firmware,
+  may_take_image, release_firmware, serves, upload_firmware,
 };
 
 mod ops_probe;
@@ -266,6 +266,9 @@ pub use dashboards::load_dashboard;
 pub use dashboards::resolve_dashboard_access;
 pub use dashboards::stored_layout;
 pub use dashboards::update_dashboard;
+
+mod activity;
+pub use activity::{close_after_response, open_activity, read_activity, sweep_activity};
 
 mod orgs;
 pub use orgs::FlockAction;

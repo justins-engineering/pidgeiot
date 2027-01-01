@@ -36,6 +36,10 @@ pub use consent::{
   MARKETING_EMAIL_PURPOSE, MAX_CONSENT_CONTEXT_BYTES, consent_transition,
 };
 
+/// An organization's activity record, and its actions in words.
+pub mod activity;
+pub use activity::{ActivityEntry, ActivityPage, activity_label};
+
 // Cloudflare Access login alerts: one record of Access's authentication log and the ops email.
 pub mod access_logins;
 pub use access_logins::{AccessLogin, format_access_login_email};

@@ -489,6 +489,27 @@ CREATE TABLE IF NOT EXISTS organization_invites (
 -- deletion is refused while any org-owned flock exists.
 ALTER TABLE flocks ADD COLUMN IF NOT EXISTS org_id UUID REFERENCES organizations(id) ON DELETE SET NULL;
 
+-- Each organization's activity record, kept 12 months. Column-by-column reasoning lives in
+-- infra/migrations/2026-12-30-org-activity.sql.
+CREATE TABLE IF NOT EXISTS organization_activity (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  user_id UUID NOT NULL,
+  email TEXT,
+  action TEXT NOT NULL,
+  subject_id TEXT,
+  subject TEXT,
+  detail TEXT,
+  went_through BOOLEAN
+);
+CREATE INDEX IF NOT EXISTS idx_organization_activity_org
+  ON organization_activity(org_id, at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_organization_activity_at ON organization_activity(at);
+-- The one that drops invited people's addresses after 7 days.
+CREATE INDEX IF NOT EXISTS idx_organization_activity_address
+  ON organization_activity(at) WHERE subject LIKE '%@%';
+
 -- An organization's firmware catalog belongs to it, and only a personal flock's to the flock:
 -- one of the two ids is set. `released` marks an image its maker offers to the organizations
 -- that hold pigeons it made; one built for a single pigeon never is. See
