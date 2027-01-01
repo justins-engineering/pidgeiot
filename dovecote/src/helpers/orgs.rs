@@ -12,12 +12,13 @@
 //! [`authorize_flock`], the single gateway-side authz helper (its DO-side
 //! counterpart is `objects/pigeons.rs::authorize_dashboard`).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::timezone::{clock_for, org_timezone};
 use capsules::{
-  Flock, InviteEmail, OrgRole, OrgRoleEntry, Organization, OrganizationInvite, OrganizationMember,
-  OrganizationMembership, format_invite_email,
+  Flock, InviteEmail, OrgAccess, OrgRole, OrgRoleEntry, Organization, OrganizationInvite,
+  OrganizationMember, OrganizationMembership, PigeonHolder, format_invite_email,
 };
 use time::OffsetDateTime;
 use tokio_postgres::{Client, Row, Transaction, types::Type};
@@ -25,6 +26,7 @@ use uuid::Uuid;
 use worker::{Env, Error, Result, console_error, console_log};
 
 use crate::helpers::firmware::FlockAccess;
+use crate::helpers::get_db_client;
 use crate::helpers::missing_schema_objects;
 use crate::helpers::sha256_hex;
 
@@ -36,10 +38,10 @@ const INVITE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 /// The caller's full identity for authorization purposes: the validated
 /// Kratos user id plus the org-membership set (`{user_id} ∪ {org ids with
 /// roles}`), loaded ONCE per authenticated request by
-/// `require_principal` (`lib.rs`) via [`load_org_roles`]. Forwarded to
+/// `require_principal` (`lib.rs`) via [`load_org_access`]. Forwarded to
 /// Durable Objects as `X-User-Id` + `X-Org-Roles` (see
-/// [`Principal::org_roles_header`]) so the DO-side ACL check can match
-/// org-granted rows without a Postgres round trip of its own.
+/// [`Principal::org_roles_header`]) so the DO-side access check needs no
+/// Postgres round trip of its own.
 pub struct Principal {
   pub user_id: String,
   pub email: Option<String>,
@@ -60,18 +62,33 @@ impl Principal {
     verified_emails: Vec<String>,
     org_roles: Vec<OrgRoleEntry>,
   ) -> Self {
-    let org_roles_json = if org_roles.is_empty() {
-      None
-    } else {
-      serde_json::to_string(&org_roles).ok()
-    };
-    Self {
+    let mut principal = Self {
       user_id,
       email,
       verified_emails,
       org_roles,
-      org_roles_json,
+      org_roles_json: None,
+    };
+    principal.org_roles_json = principal.header_for(None);
+    principal
+  }
+
+  /// The same caller on a route that names one pigeon, held by `holder`.
+  pub fn with_holder(mut self, holder: Option<PigeonHolder>) -> Self {
+    self.org_roles_json = self.header_for(holder);
+    self
+  }
+
+  /// The [`OrgAccess`] JSON for a pigeon held by `holder`; `None` when there is nothing to say.
+  pub fn header_for(&self, holder: Option<PigeonHolder>) -> Option<String> {
+    if holder.is_none() && self.org_roles.is_empty() {
+      return None;
     }
+    serde_json::to_string(&OrgAccess {
+      holder,
+      roles: self.org_roles.clone(),
+    })
+    .ok()
   }
 
   /// The caller's role in `org_id`, if a member.
@@ -83,9 +100,7 @@ impl Principal {
       .map(|e| e.role)
   }
 
-  /// Compact JSON for the internal `X-Org-Roles` gateway->DO header
-  /// (`[{"id":"<uuid>","role":"owner"}]`) -- `None` when the caller
-  /// belongs to no orgs, so the common case adds no header at all.
+  /// The internal `X-Org-Roles` gateway->DO header for this request's pigeon.
   pub fn org_roles_header(&self) -> Option<&str> {
     self.org_roles_json.as_deref()
   }
@@ -246,19 +261,27 @@ pub async fn org_role_of(
   Ok(rows.into_iter().next().map(|r| parse_role(r.get("role"))))
 }
 
-/// The caller's full org-membership set in ONE query -- the principal-set
-/// load `require_principal` (`lib.rs`) runs once per authenticated request
-/// so the DO's ACL check (`X-Org-Roles`) and the gateway's flock check can
-/// both consult it without further round trips. Cached by Hyperdrive on
-/// the same terms as [`org_role_of`], so a membership change reaches the
-/// principal set on the same ~75 s delay.
-pub async fn load_org_roles(client: &Client, user_id_str: &str) -> Result<Vec<OrgRoleEntry>> {
+/// The caller's full org-membership set and who holds `pigeon_id`, in ONE
+/// query -- the load `require_principal` (`lib.rs`) runs once per
+/// authenticated request so the DO's access check (`X-Org-Roles`) and the
+/// gateway's flock check can both consult it without further round trips.
+/// Cached by Hyperdrive on the same terms as [`org_role_of`], so a
+/// membership change reaches the principal set on the same ~75 s delay.
+pub async fn load_org_access(
+  client: &Client,
+  user_id_str: &str,
+  pigeon_id: Option<&str>,
+) -> Result<OrgAccess> {
   let user_uuid = parse_uuid(user_id_str, "X-User-Id")?;
 
   let rows = client
     .query_typed(
-      "SELECT org_id, role FROM organization_members WHERE user_id = $1;",
-      &[(&user_uuid, Type::UUID)],
+      "SELECT f.id IS NOT NULL AS held, f.org_id AS holder, m.org_id, m.role
+       FROM (SELECT $2::text AS pigeon_id) asked
+       LEFT JOIN pigeons p ON p.id = asked.pigeon_id
+       LEFT JOIN flocks f ON f.id = p.flock_id
+       LEFT JOIN organization_members m ON m.user_id = $1;",
+      &[(&user_uuid, Type::UUID), (&pigeon_id, Type::TEXT)],
     )
     .await
     .map_err(|e| {
@@ -266,15 +289,64 @@ pub async fn load_org_roles(client: &Client, user_id_str: &str) -> Result<Vec<Or
       Error::RustError("Internal Server Error".into())
     })?;
 
-  Ok(
-    rows
-      .into_iter()
-      .map(|r| OrgRoleEntry {
-        id: r.get("org_id"),
-        role: parse_role(r.get("role")),
+  Ok(OrgAccess {
+    holder: rows
+      .first()
+      .filter(|r| r.get("held"))
+      .map(|r| pigeon_holder(r.get("holder"))),
+    roles: rows
+      .iter()
+      .filter_map(|r| {
+        let id: Option<Uuid> = r.get("org_id");
+        id.map(|id| OrgRoleEntry {
+          id,
+          role: parse_role(r.get("role")),
+        })
       })
       .collect(),
-  )
+  })
+}
+
+fn pigeon_holder(org_id: Option<Uuid>) -> PigeonHolder {
+  org_id.map_or(PigeonHolder::Person, PigeonHolder::Org)
+}
+
+/// Who holds each of `pigeon_ids`, by its lowercase id, for the batch routes. A pigeon Postgres
+/// has no row for, or every one of them when it does not answer, is left out.
+pub async fn load_pigeon_holders(
+  env: &Env,
+  pigeon_ids: &[String],
+) -> HashMap<String, PigeonHolder> {
+  let client = match get_db_client(env).await {
+    Ok(client) => client,
+    Err(e) => {
+      console_error!("Pigeon holder load skipped: Hyperdrive connection failed: {e}");
+      return HashMap::new();
+    }
+  };
+  // Postgres refuses the whole list over one id with a NUL in it.
+  let ids: Vec<String> = pigeon_ids
+    .iter()
+    .filter(|id| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .map(|id| id.to_ascii_lowercase())
+    .collect();
+  let rows = client
+    .query_typed(
+      "SELECT p.id, f.org_id FROM pigeons p JOIN flocks f ON f.id = p.flock_id
+       WHERE p.id = ANY($1);",
+      &[(&ids, Type::TEXT_ARRAY)],
+    )
+    .await;
+  match rows {
+    Ok(rows) => rows
+      .iter()
+      .map(|r| (r.get("id"), pigeon_holder(r.get("org_id"))))
+      .collect(),
+    Err(e) => {
+      console_error!("Pigeon holder load error: {e}");
+      HashMap::new()
+    }
+  }
 }
 
 /// Creates an org and its founding `owner` membership row in one
@@ -1067,7 +1139,33 @@ pub async fn set_flock_org(
 
 #[cfg(test)]
 mod tests {
-  use super::suffix_hint;
+  use super::{Principal, suffix_hint};
+  use capsules::{OrgRole, OrgRoleEntry, PigeonHolder};
+  use uuid::Uuid;
+
+  fn caller(org_roles: Vec<OrgRoleEntry>) -> Principal {
+    Principal::new("p".to_string(), None, Vec::new(), org_roles)
+  }
+
+  #[test]
+  fn the_header_says_who_holds_the_pigeon_and_the_callers_roles() {
+    let org = Uuid::from_u128(7);
+    let id = "00000000-0000-0000-0000-000000000007";
+    let member = caller(vec![OrgRoleEntry {
+      id: org,
+      role: OrgRole::Member,
+    }]);
+    let nobody = caller(Vec::new());
+
+    let both = r#"{"holder":{"org":"ID"},"roles":[{"id":"ID","role":"member"}]}"#.replace("ID", id);
+    let holder = Some(PigeonHolder::Org(org));
+    assert_eq!(member.header_for(holder), Some(both));
+    let roles = r#"{"holder":null,"roles":[{"id":"ID","role":"member"}]}"#.replace("ID", id);
+    assert_eq!(member.header_for(None), Some(roles));
+    let person = r#"{"holder":"person","roles":[]}"#.to_string();
+    assert_eq!(nobody.header_for(Some(PigeonHolder::Person)), Some(person));
+    assert_eq!(nobody.header_for(None), None, "nothing to say");
+  }
 
   #[test]
   fn suffix_hint_keeps_only_the_tail() {

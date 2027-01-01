@@ -1062,9 +1062,9 @@ fn AlertFormModal(
                 }
               }
               p { class: "text-xs text-base-content/60 mt-1",
-                "Each address gets its own copy. Add none to notify the flock owner's own address. \
-                 An address has to be your account's verified one or a member of the organization \
-                 that owns this flock."
+                "Each address gets its own copy. Add none to notify the flock owner, which is every \
+                 owner of the organization when an organization has the flock. An address has to be \
+                 your account's verified one or a member of the organization that owns this flock."
               }
             }
 

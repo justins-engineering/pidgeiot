@@ -9,7 +9,7 @@ use support::firmware::new_pigeon_for;
 use support::flocks::{Caller, NO_FLOCK, Team, shared_team, stored_flock};
 use support::internal::new_identity;
 use support::pigeons::{Kept, NOWHERE};
-use support::{Customer, Pigeon, Timed, timed};
+use support::{Customer, Pigeon, Timed, new_customer, timed};
 
 /// The pigeon was made by someone else, so that a manager's right comes from the organization.
 #[rstest]
@@ -79,12 +79,6 @@ fn everyone_in_the_organization_changes_how_its_pigeon_is_set_up(
 /// What only a manager of the organization may do.
 #[rstest]
 #[case::read_access("GET", "/acl", None, None)]
-#[case::grant(
-  "POST",
-  "/acl",
-  Some(json!({ "entity_id": NO_FLOCK, "role": "member" })),
-  Some("the access list")
-)]
 #[case::move_to("PUT", "/flock", Some(json!({ "flock_id": "OTHER" })), Some("the pigeon"))]
 #[case::suspend("PUT", "/suspension", Some(json!({ "suspended": true })), Some("the pigeon"))]
 fn a_manager_runs_the_organizations_pigeon_and_a_member_does_not(
@@ -110,6 +104,33 @@ fn a_manager_runs_the_organizations_pigeon_and_a_member_does_not(
     assert_eq!(reply.status, 200);
     assert_eq!(before.changed(&after), changed);
   }
+}
+
+/// On a pigeon of one person, because access to an organization's is not granted.
+#[rstest]
+fn the_owner_of_a_pigeon_grants_access_to_it_and_a_member_does_not(
+  #[from(timed)] _timed: Timed,
+  #[from(shared_team)] team: &Team,
+  #[from(new_customer)] owner: Customer,
+) {
+  let member = &team.stranger;
+  let flock = owner.new_flock("Porch lights");
+  let pigeon = new_pigeon_for(&owner, &flock, "Porch light", None);
+  set_up(&owner, &pigeon);
+  let account = member.account_id();
+  owner.grant(&pigeon, &account, "member").expect_status(200);
+  let body = json!({ "entity_id": NO_FLOCK, "role": "member" });
+  let before = Kept::of(&owner, &pigeon);
+
+  let refused = member.send("POST", &pigeon.route("/acl"), Some(&body));
+  let after_member = Kept::of(&owner, &pigeon);
+  let granted = owner.send("POST", &pigeon.route("/acl"), Some(&body));
+  let after_owner = Kept::of(&owner, &pigeon);
+
+  assert_eq!(refused.status, 403);
+  assert_eq!(before.changed(&after_member), None);
+  assert_eq!(granted.status, 200);
+  assert_eq!(before.changed(&after_owner), Some("the access list"));
 }
 
 /// Nobody can read the pigeon after its deletion, so this is apart from the others.
@@ -252,13 +273,16 @@ fn a_manager_does_not_use_a_members_own_pigeon(
 fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
+  #[from(new_customer)] owner: Customer,
   #[case] role: &str,
 ) {
   let friend = &team.stranger;
-  let (pigeon, _) = pigeon_for(team, Caller::Member);
+  let flock = owner.new_flock("Porch lights");
+  let pigeon = new_pigeon_for(&owner, &flock, "Porch light", None);
+  set_up(&owner, &pigeon);
   assert_eq!(friend.send("GET", &pigeon.route(""), None).status, 403);
   let account = friend.account_id();
-  team.owner.grant(&pigeon, &account, role).expect_status(200);
+  owner.grant(&pigeon, &account, role).expect_status(200);
 
   let detail = friend.read(&pigeon.route("/detail"));
   assert_eq!(detail["pigeon"]["name"], "Porch light");
@@ -267,7 +291,7 @@ fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
   friend.configure(&pigeon, &config).expect_status(200);
   assert_eq!(pigeon.target(), config);
 
-  let before = Kept::of(&team.owner, &pigeon);
+  let before = Kept::of(&owner, &pigeon);
   let requests = [
     ("GET", "/acl", None),
     (
@@ -283,18 +307,21 @@ fn a_friend_with_access_uses_a_pigeon_but_does_not_run_it(
     let reply = friend.send(method, &pigeon.route(rest), body.as_ref());
     assert_eq!(reply.status, 403, "{method} {rest}");
   }
-  assert_eq!(before.changed(&Kept::of(&team.owner, &pigeon)), None);
+  assert_eq!(before.changed(&Kept::of(&owner, &pigeon)), None);
 }
 
 #[rstest]
 fn a_friend_made_an_owner_runs_a_pigeon(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
+  #[from(new_customer)] owner: Customer,
 ) {
   let friend = &team.stranger;
-  let (pigeon, _) = pigeon_for(team, Caller::Member);
+  let flock = owner.new_flock("Porch lights");
+  let pigeon = new_pigeon_for(&owner, &flock, "Porch light", None);
+  set_up(&owner, &pigeon);
   let account = friend.account_id();
-  let granted = team.owner.grant(&pigeon, &account, "owner");
+  let granted = owner.grant(&pigeon, &account, "owner");
   granted.expect_status(200);
 
   let rows = friend.access_list(&pigeon);
@@ -334,7 +361,8 @@ fn an_organization_let_in_as_a_member_does_not_run_a_pigeon(
   assert_eq!(before.changed(&after), None);
 }
 
-/// Its own row for whoever has one, else the organization's, and never the whole list.
+/// The organization's row for everyone in it, and never the row of the admin who registered the
+/// pigeon.
 #[rstest]
 fn the_detail_shows_the_callers_own_access_alone(
   #[from(timed)] _timed: Timed,
@@ -344,9 +372,8 @@ fn the_detail_shows_the_callers_own_access_alone(
   let pigeon = new_pigeon_for(&team.admin, &flock, "Porch light", None);
   let access = |customer: &Customer| customer.read(&pigeon.route("/detail"))["acl"].clone();
 
-  let own = json!({ "entity_id": team.user_id(&team.admin), "role": "owner" });
-  assert_eq!(access(&team.admin), own);
   let organizations = json!({ "entity_id": team.org, "role": "owner" });
+  assert_eq!(access(&team.admin), organizations);
   assert_eq!(access(&team.member), organizations);
 }
 
@@ -363,11 +390,7 @@ fn a_managers_new_pigeon_is_theirs_and_the_organizations(
 
   let pigeon = new_pigeon_for(customer, &flock, "Porch light", None);
 
-  let mut expected = vec![
-    json!({ "entity_id": team.user_id(customer), "role": "owner" }),
-    json!({ "entity_id": team.org, "role": "owner" }),
-  ];
-  expected.sort_by_key(Value::to_string);
+  let expected = [json!({ "entity_id": team.org, "role": "owner" })];
   assert_eq!(customer.access_list(&pigeon), expected);
   let listed = team.member.listed(&flock).expect("a member sees the flock");
   assert_eq!(listed["pigeon_ids"], json!([pigeon.id]));

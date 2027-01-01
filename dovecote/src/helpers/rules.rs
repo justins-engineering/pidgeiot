@@ -1228,19 +1228,19 @@ pub fn plan_record(
 }
 
 /// The send-time recipient recheck alert mail and rule mail share: the definition's own list, each
-/// address kept only while it is still the flock owner's or an organization member's, and the
-/// owner when none is left. `members` is a comma-separated list. Returns the addresses and how
+/// address kept only while it is still an owner's or an organization member's, and the owners when
+/// none is left. `owners` and `members` are comma-separated lists. Returns the addresses and how
 /// many were dropped.
 pub fn deliverable_recipients(
   to: &[String],
-  owner: Option<&str>,
+  owners: Option<&str>,
   members: Option<&str>,
 ) -> (Vec<String>, usize) {
-  let owner_only: Vec<String> = owner.iter().map(|o| (*o).to_string()).collect();
   let known = |address: &str| {
-    owner
+    owners
       .into_iter()
-      .chain(members.into_iter().flat_map(|list| list.split(',')))
+      .chain(members)
+      .flat_map(|list| list.split(','))
       .any(|known| known.trim().eq_ignore_ascii_case(address))
   };
   let kept: Vec<String> = to
@@ -1251,7 +1251,8 @@ pub fn deliverable_recipients(
     .collect();
   let refused = to.len() - kept.len();
   if kept.is_empty() {
-    (owner_only, refused)
+    let owners = owners.into_iter().flat_map(|list| list.split(','));
+    (owners.map(str::to_string).collect(), refused)
   } else {
     (kept, refused)
   }
@@ -3138,6 +3139,24 @@ mod tests {
       deliverable_recipients(&[], None, Some("a@x.io")),
       (Vec::new(), 0)
     );
+  }
+
+  #[test]
+  fn alert_mail_with_no_recipient_goes_to_every_owner_in_the_list() {
+    let (mut sent, refused) = deliverable_recipients(&[], Some("ann@x.io,bob@y.org"), None);
+    sent.sort();
+    assert_eq!(sent, ["ann@x.io", "bob@y.org"]);
+    assert_eq!(refused, 0);
+  }
+
+  #[test]
+  fn alert_mail_whose_recipients_all_left_goes_to_every_owner() {
+    let left = ["cat@x.io", "dan@x.io", "eve@y.org"].map(str::to_string);
+    let (mut sent, refused) =
+      deliverable_recipients(&left, Some("ann@x.io,bob@y.org"), Some("fay@x.io"));
+    sent.sort();
+    assert_eq!(sent, ["ann@x.io", "bob@y.org"]);
+    assert_eq!(refused, 3);
   }
 
   #[test]

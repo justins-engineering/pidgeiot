@@ -1,14 +1,16 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use capsules::connection_state::LAST_SEEN_STAMP_SECS;
 use capsules::{
   CoapConfig, Connector, HttpsConfig, MqttConfig, NiddConfig, Pigeon, PigeonAcl, PigeonDetail,
-  PigeonShadow, TelemetryEndpoint,
+  PigeonHolder, PigeonShadow, TelemetryEndpoint,
 };
 use time::OffsetDateTime;
 use tokio_postgres::{Client, types::Type};
 use worker::{Env, Headers, Request, RequestInit, Response, console_error};
 
+use crate::helpers::Principal;
 use crate::helpers::ensure_pigeons_telemetry_endpoint_column;
 use crate::helpers::flock_config::FlockLayer;
 use crate::helpers::missing_schema_objects;
@@ -123,8 +125,8 @@ pub async fn check_pigeon_authz(
 pub async fn fan_out_to_pigeons(
   namespace: &worker::ObjectNamespace,
   ids: Vec<String>,
-  user_id: &str,
-  org_roles_json: Option<&str>,
+  principal: &Principal,
+  holders: &HashMap<String, PigeonHolder>,
   do_path: &str,
 ) -> Vec<(String, Response)> {
   let mut url = String::with_capacity(16 + do_path.len());
@@ -150,9 +152,10 @@ pub async fn fan_out_to_pigeons(
 
     let build_req = || {
       let headers = Headers::new();
-      headers.append("X-User-Id", user_id)?;
-      if let Some(org_json) = org_roles_json {
-        headers.append("X-Org-Roles", org_json)?;
+      headers.append("X-User-Id", &principal.user_id)?;
+      let holder = holders.get(&id.to_ascii_lowercase()).copied();
+      if let Some(org_json) = principal.header_for(holder) {
+        headers.append("X-Org-Roles", &org_json)?;
       }
       let mut do_req_init = RequestInit::default();
       do_req_init.with_headers(headers);
@@ -186,12 +189,11 @@ pub async fn fan_out_to_pigeons(
     .collect()
 }
 
-/// `org_roles_json` is the caller's org-membership set as compact JSON
+/// `org_roles_json` is the caller's org memberships and the pigeon's holder
 /// (`Principal::org_roles_header`, `helpers/orgs.rs`), forwarded as the
-/// internal `X-Org-Roles` header so the DO's centralized ACL check
-/// (`objects/pigeons.rs::authorize_dashboard`) can match org-granted
-/// `pigeon_acl` rows. `None` (device routes, org-less users) adds no
-/// header at all.
+/// internal `X-Org-Roles` header for the DO's centralized access check
+/// (`objects/pigeons.rs::authorize_dashboard`). `None` (device routes)
+/// adds no header at all.
 pub async fn proxy_to_pigeon_do(
   mut req: Request,
   user_id_str: &str,

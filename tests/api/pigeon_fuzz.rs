@@ -92,11 +92,11 @@ fn any_edit_changes_just_what_it_names(
 #[rstest]
 fn any_role_is_listed_as_it_was_given(
   #[from(timed)] _timed: Timed,
-  #[from(shared_team)] team: &Team,
+  #[from(new_customer)] owner: Customer,
 ) {
-  let pigeon = team.new_pigeon(&team.new_flock("Porch lights"));
+  let pigeon = new_pigeon(&owner);
   let mut known = BTreeMap::new();
-  for row in team.owner.access_list(&pigeon) {
+  for row in owner.access_list(&pigeon) {
     let account = row["entity_id"].as_str().expect("an id is text");
     known.insert(account.to_owned(), row["role"].clone());
   }
@@ -108,11 +108,11 @@ fn any_role_is_listed_as_it_was_given(
   let grants = prop::collection::vec((accounts, text(1..30)), 1..4);
   fuzz(&grants, |grants| {
     for (account, role) in grants {
-      let reply = team.owner.grant(&pigeon, &account, &role);
+      let reply = owner.grant(&pigeon, &account, &role);
       prop_assert_eq!(reply.status, 200);
       known.borrow_mut().insert(account, json!(role));
     }
-    let listed = team.owner.access_list(&pigeon);
+    let listed = owner.access_list(&pigeon);
     let listed: BTreeMap<_, _> = listed
       .iter()
       .map(|row| {
@@ -331,27 +331,36 @@ fn any_command_for_a_device_that_is_not_connected_is_refused(
 }
 
 /// A body its route cannot use is a 400, and leaves the pigeon and the flock as they were. The log
-/// dictionary has a rule of its own above.
+/// dictionary has a rule of its own above. A grant is sent to a pigeon of one person, because
+/// access to an organization's is not granted.
 #[rstest]
 fn a_body_no_pigeon_route_can_use_changes_nothing(
   #[from(timed)] _timed: Timed,
   #[from(shared_team)] team: &Team,
+  #[from(new_customer)] person: Customer,
 ) {
   let flock = team.new_flock("Porch lights");
   let pigeon = team.owner.labelled_pigeon(&flock);
   let config = json!({ "brightness": 40 });
   team.owner.configure(&pigeon, &config).expect_status(200);
   let other = team.new_flock("Garden lights");
+  let personal = person.labelled_pigeon(&person.new_flock("Porch lights"));
+  person.configure(&personal, &config).expect_status(200);
 
   fuzz(&unusable_body(), |(method, route, body)| {
+    let (owner, pigeon) = if route.ends_with("/acl") {
+      (&person, &personal)
+    } else {
+      (&team.owner, &pigeon)
+    };
     let route = route.replace("PIGEON", &pigeon.id);
     let body = body.replace("FLOCK", &other).replace("PIGEON", &pigeon.id);
-    let before = (Kept::of(&team.owner, &pigeon), team.owner.listed(&other));
+    let before = (Kept::of(owner, pigeon), team.owner.listed(&other));
 
-    let reply = team.owner.send_text(method, &route, Some(&body));
+    let reply = owner.send_text(method, &route, Some(&body));
 
     prop_assert_eq!(reply.status, 400, "{} {}", method, route);
-    let after = (Kept::of(&team.owner, &pigeon), team.owner.listed(&other));
+    let after = (Kept::of(owner, pigeon), team.owner.listed(&other));
     prop_assert_eq!(before.0.changed(&after.0), None);
     prop_assert_eq!(before.1, after.1);
     Ok(())

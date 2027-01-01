@@ -195,8 +195,16 @@ impl AlertAccess {
   }
 }
 
+/// Who a flock's alerts go to when they name nobody, comma-separated: the current owners of the
+/// organization that holds it, or a personal flock's owner. The address stored on an
+/// organization's flock is whoever created it, who may have left.
+const OWNER_EMAILS: &str = "CASE WHEN f.org_id IS NULL THEN f.owner_email
+     ELSE (SELECT string_agg(DISTINCT m.email, ',')
+       FROM organization_members m
+       WHERE m.org_id = f.org_id AND m.role = 'owner') END AS owner_emails";
+
 /// Every address this account may aim an alert at: its own verified Kratos
-/// addresses, the owning flock's stored `owner_email`, and the addresses of
+/// addresses, the owner of a personal flock, and the addresses of
 /// the members of the organization that owns that flock. Signup is open, so
 /// an unrestricted recipient would make alert mail an arbitrary-content
 /// relay; a recipient always has to be one the platform already ties to
@@ -218,7 +226,7 @@ pub async fn allowed_alert_recipients(
     AlertScope::Flock(flock_id) => {
       client
         .query_typed_opt(
-          &format!("SELECT f.owner_email, {MEMBER_EMAILS} FROM flocks f WHERE f.id = $1;"),
+          &format!("SELECT {OWNER_EMAILS}, {MEMBER_EMAILS} FROM flocks f WHERE f.id = $1;"),
           &[(flock_id, Type::UUID)],
         )
         .await
@@ -227,7 +235,7 @@ pub async fn allowed_alert_recipients(
       client
         .query_typed_opt(
           &format!(
-            "SELECT f.owner_email, {MEMBER_EMAILS}
+            "SELECT {OWNER_EMAILS}, {MEMBER_EMAILS}
              FROM flocks f JOIN pigeons p ON p.flock_id = f.id
              WHERE p.id = $1;"
           ),
@@ -241,17 +249,17 @@ pub async fn allowed_alert_recipients(
     Error::RustError("Internal Server Error".into())
   })?;
 
-  let owner_email: Option<String> = row.as_ref().and_then(|row| row.get("owner_email"));
+  let owner_emails: Option<String> = row.as_ref().and_then(|row| row.get("owner_emails"));
   let member_emails: Option<String> = row.as_ref().and_then(|row| row.get("member_emails"));
 
   let mut allowed: Vec<String> = verified_emails
     .iter()
     .map(|e| e.trim().to_lowercase())
     .collect();
-  allowed.extend(owner_email.iter().map(|e| e.trim().to_lowercase()));
   allowed.extend(
-    member_emails
+    owner_emails
       .iter()
+      .chain(&member_emails)
       .flat_map(|list| list.split(','))
       .map(|e| e.trim().to_lowercase()),
   );
@@ -1414,10 +1422,10 @@ struct AlertMailContext {
 }
 
 /// Resolves who an alert's notification email should go to: the channel's
-/// own recipient list if it names anyone, otherwise the owning flock's
-/// stored `owner_email` -- resolved via this definition's own `flock_id` if
-/// flock-scoped, or via its pigeon's `flock_id` if pigeon-scoped.
-/// `owner_email` is populated by `lib.rs`'s
+/// own recipient list if it names anyone, otherwise [`OWNER_EMAILS`] of the
+/// owning flock -- resolved via this definition's own `flock_id` if
+/// flock-scoped, or via its pigeon's `flock_id` if pigeon-scoped. A
+/// personal flock's `owner_email` is populated by `lib.rs`'s
 /// `require_auth_session`/`helpers/flocks.rs` (`create_user_flock` on
 /// create, `backfill_owner_email` opportunistically on `GET /flocks`) from
 /// the session's own `identity.traits.email` -- a flock whose owner has
@@ -1431,7 +1439,7 @@ async fn resolve_alert_context(
 ) -> AlertMailContext {
   let AlertChannel::Email { to } = &def.channel;
 
-  const COLUMNS: &str = "f.owner_email, f.id AS flock_id, f.name AS flock_name,
+  const COLUMNS: &str = "f.id AS flock_id, f.name AS flock_name,
      p.name AS pigeon_name, o.timezone AS org_timezone,
      (SELECT string_agg(DISTINCT m.email, ',')
         FROM organization_members m
@@ -1442,7 +1450,7 @@ async fn resolve_alert_context(
       client
         .query_typed_opt(
           &format!(
-            "SELECT {COLUMNS}
+            "SELECT {OWNER_EMAILS}, {COLUMNS}
              FROM flocks f
              LEFT JOIN pigeons p ON p.id = $2 AND p.flock_id = f.id
              LEFT JOIN organizations o ON o.id = f.org_id
@@ -1456,7 +1464,7 @@ async fn resolve_alert_context(
       client
         .query_typed_opt(
           &format!(
-            "SELECT {COLUMNS}
+            "SELECT {OWNER_EMAILS}, {COLUMNS}
              FROM flocks f
              JOIN pigeons p ON p.flock_id = f.id
              LEFT JOIN organizations o ON o.id = f.org_id
@@ -1469,14 +1477,14 @@ async fn resolve_alert_context(
   };
 
   let row = result.ok().flatten();
-  let owner_email: Option<String> = row.as_ref().and_then(|row| row.get("owner_email"));
+  let owner_emails: Option<String> = row.as_ref().and_then(|row| row.get("owner_emails"));
   let member_emails: Option<String> = row.as_ref().and_then(|row| row.get("member_emails"));
   // Defense-in-depth: the create/update routes already reject a recipient the account has no
   // claim to, but definitions that predate that validation, or rows written outside the API, could
   // still carry an arbitrary address, so delivery is never aimed at one the platform has not tied
   // to this account.
   let (recipients, refused) =
-    deliverable_recipients(to, owner_email.as_deref(), member_emails.as_deref());
+    deliverable_recipients(to, owner_emails.as_deref(), member_emails.as_deref());
   if refused > 0 {
     console_error!(
       "Alert '{}' ({}): dropping {refused} recipient(s) no longer tied to this account",
@@ -1505,7 +1513,7 @@ async fn send_alert_email(
   let context = resolve_alert_context(client, def, pigeon_id).await;
   if context.recipients.is_empty() {
     console_error!(
-      "Alert '{}' ({}): no recipient resolved (owner_email unset and no channel recipients) -- cannot send {} notification",
+      "Alert '{}' ({}): no recipient resolved (no owner address and no channel recipients) -- cannot send {} notification",
       def.name,
       def.id,
       if fired { "fired" } else { "cleared" }
